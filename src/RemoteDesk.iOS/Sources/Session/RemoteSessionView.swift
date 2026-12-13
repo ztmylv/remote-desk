@@ -97,6 +97,14 @@ public final class MobileRemoteSessionController: ObservableObject {
 
     public var hasPeerChannel: Bool { peerContext != nil }
 
+    public var effectiveStreamWidth: Int {
+        latestMetrics.videoWidth > 0 ? latestMetrics.videoWidth : currentOptions.width
+    }
+
+    public var effectiveStreamHeight: Int {
+        latestMetrics.videoHeight > 0 ? latestMetrics.videoHeight : currentOptions.height
+    }
+
     public var qualitySummaryLabel: String {
         let resTag: String
         switch (currentOptions.width, currentOptions.height) {
@@ -171,6 +179,7 @@ public final class MobileRemoteSessionController: ObservableObject {
         launchedRemoteStream = false
 
         if let old = activeSession {
+            metalView?.cancelActiveTouchInteraction(releasingOn: old)
             activeSession = nil
             metalView?.session = nil
             Task.detached { old.stop() }
@@ -609,7 +618,7 @@ public final class MobileRemoteSessionController: ObservableObject {
                 self.statusDotColor = Color(hex: 0x30D158)
                 self.showStatusCard = false
                 self.metalView?.focusHardwareKeyboard()
-                self.showToast("已连接 · \(self.touchMode.displayName)模式 · 拖动悬浮胶囊可切换控制")
+                self.showToast("已连接 · \(self.touchMode.displayName) · 拖动悬浮胶囊可切换控制")
             }
         }
 
@@ -653,12 +662,18 @@ public final class MobileRemoteSessionController: ObservableObject {
 
     // MARK: - Quick Controls Actions
 
+    public func cancelActiveTouchInteraction() {
+        metalView?.cancelActiveTouchInteraction()
+    }
+
     public func toggleTouchMode() {
+        metalView?.cancelActiveTouchInteraction()
         touchMode = (touchMode == .trackpad) ? .directTouch : .trackpad
-        showToast("已切换至「\(touchMode.displayName)」模式")
+        showToast("已切换至「\(touchMode.displayName)」")
     }
 
     public func toggleImeKeyboard() {
+        metalView?.cancelActiveTouchInteraction()
         isImeKeyboardActive.toggle()
         metalView?.setImeKeyboardVisible(isImeKeyboardActive)
     }
@@ -1000,6 +1015,7 @@ public struct RemoteSessionView: View {
     @ObservedObject private var orientation = OrientationManager.shared
     @StateObject private var controller: MobileRemoteSessionController
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     private let preferLandscapeOnStart: Bool
 
@@ -1042,10 +1058,11 @@ public struct RemoteSessionView: View {
 
                 IOSMetalStreamView(
                     session: controller.activeSession,
-                    streamWidth: controller.currentOptions.width,
-                    streamHeight: controller.currentOptions.height,
+                    streamWidth: controller.effectiveStreamWidth,
+                    streamHeight: controller.effectiveStreamHeight,
                     sharpeningPercent: controller.currentOptions.sharpeningPercent,
                     touchMode: controller.touchMode,
+                    trackpadSensitivity: controller.trackpadSensitivity,
                     stickyModifiers: controller.stickyModifiers
                 ) { mtlView in
                     controller.metalView = mtlView
@@ -1126,8 +1143,29 @@ public struct RemoteSessionView: View {
         }
         .onDisappear {
             dimTimer?.invalidate()
+            controller.cancelActiveTouchInteraction()
             controller.cleanupAndClose()
             orientation.exitRemoteSession()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active {
+                controller.cancelActiveTouchInteraction()
+            }
+        }
+        .onChange(of: isCapsuleExpanded) { expanded in
+            if expanded {
+                controller.cancelActiveTouchInteraction()
+            }
+        }
+        .onChange(of: controller.activeSheet) { sheet in
+            if sheet != nil {
+                controller.cancelActiveTouchInteraction()
+            }
+        }
+        .onChange(of: controller.pendingPowerAlertAction != nil) { hasAlert in
+            if hasAlert {
+                controller.cancelActiveTouchInteraction()
+            }
         }
         .sheet(item: $controller.activeSheet) { sheet in
             switch sheet {
@@ -1795,17 +1833,18 @@ private struct IOSHelpSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("触控模式（默认）") {
-                    Label("单指轻触 / 双击：目标位置左键单击 / 双击", systemImage: "hand.tap")
-                    Label("单指直接按住拖动：立即左键拖拽 / 框选多选 / 拖移窗口", systemImage: "hand.draw")
-                    Label("单指原地长按 / 双指轻触：鼠标右键菜单", systemImage: "hand.point.up.left")
-                    Label("双指上下 / 左右滑动：在手指位置滚轮滚动", systemImage: "scroll")
-                    Label("双指捏合 / 三指拖动：局部缩放与平移画面", systemImage: "arrow.up.left.and.arrow.down.right")
+                Section("平板触控（默认）") {
+                    Label("单指轻点 / 双击：落点左键单击 / 双击（零延迟响应）", systemImage: "hand.tap")
+                    Label("单指上下 / 左右滑动：自然网页滚动与惯性滑屏，不误选文本", systemImage: "scroll")
+                    Label("单指长按（震动提示）后抬手：目标位置鼠标右键菜单", systemImage: "hand.point.up.left")
+                    Label("单指长按（震动提示）后继续拖动：左键拖拽 / 框选文本 / 拖移窗口", systemImage: "hand.draw")
+                    Label("双指轻点：快捷右键；双指捏合 / 拖动：1:1 缩放与平移画面", systemImage: "arrow.up.left.and.arrow.down.right")
                 }
-                Section("鼠标模式") {
-                    Label("单指滑动：相对移动虚拟光标", systemImage: "cursorarrow.motionlines")
-                    Label("单指轻触：左键点击；双击后按住拖动：左键拖拽", systemImage: "hand.tap")
-                    Label("双指轻触 / 单指长按：鼠标右键；双指滑动：滚轮滚动", systemImage: "hand.point.up.left")
+                Section("触控板") {
+                    Label("单指滑动：速度自适应相对移动虚拟指针，抬手后从原位继续", systemImage: "cursorarrow.motionlines")
+                    Label("单指轻点：左键点击；双击按住拖动或长按后拖动：左键拖拽", systemImage: "hand.tap")
+                    Label("单指长按抬手 / 双指轻点：鼠标右键", systemImage: "hand.point.up.left")
+                    Label("双指平行滑动：自然滚轮与惯性；双指捏合（或放大后拖动）：缩放与平移", systemImage: "scroll")
                 }
                 Section("键盘与悬浮胶囊") {
                     Label("拖动悬浮胶囊可吸附停靠到屏幕边缘", systemImage: "capsule")

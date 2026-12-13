@@ -8,26 +8,10 @@ import RemoteDeskCore
 
 // MARK: - Touch Interaction Mode
 
-public enum IOSTouchMode: String, CaseIterable, Identifiable, Sendable {
-    case trackpad = "trackpad"
-    case directTouch = "directTouch"
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .trackpad: return "鼠标模式"
-        case .directTouch: return "触控模式"
-        }
-    }
-
-    public var iconName: String {
-        switch self {
-        case .trackpad: return "cursorarrow.motionlines"
-        case .directTouch: return "hand.tap.fill"
-        }
-    }
-}
+/// Alias to the shared pure-Swift `MobileTouchMode` in `RemoteDeskCore`.
+/// Preserves persisted `rawValue`s (`"directTouch"` / `"trackpad"`) while unifying
+/// display names (`"平板触控"` / `"触控板"`) across iOS and Android.
+public typealias IOSTouchMode = MobileTouchMode
 
 // MARK: - Runtime Metal Shader Source (BGRA8Unorm + AMD FidelityFX CAS + Zoom/Pan Quad)
 
@@ -197,30 +181,48 @@ private final class RemoteImeTextField: UITextField {
     }
 }
 
-// MARK: - Native UIKit MTKView + Touch / Trackpad / IME / Hardware Keyboard
+// MARK: - Weak CADisplayLink Proxy (avoids retain cycle during inertia scrolling)
 
-public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureRecognizerDelegate, UITextFieldDelegate {
+private final class InertiaDisplayLinkProxy: NSObject {
+    weak var target: IOSMetalStreamUIView?
+
+    init(target: IOSMetalStreamUIView) {
+        self.target = target
+    }
+
+    @objc func handleTick(_ link: CADisplayLink) {
+        target?.handleInertiaDisplayLinkTick(link)
+    }
+}
+
+// MARK: - Native UIKit MTKView + Tablet Touch / Trackpad / IME / Hardware Keyboard
+
+public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UITextFieldDelegate {
     public weak var session: NativeStreamSession? {
         didSet {
+            if oldValue !== session {
+                cancelActiveTouchInteraction(releasingOn: oldValue)
+            }
             lastCopiedFrameIndex = 0
             needsRedraw = true
             if session == nil {
-                cancelActiveTouchInteraction(releasingOn: oldValue)
                 hasValidFrame = false
                 activeYTexture = nil
                 activeUvTexture = nil
                 activeYCvTex = nil
                 activeUvCvTex = nil
                 isNv12Frame = false
+                videoTexWidth = 0
+                videoTexHeight = 0
             }
         }
     }
 
     public var streamWidth: Int = 1920 {
-        didSet { clampVirtualCursor() }
+        didSet { syncEngineGeometry() }
     }
     public var streamHeight: Int = 1080 {
-        didSet { clampVirtualCursor() }
+        didSet { syncEngineGeometry() }
     }
     public var sharpeningNormalized: Float = 0.30 {
         didSet { needsRedraw = true }
@@ -229,13 +231,18 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
     public var touchMode: IOSTouchMode = .directTouch {
         didSet {
             if oldValue != touchMode {
-                cancelActiveTouchInteraction()
+                let actions = gestureEngine.setTouchMode(touchMode)
+                touchIdMap.removeAll(keepingCapacity: true)
+                executeTouchActions(actions, on: session)
             }
-            updateTrackpadGestureEnabledState()
             updateVirtualCursorVisibility()
         }
     }
-    public var trackpadSensitivity: CGFloat = 1.25
+    public var trackpadSensitivity: CGFloat = 1.25 {
+        didSet {
+            gestureEngine.trackpadSensitivity = Double(trackpadSensitivity)
+        }
+    }
     public var stickyModifiers: IOSStickyModifiers = IOSStickyModifiers()
 
     public var onZoomChanged: ((CGFloat) -> Void)?
@@ -261,46 +268,28 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
     private var hasValidFrame: Bool = false
     private var needsRedraw: Bool = true
 
-    // Viewport zoom & pan
-    public private(set) var zoomScale: CGFloat = 1.0
-    public private(set) var panOffset: CGSize = .zero
-    private var pinchStartScale: CGFloat = 1.0
-    private var pinchStartPan: CGSize = .zero
-    private var pinchStartLocation: CGPoint = .zero
-    private var isPinchZooming: Bool = false
+    // Viewport zoom & pan (backed by pure-Swift gesture engine)
+    public var zoomScale: CGFloat { CGFloat(gestureEngine.viewport.zoomScale) }
+    public var panOffset: CGSize { CGSize(width: gestureEngine.viewport.panX, height: gestureEngine.viewport.panY) }
 
-    // Trackpad virtual cursor (in stream pixel coordinates)
-    private var virtualCursorStreamPos: CGPoint = CGPoint(x: 960, y: 540)
-    private var lastTrackpadPanPoint: CGPoint = .zero
-    private var isDoubleTapDragging: Bool = false
+    // Unified pure-Swift touch gesture state machine & inertia driver
+    private let gestureEngine = MobileTouchGestureEngine(touchMode: .directTouch, trackpadSensitivity: 1.25)
+    private var touchIdMap: [ObjectIdentifier: UInt64] = [:]
+    private var nextTouchPointerId: UInt64 = 1
+    private var longPressWorkItem: DispatchWorkItem?
+    private var inertiaDisplayLink: CADisplayLink?
+    private var lastInertiaTimestamp: CFTimeInterval = 0
+
+    // Visual feedback & haptics
     private let virtualCursorLayer = CAShapeLayer()
-
-    // Direct touch state machine & visual feedback
-    private enum DirectTouchPhase {
-        case idle
-        case pending(touch: UITouch, startPoint: CGPoint)
-        case dragging(touch: UITouch)
-        case rightClickTriggered(touch: UITouch)
-        case multiTouchSuppressed
-    }
-
-    private var directTouchPhase: DirectTouchPhase = .idle
-    private var directLongPressWorkItem: DispatchWorkItem?
-    private var activeDirectTouches: Set<UITouch> = []
     private let dragIndicatorLayer = CAShapeLayer()
-    private static let directDragThresholdPt: CGFloat = 6.0
+    private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
 
-    // Gestures
-    private var singleTapGR: UITapGestureRecognizer!
-    private var twoFingerTapGR: UITapGestureRecognizer!
-    private var longPressRightGR: UILongPressGestureRecognizer!
-    private var doubleTapDragGR: UILongPressGestureRecognizer!
-    private var oneFingerPanGR: UIPanGestureRecognizer!
-    private var twoFingerScrollGR: UIPanGestureRecognizer!
-    private var threeFingerPanGR: UIPanGestureRecognizer!
-    private var pinchGR: UIPinchGestureRecognizer!
-    private var lastScrollTranslation: CGPoint = .zero
-    private var threeFingerStartPan: CGSize = .zero
+    private enum DragIndicatorStyle {
+        case longPressReady
+        case dragging
+    }
 
     // Software IME keyboard proxy
     private let imeField = RemoteImeTextField(frame: CGRect(x: -20, y: -20, width: 2, height: 2))
@@ -314,11 +303,11 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
         configureVirtualCursorOverlay()
         configureDragIndicatorOverlay()
         configureImeProxy()
-        configureGestures()
     }
 
     deinit {
-        directLongPressWorkItem?.cancel()
+        longPressWorkItem?.cancel()
+        inertiaDisplayLink?.invalidate()
     }
 
     @available(*, unavailable)
@@ -328,10 +317,17 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
 
     public override var canBecomeFirstResponder: Bool { true }
 
+    public override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            cancelActiveTouchInteraction()
+        }
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
-        clampPanOffset()
-        updateVirtualCursorLayerPosition()
+        syncEngineGeometry()
+        needsRedraw = true
     }
 
     private func configureMetal() {
@@ -438,69 +434,6 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
         addSubview(imeField)
     }
 
-    private func configureGestures() {
-        singleTapGR = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
-        singleTapGR.numberOfTapsRequired = 1
-        singleTapGR.numberOfTouchesRequired = 1
-        singleTapGR.delegate = self
-
-        twoFingerTapGR = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
-        twoFingerTapGR.numberOfTapsRequired = 1
-        twoFingerTapGR.numberOfTouchesRequired = 2
-        twoFingerTapGR.delegate = self
-
-        longPressRightGR = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPressRightClick(_:)))
-        longPressRightGR.numberOfTouchesRequired = 1
-        longPressRightGR.numberOfTapsRequired = 0
-        longPressRightGR.minimumPressDuration = 0.45
-        longPressRightGR.allowableMovement = 14
-        longPressRightGR.delegate = self
-
-        doubleTapDragGR = UILongPressGestureRecognizer(target: self, action: #selector(handleDoubleTapAndDrag(_:)))
-        doubleTapDragGR.numberOfTouchesRequired = 1
-        doubleTapDragGR.numberOfTapsRequired = 1
-        doubleTapDragGR.minimumPressDuration = 0.08
-        doubleTapDragGR.allowableMovement = 100
-        doubleTapDragGR.delegate = self
-
-        oneFingerPanGR = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerPan(_:)))
-        oneFingerPanGR.minimumNumberOfTouches = 1
-        oneFingerPanGR.maximumNumberOfTouches = 1
-        oneFingerPanGR.delegate = self
-
-        twoFingerScrollGR = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerScroll(_:)))
-        twoFingerScrollGR.minimumNumberOfTouches = 2
-        twoFingerScrollGR.maximumNumberOfTouches = 2
-        twoFingerScrollGR.delegate = self
-
-        threeFingerPanGR = UIPanGestureRecognizer(target: self, action: #selector(handleThreeFingerPan(_:)))
-        threeFingerPanGR.minimumNumberOfTouches = 3
-        threeFingerPanGR.maximumNumberOfTouches = 3
-        threeFingerPanGR.delegate = self
-
-        pinchGR = UIPinchGestureRecognizer(target: self, action: #selector(handlePinchZoom(_:)))
-        pinchGR.delegate = self
-
-        addGestureRecognizer(singleTapGR)
-        addGestureRecognizer(twoFingerTapGR)
-        addGestureRecognizer(longPressRightGR)
-        addGestureRecognizer(doubleTapDragGR)
-        addGestureRecognizer(oneFingerPanGR)
-        addGestureRecognizer(twoFingerScrollGR)
-        addGestureRecognizer(threeFingerPanGR)
-        addGestureRecognizer(pinchGR)
-
-        updateTrackpadGestureEnabledState()
-    }
-
-    private func updateTrackpadGestureEnabledState() {
-        let isTrackpad = (touchMode == .trackpad)
-        singleTapGR?.isEnabled = isTrackpad
-        longPressRightGR?.isEnabled = isTrackpad
-        doubleTapDragGR?.isEnabled = isTrackpad
-        oneFingerPanGR?.isEnabled = isTrackpad
-    }
-
     // MARK: - Public Controls
 
     public func currentPixelSize() -> (width: Int, height: Int) {
@@ -511,11 +444,8 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
     }
 
     public func resetZoom() {
-        zoomScale = 1.0
-        panOffset = .zero
-        needsRedraw = true
-        updateVirtualCursorLayerPosition()
-        onZoomChanged?(zoomScale)
+        let actions = gestureEngine.resetZoom()
+        executeTouchActions(actions, on: session)
     }
 
     public func setImeKeyboardVisible(_ visible: Bool) {
@@ -544,7 +474,7 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
         needsRedraw = true
         session?.resize(pixelWidth: w, pixelHeight: h)
         DispatchQueue.main.async { [weak self] in
-            self?.updateVirtualCursorLayerPosition()
+            self?.syncEngineGeometry()
         }
     }
 
@@ -573,12 +503,6 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
             if let pipeline = activePipeline {
                 let drawW = max(1, Int(drawableSize.width.rounded()))
                 let drawH = max(1, Int(drawableSize.height.rounded()))
-                let rect = StreamViewportMapper.computeLetterboxRect(
-                    hostWidth: drawW,
-                    hostHeight: drawH,
-                    streamWidth: max(1, videoTexWidth),
-                    streamHeight: max(1, videoTexHeight)
-                )
                 encoder.setViewport(MTLViewport(
                     originX: 0,
                     originY: 0,
@@ -589,16 +513,20 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
                 ))
                 encoder.setRenderPipelineState(pipeline)
 
-                let scaleFactor = contentScaleFactor > 0 ? contentScaleFactor : UIScreen.main.scale
-                let baseScaleX = Float(rect.drawWidth) / Float(drawW)
-                let baseScaleY = Float(rect.drawHeight) / Float(drawH)
-                let panXNorm = Float(panOffset.width * scaleFactor * 2.0) / Float(drawW)
-                let panYNorm = -Float(panOffset.height * scaleFactor * 2.0) / Float(drawH)
+                let hostW = bounds.width > 0 ? Double(bounds.width) : Double(drawW)
+                let hostH = bounds.height > 0 ? Double(bounds.height) : Double(drawH)
+                let uniforms = MobileViewportTransform.computeMetalVertexUniforms(
+                    state: gestureEngine.viewport,
+                    hostWidth: hostW,
+                    hostHeight: hostH,
+                    streamWidth: Double(max(1, videoTexWidth)),
+                    streamHeight: Double(max(1, videoTexHeight))
+                )
                 var vUniforms = IOSVertexUniforms(
-                    scaleX: baseScaleX * Float(zoomScale),
-                    scaleY: baseScaleY * Float(zoomScale),
-                    offsetX: panXNorm,
-                    offsetY: panYNorm
+                    scaleX: uniforms.scaleX,
+                    scaleY: uniforms.scaleY,
+                    offsetX: uniforms.offsetX,
+                    offsetY: uniforms.offsetY
                 )
                 encoder.setVertexBytes(&vUniforms, length: MemoryLayout<IOSVertexUniforms>.stride, index: 0)
 
@@ -783,14 +711,11 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
             videoTexHeight = h
             streamWidth = w
             streamHeight = h
-            DispatchQueue.main.async { [weak self] in
-                self?.clampVirtualCursor()
-                self?.updateVirtualCursorLayerPosition()
-            }
+            syncEngineGeometry()
         }
     }
 
-    // MARK: - Coordinate Mapping & Virtual Cursor
+    // MARK: - Geometry, Visual Feedback & Touch Engine Bridge
 
     private func effectiveStreamSize() -> (w: Int, h: Int) {
         let w = max(1, videoTexWidth > 0 ? videoTexWidth : streamWidth)
@@ -798,52 +723,16 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
         return (w, h)
     }
 
-    private func unzoomedViewPoint(from point: CGPoint) -> CGPoint {
-        let cx = bounds.width * 0.5
-        let cy = bounds.height * 0.5
-        let ux = (point.x - cx - panOffset.width) / max(zoomScale, 1.0) + cx
-        let uy = (point.y - cy - panOffset.height) / max(zoomScale, 1.0) + cy
-        return CGPoint(x: ux, y: uy)
-    }
-
-    private func mapViewPointToStream(_ point: CGPoint) -> (Int16, Int16) {
-        let hostW = max(1, Int(bounds.width.rounded()))
-        let hostH = max(1, Int(bounds.height.rounded()))
+    private func syncEngineGeometry() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
         let (refW, refH) = effectiveStreamSize()
-        let unzoomed = unzoomedViewPoint(from: point)
-        return StreamViewportMapper.mapClientToStream(
-            clientX: Double(unzoomed.x),
-            clientY: Double(unzoomed.y),
-            hostWidth: hostW,
-            hostHeight: hostH,
+        let actions = gestureEngine.updateGeometry(
+            hostWidth: Double(bounds.width),
+            hostHeight: Double(bounds.height),
             streamWidth: refW,
             streamHeight: refH
         )
-    }
-
-    private func streamPointToViewPoint(_ streamPt: CGPoint) -> CGPoint {
-        let hostW = max(1, Int(bounds.width.rounded()))
-        let hostH = max(1, Int(bounds.height.rounded()))
-        let (refW, refH) = effectiveStreamSize()
-        let rect = StreamViewportMapper.computeLetterboxRect(
-            hostWidth: hostW,
-            hostHeight: hostH,
-            streamWidth: refW,
-            streamHeight: refH
-        )
-        let baseX = CGFloat(rect.offsetX) + (streamPt.x / CGFloat(refW)) * CGFloat(rect.drawWidth)
-        let baseY = CGFloat(rect.offsetY) + (streamPt.y / CGFloat(refH)) * CGFloat(rect.drawHeight)
-        let cx = bounds.width * 0.5
-        let cy = bounds.height * 0.5
-        let zx = (baseX - cx) * zoomScale + cx + panOffset.width
-        let zy = (baseY - cy) * zoomScale + cy + panOffset.height
-        return CGPoint(x: zx, y: zy)
-    }
-
-    private func clampVirtualCursor() {
-        let (refW, refH) = effectiveStreamSize()
-        virtualCursorStreamPos.x = min(max(virtualCursorStreamPos.x, 0), CGFloat(max(0, refW - 1)))
-        virtualCursorStreamPos.y = min(max(virtualCursorStreamPos.y, 0), CGFloat(max(0, refH - 1)))
+        executeTouchActions(actions, on: session)
     }
 
     private func updateVirtualCursorVisibility() {
@@ -851,254 +740,34 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
         CATransaction.setDisableActions(true)
         virtualCursorLayer.isHidden = (touchMode != .trackpad)
         CATransaction.commit()
-        updateVirtualCursorLayerPosition()
+        let viewPt = gestureEngine.currentVirtualCursorViewPoint()
+        updateVirtualCursorLayerPosition(CGPoint(x: viewPt.x, y: viewPt.y))
     }
 
-    private func updateVirtualCursorLayerPosition() {
+    private func updateVirtualCursorLayerPosition(_ point: CGPoint) {
         guard touchMode == .trackpad, bounds.width > 0, bounds.height > 0 else { return }
-        let pt = streamPointToViewPoint(virtualCursorStreamPos)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        virtualCursorLayer.position = pt
+        virtualCursorLayer.position = point
         CATransaction.commit()
     }
 
-    private func sendCurrentVirtualCursorPosition() {
-        guard let session, session.isStarted else { return }
-        let (refW, refH) = effectiveStreamSize()
-        let x = Int16(clamping: Int(virtualCursorStreamPos.x.rounded()))
-        let y = Int16(clamping: Int(virtualCursorStreamPos.y.rounded()))
-        session.sendMousePosition(
-            x: x,
-            y: y,
-            refWidth: Int16(min(refW, Int(Int16.max))),
-            refHeight: Int16(min(refH, Int(Int16.max)))
-        )
-    }
-
-    private func sendAbsoluteCursorPosition(at viewPoint: CGPoint) {
-        guard let session, session.isStarted else { return }
-        let (refW, refH) = effectiveStreamSize()
-        let (sx, sy) = mapViewPointToStream(viewPoint)
-        virtualCursorStreamPos = CGPoint(x: CGFloat(sx), y: CGFloat(sy))
-        session.sendMousePosition(
-            x: sx,
-            y: sy,
-            refWidth: Int16(min(refW, Int(Int16.max))),
-            refHeight: Int16(min(refH, Int(Int16.max)))
-        )
-    }
-
-    // MARK: - Gesture Handlers
-
-    @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
-        focusHardwareKeyboard()
-        guard let session, session.isStarted else { return }
-        if touchMode == .directTouch {
-            sendAbsoluteCursorPosition(at: gr.location(in: self))
-        } else {
-            sendCurrentVirtualCursorPosition()
-        }
-        session.sendMouseButton(action: StreamCoreBridge.btnActionPress, button: StreamCoreBridge.btnLeft)
-        session.sendMouseButton(action: StreamCoreBridge.btnActionRelease, button: StreamCoreBridge.btnLeft)
-    }
-
-    @objc private func handleTwoFingerTap(_ gr: UITapGestureRecognizer) {
-        focusHardwareKeyboard()
-        let loc = gr.location(in: self)
-        if touchMode == .directTouch {
-            let feedback = UIImpactFeedbackGenerator(style: .light)
-            feedback.impactOccurred()
-            showTouchRipple(at: loc, isRightClick: true)
-        }
-        guard let session, session.isStarted else { return }
-        if touchMode == .directTouch {
-            sendAbsoluteCursorPosition(at: loc)
-        } else {
-            sendCurrentVirtualCursorPosition()
-        }
-        session.sendMouseButton(action: StreamCoreBridge.btnActionPress, button: StreamCoreBridge.btnRight)
-        session.sendMouseButton(action: StreamCoreBridge.btnActionRelease, button: StreamCoreBridge.btnRight)
-    }
-
-    @objc private func handleLongPressRightClick(_ gr: UILongPressGestureRecognizer) {
-        guard gr.state == .began else { return }
-        focusHardwareKeyboard()
-        let feedback = UIImpactFeedbackGenerator(style: .medium)
-        feedback.impactOccurred()
-        guard let session, session.isStarted else { return }
-        if touchMode == .directTouch {
-            sendAbsoluteCursorPosition(at: gr.location(in: self))
-        } else {
-            sendCurrentVirtualCursorPosition()
-        }
-        session.sendMouseButton(action: StreamCoreBridge.btnActionPress, button: StreamCoreBridge.btnRight)
-        session.sendMouseButton(action: StreamCoreBridge.btnActionRelease, button: StreamCoreBridge.btnRight)
-    }
-
-    @objc private func handleDoubleTapAndDrag(_ gr: UILongPressGestureRecognizer) {
-        guard let session, session.isStarted else { return }
-        let loc = gr.location(in: self)
-        switch gr.state {
-        case .began:
-            isDoubleTapDragging = true
-            lastTrackpadPanPoint = loc
-            if touchMode == .directTouch {
-                sendAbsoluteCursorPosition(at: loc)
-            } else {
-                sendCurrentVirtualCursorPosition()
-            }
-            session.sendMouseButton(action: StreamCoreBridge.btnActionPress, button: StreamCoreBridge.btnLeft)
-        case .changed:
-            if touchMode == .directTouch {
-                sendAbsoluteCursorPosition(at: loc)
-            } else {
-                let dx = loc.x - lastTrackpadPanPoint.x
-                let dy = loc.y - lastTrackpadPanPoint.y
-                lastTrackpadPanPoint = loc
-                advanceVirtualCursor(deltaX: dx, deltaY: dy)
-                sendCurrentVirtualCursorPosition()
-            }
-        case .ended, .cancelled, .failed:
-            isDoubleTapDragging = false
-            session.sendMouseButton(action: StreamCoreBridge.btnActionRelease, button: StreamCoreBridge.btnLeft)
-        default:
-            break
-        }
-    }
-
-    @objc private func handleOneFingerPan(_ gr: UIPanGestureRecognizer) {
-        guard !isDoubleTapDragging else { return }
-        let loc = gr.location(in: self)
-        switch gr.state {
-        case .began:
-            lastTrackpadPanPoint = loc
-        case .changed:
-            if touchMode == .trackpad {
-                let dx = loc.x - lastTrackpadPanPoint.x
-                let dy = loc.y - lastTrackpadPanPoint.y
-                lastTrackpadPanPoint = loc
-                advanceVirtualCursor(deltaX: dx, deltaY: dy)
-                sendCurrentVirtualCursorPosition()
-            } else {
-                sendAbsoluteCursorPosition(at: loc)
-            }
-        default:
-            break
-        }
-    }
-
-    private func advanceVirtualCursor(deltaX: CGFloat, deltaY: CGFloat) {
-        let (refW, refH) = effectiveStreamSize()
-        let hostW = max(1.0, bounds.width)
-        let hostH = max(1.0, bounds.height)
-        let scaleX = (CGFloat(refW) / hostW) * trackpadSensitivity / max(zoomScale, 1.0)
-        let scaleY = (CGFloat(refH) / hostH) * trackpadSensitivity / max(zoomScale, 1.0)
-        virtualCursorStreamPos.x += deltaX * scaleX
-        virtualCursorStreamPos.y += deltaY * scaleY
-        clampVirtualCursor()
-        updateVirtualCursorLayerPosition()
-    }
-
-    @objc private func handleTwoFingerScroll(_ gr: UIPanGestureRecognizer) {
-        guard !isPinchZooming else { return }
-        guard let session, session.isStarted else { return }
-        let translation = gr.translation(in: self)
-        switch gr.state {
-        case .began:
-            if touchMode == .directTouch {
-                sendAbsoluteCursorPosition(at: gr.location(in: self))
-            }
-            lastScrollTranslation = translation
-        case .changed:
-            let dx = translation.x - lastScrollTranslation.x
-            let dy = translation.y - lastScrollTranslation.y
-            lastScrollTranslation = translation
-            let scrollV = Int16(clamping: Int((dy * 3.5).rounded()))
-            let scrollH = Int16(clamping: Int((-dx * 3.5).rounded()))
-            if scrollV != 0 { session.sendScrollV(scrollV) }
-            if scrollH != 0 { session.sendScrollH(scrollH) }
-        default:
-            lastScrollTranslation = .zero
-        }
-    }
-
-    @objc private func handleThreeFingerPan(_ gr: UIPanGestureRecognizer) {
-        guard zoomScale > 1.02 else { return }
-        switch gr.state {
-        case .began:
-            threeFingerStartPan = panOffset
-        case .changed:
-            let translation = gr.translation(in: self)
-            panOffset = CGSize(
-                width: threeFingerStartPan.width + translation.x,
-                height: threeFingerStartPan.height + translation.y
-            )
-            clampPanOffset()
-            needsRedraw = true
-            updateVirtualCursorLayerPosition()
-        default:
-            break
-        }
-    }
-
-    @objc private func handlePinchZoom(_ gr: UIPinchGestureRecognizer) {
-        let loc = gr.location(in: self)
-        switch gr.state {
-        case .began:
-            pinchStartScale = zoomScale
-            pinchStartPan = panOffset
-            pinchStartLocation = loc
-            isPinchZooming = false
-        case .changed:
-            if abs(gr.scale - 1.0) > 0.07 || zoomScale > 1.02 {
-                isPinchZooming = true
-            }
-            guard isPinchZooming else { return }
-            let newScale = min(max(pinchStartScale * gr.scale, 1.0), 4.0)
-            let ratio = newScale / max(pinchStartScale, 1.0)
-            let cx = bounds.width * 0.5
-            let cy = bounds.height * 0.5
-            let anchorDx = pinchStartLocation.x - cx - pinchStartPan.width
-            let anchorDy = pinchStartLocation.y - cy - pinchStartPan.height
-            let moveDx = loc.x - pinchStartLocation.x
-            let moveDy = loc.y - pinchStartLocation.y
-
-            zoomScale = newScale
-            panOffset = CGSize(
-                width: (loc.x - cx) - anchorDx * ratio + moveDx * 0.25,
-                height: (loc.y - cy) - anchorDy * ratio + moveDy * 0.25
-            )
-            clampPanOffset()
-            needsRedraw = true
-            updateVirtualCursorLayerPosition()
-            onZoomChanged?(zoomScale)
-        case .ended, .cancelled:
-            isPinchZooming = false
-            if zoomScale < 1.04 {
-                resetZoom()
-            }
-        default:
-            break
-        }
-    }
-
-    private func clampPanOffset() {
-        if zoomScale <= 1.01 {
-            panOffset = .zero
-            return
-        }
-        let maxX = bounds.width * (zoomScale - 1.0) * 0.55
-        let maxY = bounds.height * (zoomScale - 1.0) * 0.55
-        panOffset.width = min(max(panOffset.width, -maxX), maxX)
-        panOffset.height = min(max(panOffset.height, -maxY), maxY)
-    }
-
-    // MARK: - Direct Mobile Touch State Machine
-
-    private func showDragIndicator(at point: CGPoint) {
+    private func showDragIndicator(at point: CGPoint, style: DragIndicatorStyle) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let size: CGFloat = (style == .longPressReady) ? 34 : 24
+        dragIndicatorLayer.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        dragIndicatorLayer.path = UIBezierPath(ovalIn: dragIndicatorLayer.bounds).cgPath
+        switch style {
+        case .longPressReady:
+            dragIndicatorLayer.fillColor = UIColor.systemOrange.withAlphaComponent(0.20).cgColor
+            dragIndicatorLayer.strokeColor = UIColor.systemOrange.withAlphaComponent(0.95).cgColor
+            dragIndicatorLayer.lineWidth = 2.4
+        case .dragging:
+            dragIndicatorLayer.fillColor = UIColor.systemBlue.withAlphaComponent(0.24).cgColor
+            dragIndicatorLayer.strokeColor = UIColor.white.withAlphaComponent(0.92).cgColor
+            dragIndicatorLayer.lineWidth = 2.0
+        }
         dragIndicatorLayer.position = point
         dragIndicatorLayer.isHidden = false
         CATransaction.commit()
@@ -1149,212 +818,185 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UIGestureReco
         CATransaction.commit()
     }
 
-    public func cancelActiveTouchInteraction(releasingOn fallbackSession: NativeStreamSession? = nil) {
-        directLongPressWorkItem?.cancel()
-        directLongPressWorkItem = nil
-
-        var shouldReleaseLeft = false
-        if case .dragging = directTouchPhase {
-            shouldReleaseLeft = true
-        }
-        if isDoubleTapDragging {
-            isDoubleTapDragging = false
-            shouldReleaseLeft = true
-        }
-
-        let targetSession = session ?? fallbackSession
-        if shouldReleaseLeft, let targetSession, targetSession.isStarted {
-            targetSession.sendMouseButton(action: StreamCoreBridge.btnActionRelease, button: StreamCoreBridge.btnLeft)
-        }
-
-        hideDragIndicator()
-        directTouchPhase = .idle
-        activeDirectTouches.removeAll()
+    public func cancelActiveTouchInteraction(releasingOn targetSessionOverride: NativeStreamSession? = nil) {
+        let targetSession = targetSessionOverride ?? session
+        let actions = gestureEngine.cancelAllInteractions()
+        touchIdMap.removeAll(keepingCapacity: true)
+        executeTouchActions(actions, on: targetSession)
+        stopInertiaDisplayLink()
     }
+
+    private func pointerId(for touch: UITouch) -> UInt64 {
+        let key = ObjectIdentifier(touch)
+        if let existing = touchIdMap[key] {
+            return existing
+        }
+        let assigned = nextTouchPointerId
+        nextTouchPointerId &+= 1
+        if nextTouchPointerId == 0 {
+            nextTouchPointerId = 1
+        }
+        touchIdMap[key] = assigned
+        return assigned
+    }
+
+    private func makeTouchPointers(from touches: Set<UITouch>) -> [MobileTouchPointer] {
+        var result: [MobileTouchPointer] = []
+        result.reserveCapacity(touches.count)
+        for touch in touches {
+            let loc = touch.location(in: self)
+            let id = pointerId(for: touch)
+            result.append(MobileTouchPointer(id: id, x: Double(loc.x), y: Double(loc.y)))
+        }
+        return result
+    }
+
+    private func executeTouchActions(_ actions: [MobileTouchAction], on targetSession: NativeStreamSession?) {
+        let activeSess = (targetSession?.isStarted == true) ? targetSession : nil
+        for action in actions {
+            switch action {
+            case let .moveAbsolute(streamX, streamY, refWidth, refHeight):
+                activeSess?.sendMousePosition(x: streamX, y: streamY, refWidth: refWidth, refHeight: refHeight)
+
+            case let .mouseButton(button, pressed):
+                let act = pressed ? StreamCoreBridge.btnActionPress : StreamCoreBridge.btnActionRelease
+                activeSess?.sendMouseButton(action: act, button: button.rawValue)
+
+            case let .scroll(vertical, horizontal):
+                if vertical != 0 {
+                    activeSess?.sendScrollV(vertical)
+                }
+                if horizontal != 0 {
+                    activeSess?.sendScrollH(horizontal)
+                }
+
+            case let .viewportChanged(vp):
+                needsRedraw = true
+                onZoomChanged?(CGFloat(vp.zoomScale))
+
+            case let .virtualCursorMoved(_, viewPoint):
+                updateVirtualCursorLayerPosition(CGPoint(x: viewPoint.x, y: viewPoint.y))
+
+            case let .haptic(style):
+                switch style {
+                case .light:
+                    lightHaptic.impactOccurred()
+                case .medium:
+                    mediumHaptic.impactOccurred()
+                }
+
+            case let .visual(feedback):
+                switch feedback {
+                case let .tapRipple(point, isRightClick):
+                    showTouchRipple(at: CGPoint(x: point.x, y: point.y), isRightClick: isRightClick)
+                case let .longPressReady(point):
+                    showDragIndicator(at: CGPoint(x: point.x, y: point.y), style: .longPressReady)
+                case let .dragIndicator(point):
+                    showDragIndicator(at: CGPoint(x: point.x, y: point.y), style: .dragging)
+                case .hideDragIndicator:
+                    hideDragIndicator()
+                }
+
+            case .focusKeyboard:
+                focusHardwareKeyboard()
+
+            case let .scheduleLongPressTimer(token, delaySec):
+                longPressWorkItem?.cancel()
+                let workItem = DispatchWorkItem { [weak self] in
+                    self?.handleLongPressTimer(token: token)
+                }
+                longPressWorkItem = workItem
+                DispatchQueue.main.asyncAfter(deadline: .now() + delaySec, execute: workItem)
+
+            case .cancelLongPressTimer:
+                longPressWorkItem?.cancel()
+                longPressWorkItem = nil
+
+            case let .setInertiaRunning(running):
+                if running {
+                    startInertiaDisplayLink()
+                } else {
+                    stopInertiaDisplayLink()
+                }
+            }
+        }
+    }
+
+    private func handleLongPressTimer(token: UInt64) {
+        let actions = gestureEngine.handleLongPressTimerFired(token: token)
+        executeTouchActions(actions, on: session)
+    }
+
+    private func startInertiaDisplayLink() {
+        guard inertiaDisplayLink == nil else { return }
+        let proxy = InertiaDisplayLinkProxy(target: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(InertiaDisplayLinkProxy.handleTick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        lastInertiaTimestamp = 0
+        link.add(to: .main, forMode: .common)
+        inertiaDisplayLink = link
+    }
+
+    private func stopInertiaDisplayLink() {
+        inertiaDisplayLink?.invalidate()
+        inertiaDisplayLink = nil
+        lastInertiaTimestamp = 0
+    }
+
+    fileprivate func handleInertiaDisplayLinkTick(_ link: CADisplayLink) {
+        let now = link.timestamp
+        let dt = (lastInertiaTimestamp > 0 && now > lastInertiaTimestamp) ? (now - lastInertiaTimestamp) : (1.0 / 60.0)
+        lastInertiaTimestamp = now
+        let actions = gestureEngine.stepInertia(dtSec: dt)
+        executeTouchActions(actions, on: session)
+    }
+
+    // MARK: - Unified UITouch Pipeline
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        guard touchMode == .directTouch else { return }
-
-        activeDirectTouches.formUnion(touches)
-        activeDirectTouches = activeDirectTouches.filter { $0.phase != .ended && $0.phase != .cancelled }
-
-        if activeDirectTouches.count >= 2 {
-            directLongPressWorkItem?.cancel()
-            directLongPressWorkItem = nil
-            if case .dragging = directTouchPhase {
-                if let session, session.isStarted {
-                    session.sendMouseButton(action: StreamCoreBridge.btnActionRelease, button: StreamCoreBridge.btnLeft)
-                }
-                hideDragIndicator()
-            }
-            directTouchPhase = .multiTouchSuppressed
-            return
-        }
-
-        guard activeDirectTouches.count == 1,
-              case .idle = directTouchPhase,
-              let t = touches.first else {
-            return
-        }
-
-        let startPoint = t.location(in: self)
-        directLongPressWorkItem?.cancel()
-        directTouchPhase = .pending(touch: t, startPoint: startPoint)
-
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self, self.touchMode == .directTouch else { return }
-            guard case .pending(let tracked, let origin) = self.directTouchPhase,
-                  tracked === t else {
-                return
-            }
-            self.directTouchPhase = .rightClickTriggered(touch: tracked)
-            let feedback = UIImpactFeedbackGenerator(style: .medium)
-            feedback.impactOccurred()
-            self.showTouchRipple(at: origin, isRightClick: true)
-            self.focusHardwareKeyboard()
-            if let session = self.session, session.isStarted {
-                self.sendAbsoluteCursorPosition(at: origin)
-                session.sendMouseButton(action: StreamCoreBridge.btnActionPress, button: StreamCoreBridge.btnRight)
-                session.sendMouseButton(action: StreamCoreBridge.btnActionRelease, button: StreamCoreBridge.btnRight)
-            }
-        }
-        directLongPressWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: workItem)
+        syncEngineGeometryIfNeeded()
+        let pointers = makeTouchPointers(from: touches)
+        let actions = gestureEngine.handlePointersBegan(pointers, timestampSec: CACurrentMediaTime())
+        executeTouchActions(actions, on: session)
     }
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        guard touchMode == .directTouch else { return }
-
-        switch directTouchPhase {
-        case .pending(let tracked, let startPoint):
-            guard touches.contains(tracked) else { return }
-            let loc = tracked.location(in: self)
-            let distance = hypot(loc.x - startPoint.x, loc.y - startPoint.y)
-            if distance >= Self.directDragThresholdPt {
-                directLongPressWorkItem?.cancel()
-                directLongPressWorkItem = nil
-                directTouchPhase = .dragging(touch: tracked)
-                focusHardwareKeyboard()
-                if let session, session.isStarted {
-                    sendAbsoluteCursorPosition(at: startPoint)
-                    session.sendMouseButton(action: StreamCoreBridge.btnActionPress, button: StreamCoreBridge.btnLeft)
-                    sendAbsoluteCursorPosition(at: loc)
-                }
-                showDragIndicator(at: loc)
-            }
-        case .dragging(let tracked):
-            guard touches.contains(tracked) else { return }
-            let loc = tracked.location(in: self)
-            if let session, session.isStarted {
-                sendAbsoluteCursorPosition(at: loc)
-            }
-            showDragIndicator(at: loc)
-        case .idle, .rightClickTriggered, .multiTouchSuppressed:
-            break
-        }
+        let pointers = makeTouchPointers(from: touches)
+        let actions = gestureEngine.handlePointersMoved(pointers, timestampSec: CACurrentMediaTime())
+        executeTouchActions(actions, on: session)
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        guard touchMode == .directTouch else { return }
-
-        activeDirectTouches.subtract(touches)
-        activeDirectTouches = activeDirectTouches.filter { $0.phase != .ended && $0.phase != .cancelled }
-
-        switch directTouchPhase {
-        case .pending(let tracked, let startPoint):
-            guard touches.contains(tracked) else { return }
-            directLongPressWorkItem?.cancel()
-            directLongPressWorkItem = nil
-            focusHardwareKeyboard()
-            if let session, session.isStarted {
-                sendAbsoluteCursorPosition(at: startPoint)
-                session.sendMouseButton(action: StreamCoreBridge.btnActionPress, button: StreamCoreBridge.btnLeft)
-                session.sendMouseButton(action: StreamCoreBridge.btnActionRelease, button: StreamCoreBridge.btnLeft)
-            }
-            showTouchRipple(at: startPoint, isRightClick: false)
-            directTouchPhase = .idle
-        case .dragging(let tracked):
-            guard touches.contains(tracked) else { return }
-            let loc = tracked.location(in: self)
-            if let session, session.isStarted {
-                sendAbsoluteCursorPosition(at: loc)
-                session.sendMouseButton(action: StreamCoreBridge.btnActionRelease, button: StreamCoreBridge.btnLeft)
-            }
-            hideDragIndicator()
-            directTouchPhase = .idle
-        case .rightClickTriggered(let tracked):
-            if touches.contains(tracked) || activeDirectTouches.isEmpty {
-                directTouchPhase = .idle
-            }
-        case .multiTouchSuppressed:
-            if activeDirectTouches.isEmpty {
-                directTouchPhase = .idle
-            }
-        case .idle:
-            break
+        let pointers = makeTouchPointers(from: touches)
+        let actions = gestureEngine.handlePointersEnded(pointers, timestampSec: CACurrentMediaTime())
+        for touch in touches {
+            touchIdMap.removeValue(forKey: ObjectIdentifier(touch))
         }
+        executeTouchActions(actions, on: session)
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        guard touchMode == .directTouch else { return }
-
-        activeDirectTouches.subtract(touches)
-        activeDirectTouches = activeDirectTouches.filter { $0.phase != .ended && $0.phase != .cancelled }
-
-        directLongPressWorkItem?.cancel()
-        directLongPressWorkItem = nil
-
-        if case .dragging = directTouchPhase {
-            if let session, session.isStarted {
-                session.sendMouseButton(action: StreamCoreBridge.btnActionRelease, button: StreamCoreBridge.btnLeft)
-            }
-            hideDragIndicator()
+        let pointers = makeTouchPointers(from: touches)
+        let actions = gestureEngine.handlePointersCancelled(pointers)
+        for touch in touches {
+            touchIdMap.removeValue(forKey: ObjectIdentifier(touch))
         }
-        directTouchPhase = .idle
+        executeTouchActions(actions, on: session)
     }
 
-    // MARK: - UIGestureRecognizerDelegate
-
-    public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if touchMode == .directTouch {
-            if gestureRecognizer === singleTapGR ||
-               gestureRecognizer === longPressRightGR ||
-               gestureRecognizer === doubleTapDragGR ||
-               gestureRecognizer === oneFingerPanGR {
-                return false
-            }
+    private func syncEngineGeometryIfNeeded() {
+        let (refW, refH) = effectiveStreamSize()
+        if bounds.width > 0, bounds.height > 0,
+           (abs(gestureEngine.hostWidth - Double(bounds.width)) > 0.5 ||
+            abs(gestureEngine.hostHeight - Double(bounds.height)) > 0.5 ||
+            gestureEngine.streamWidth != refW ||
+            gestureEngine.streamHeight != refH) {
+            syncEngineGeometry()
         }
-        if gestureRecognizer === threeFingerPanGR {
-            return zoomScale > 1.02
-        }
-        return super.gestureRecognizerShouldBegin(gestureRecognizer)
-    }
-
-    public func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        if (gestureRecognizer == twoFingerScrollGR && otherGestureRecognizer == pinchGR) ||
-           (gestureRecognizer == pinchGR && otherGestureRecognizer == twoFingerScrollGR) ||
-           (gestureRecognizer == oneFingerPanGR && otherGestureRecognizer == doubleTapDragGR) ||
-           (gestureRecognizer == doubleTapDragGR && otherGestureRecognizer == oneFingerPanGR) {
-            return true
-        }
-        return false
-    }
-
-    public func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        if gestureRecognizer == singleTapGR && otherGestureRecognizer == twoFingerTapGR {
-            return true
-        }
-        return false
     }
 
     // MARK: - Hardware Keyboard (UIKey)
@@ -1449,6 +1091,7 @@ public struct IOSMetalStreamView: UIViewRepresentable {
     public let streamHeight: Int
     public let sharpeningPercent: Int
     public let touchMode: IOSTouchMode
+    public let trackpadSensitivity: CGFloat
     public let stickyModifiers: IOSStickyModifiers
     public let onViewCreated: (IOSMetalStreamUIView) -> Void
 
@@ -1458,6 +1101,7 @@ public struct IOSMetalStreamView: UIViewRepresentable {
         streamHeight: Int,
         sharpeningPercent: Int,
         touchMode: IOSTouchMode,
+        trackpadSensitivity: CGFloat = 1.25,
         stickyModifiers: IOSStickyModifiers,
         onViewCreated: @escaping (IOSMetalStreamUIView) -> Void
     ) {
@@ -1466,6 +1110,7 @@ public struct IOSMetalStreamView: UIViewRepresentable {
         self.streamHeight = streamHeight
         self.sharpeningPercent = sharpeningPercent
         self.touchMode = touchMode
+        self.trackpadSensitivity = trackpadSensitivity
         self.stickyModifiers = stickyModifiers
         self.onViewCreated = onViewCreated
     }
@@ -1477,6 +1122,7 @@ public struct IOSMetalStreamView: UIViewRepresentable {
         view.streamHeight = streamHeight
         view.sharpeningNormalized = Float(sharpeningPercent) / 100.0
         view.touchMode = touchMode
+        view.trackpadSensitivity = trackpadSensitivity
         view.stickyModifiers = stickyModifiers
         DispatchQueue.main.async {
             onViewCreated(view)
@@ -1495,6 +1141,9 @@ public struct IOSMetalStreamView: UIViewRepresentable {
         uiView.sharpeningNormalized = Float(sharpeningPercent) / 100.0
         if uiView.touchMode != touchMode {
             uiView.touchMode = touchMode
+        }
+        if abs(uiView.trackpadSensitivity - trackpadSensitivity) > 0.001 {
+            uiView.trackpadSensitivity = trackpadSensitivity
         }
         if uiView.stickyModifiers != stickyModifiers {
             uiView.stickyModifiers = stickyModifiers

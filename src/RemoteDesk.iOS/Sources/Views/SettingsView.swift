@@ -222,7 +222,7 @@ public struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("鼠标模式指针灵敏度")
+                    Text("触控板指针灵敏度")
                     Spacer()
                     Text(String(format: "%.2fx", vm.trackpadSensitivity))
                         .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -301,7 +301,7 @@ public struct SettingsView: View {
         } header: {
             Text("关于 RemoteDesk iOS")
         } footer: {
-            Text("手势指南：触控模式支持单指轻触左键、单指直接按住拖拽/框选、原地长按或双指轻触右键、双指滑动滚轮、双指捏合缩放、三指拖动平移缩放画面；鼠标模式支持单指移动指针、轻触左键、双击按住拖拽。")
+            Text("手势指南：平板触控支持单指轻点/双击左键、单指自然滑动滚轮与惯性、长按抬手或双指轻点右键、长按震动后拖动框选/拖拽、双指捏合与拖动缩放平移；触控板支持速度自适应指针、轻点左键、双击按住或长按后拖拽、双指滚轮与缩放。")
         }
     }
 

@@ -421,6 +421,15 @@ private fun TouchAndSessionCard(
                         }
                     }
                 }
+                Text(
+                    text = if (uiState.defaultTouchMode == AndroidTouchMode.DIRECT_TOUCH) {
+                        "平板触控：单指滑动自然滚动页面（带惯性），轻点/双击左键，长按抬手右键、长按后拖动左键拖拽。"
+                    } else {
+                        "触控板：单指相对移动虚拟指针（支持微调与加速），双指滑动滚动页面，双击按住或长按后拖动。"
+                    },
+                    fontSize = 11.5.sp,
+                    color = palette.muted,
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -549,7 +558,7 @@ private fun AboutCard(
             }
 
             Text(
-                text = "手势指南：单指轻触左键点击；双指轻触或单指长按右键菜单；双击后按住拖动框选/拖拽；双指滑动滚轮；双指捏合缩放画面。",
+                text = "手势指南：平板触控下单指滑动自然滚轮（带惯性）、轻点/双击左键、长按抬手或双指轻点右键、长按后拖动为左键拖拽、双指捏合缩放平移；触控板下单指相对移指针、双指滚动或缩放。",
                 fontSize = 12.sp,
                 color = palette.muted,
             )

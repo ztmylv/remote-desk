@@ -103,6 +103,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.remotedesk.android.gamestream.AutoPairOrchestrator
 import com.remotedesk.android.gamestream.GameStreamClient
 import com.remotedesk.android.gamestream.GameStreamIdentity
@@ -281,8 +284,13 @@ class RemoteSessionController(
     }
 
     fun onSurfaceDestroyed() {
+        hostView?.cancelActiveInteraction()
         currentSurface = null
         surfaceDeferred = CompletableDeferred()
+    }
+
+    fun cancelActiveTouchInteraction() {
+        hostView?.cancelActiveInteraction()
     }
 
     fun start() {
@@ -303,6 +311,7 @@ class RemoteSessionController(
 
         val old = _uiState.value.activeSession
         if (old != null) {
+            hostView?.cancelActiveInteraction()
             _uiState.update { it.copy(activeSession = null) }
             hostView?.session = null
             scope.launch(Dispatchers.IO) { old.stop() }
@@ -329,6 +338,7 @@ class RemoteSessionController(
         heartbeatJob?.cancel()
         toastJob?.cancel()
 
+        hostView?.cancelActiveInteraction()
         val sess = _uiState.value.activeSession
         _uiState.update { it.copy(activeSession = null) }
         hostView?.session = null
@@ -743,12 +753,14 @@ class RemoteSessionController(
     // MARK: - Quick Controls Actions
 
     fun toggleTouchMode() {
-        val next = if (_uiState.value.touchMode == VmTouchMode.TRACKPAD) VmTouchMode.DIRECT_TOUCH else VmTouchMode.TRACKPAD
+        hostView?.cancelActiveInteraction()
+        val next = if (_uiState.value.touchMode == VmTouchMode.DIRECT_TOUCH) VmTouchMode.TRACKPAD else VmTouchMode.DIRECT_TOUCH
         _uiState.update { it.copy(touchMode = next) }
         showToast("已切换至「${next.displayName}」模式")
     }
 
     fun toggleImeKeyboard() {
+        hostView?.cancelActiveInteraction()
         val next = !_uiState.value.isImeKeyboardActive
         _uiState.update { it.copy(isImeKeyboardActive = next) }
         hostView?.setImeKeyboardVisible(next)
@@ -814,6 +826,7 @@ class RemoteSessionController(
     }
 
     fun openSheet(kind: SessionSheetKind) {
+        hostView?.cancelActiveInteraction()
         if (kind == SessionSheetKind.QUALITY) {
             _uiState.update { it.copy(draftOptions = it.currentOptions, activeSheet = kind) }
         } else {
@@ -894,6 +907,7 @@ class RemoteSessionController(
     }
 
     fun requestPowerAction(action: String, label: String) {
+        hostView?.cancelActiveInteraction()
         if (action == "lock") {
             executeConfirmedPowerAction(action, label)
         } else {
@@ -1267,9 +1281,22 @@ fun RemoteSessionScreen(
     }
 
     val state by controller.uiState.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     BackHandler {
         controller.cancelAndDisconnect()
+    }
+
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                controller.cancelActiveTouchInteraction()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     DisposableEffect(controller) {
@@ -1286,6 +1313,12 @@ fun RemoteSessionScreen(
     var capsuleNormalizedX by remember { mutableFloatStateOf(0.5f) }
     var capsuleNormalizedY by remember { mutableFloatStateOf(0.06f) }
 
+    LaunchedEffect(isCapsuleExpanded, state.activeSheet, state.pendingPowerAction) {
+        if (isCapsuleExpanded || state.activeSheet != null || state.pendingPowerAction != null) {
+            controller.cancelActiveTouchInteraction()
+        }
+    }
+
     LaunchedEffect(isCapsuleExpanded, isCapsuleDimmed) {
         if (!isCapsuleExpanded && !isCapsuleDimmed) {
             delay(3500L)
@@ -1293,6 +1326,17 @@ fun RemoteSessionScreen(
                 isCapsuleDimmed = true
             }
         }
+    }
+
+    val effectiveStreamWidth = if (state.latestMetrics.videoWidth > 0) {
+        state.latestMetrics.videoWidth
+    } else {
+        state.currentOptions.width
+    }
+    val effectiveStreamHeight = if (state.latestMetrics.videoHeight > 0) {
+        state.latestMetrics.videoHeight
+    } else {
+        state.currentOptions.height
     }
 
     BoxWithConstraints(
@@ -1306,8 +1350,8 @@ fun RemoteSessionScreen(
 
         StreamSurfaceView(
             session = state.activeSession,
-            streamWidth = state.currentOptions.width,
-            streamHeight = state.currentOptions.height,
+            streamWidth = effectiveStreamWidth,
+            streamHeight = effectiveStreamHeight,
             touchMode = state.touchMode,
             trackpadSensitivity = state.trackpadSensitivity,
             stickyModifiers = state.stickyModifiers,
@@ -2278,16 +2322,19 @@ private fun HelpSheetContent(onClose: () -> Unit) {
             Text("操作手势指南", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF5F5F7))
             TextButton(onClick = onClose) { Text("完成", color = Color(0xFF0A84FF)) }
         }
-        Text("• 单指轻触：鼠标左键点击", fontSize = 13.5.sp, color = Color(0xFFD1D1D6))
-        Text("• 双指轻触 / 单指长按：鼠标右键", fontSize = 13.5.sp, color = Color(0xFFD1D1D6))
-        Text("• 双击后按住拖动：左键拖拽 / 框选", fontSize = 13.5.sp, color = Color(0xFFD1D1D6))
-        Text("• 单指滑动：移动指针（触控板/直触屏）", fontSize = 13.5.sp, color = Color(0xFFD1D1D6))
-        Text("• 双指上下/左右滑动：滚轮滚动", fontSize = 13.5.sp, color = Color(0xFFD1D1D6))
-        Text("• 双指捏合：局部放大与平移画面", fontSize = 13.5.sp, color = Color(0xFFD1D1D6))
+        Text("平板触控模式（默认）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A84FF))
+        Text("• 单指轻点 / 双击：立即左键单击 / 双击（零延迟）", fontSize = 13.sp, color = Color(0xFFD1D1D6))
+        Text("• 单指滑动：自然滚动页面与列表（支持抬手惯性，触碰即停）", fontSize = 13.sp, color = Color(0xFFD1D1D6))
+        Text("• 单指长按后抬手 / 双指轻点：鼠标右键菜单", fontSize = 13.sp, color = Color(0xFFD1D1D6))
+        Text("• 单指长按震动后拖动：左键拖拽窗口 / 文件 / 框选文本", fontSize = 13.sp, color = Color(0xFFD1D1D6))
+        Text("• 双指捏合 / 双指拖动：缩放与 1:1 平移远程画面", fontSize = 13.sp, color = Color(0xFFD1D1D6))
         HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
-        Text("• 拖动悬浮胶囊可吸附停靠到屏幕边缘", fontSize = 13.5.sp, color = Color(0xFFD1D1D6))
-        Text("• 支持蓝牙/外接键盘硬件按键直通", fontSize = 13.5.sp, color = Color(0xFFD1D1D6))
-        Text("• 点击「键盘」可调出系统输入法发送中文/英文", fontSize = 13.5.sp, color = Color(0xFFD1D1D6))
+        Text("触控板模式", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A84FF))
+        Text("• 单指滑动：相对移动虚拟指针（慢移微调，快滑加速）", fontSize = 13.sp, color = Color(0xFFD1D1D6))
+        Text("• 双击按住拖动 / 长按后拖动：左键拖拽与框选", fontSize = 13.sp, color = Color(0xFFD1D1D6))
+        Text("• 双指滑动：未放大时自然滚轮；捏合或放大后缩放平移", fontSize = 13.sp, color = Color(0xFFD1D1D6))
+        HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
+        Text("• 拖动悬浮胶囊可吸附停靠到屏幕边缘，支持外接键鼠与系统输入法", fontSize = 13.sp, color = Color(0xFFD1D1D6))
         Spacer(Modifier.height(16.dp))
     }
 }

@@ -56,12 +56,12 @@ import java.net.NetworkInterface
 import java.util.UUID
 
 enum class AndroidTouchMode(val rawValue: String, val displayName: String) {
-    TRACKPAD("trackpad", "触控板"),
-    DIRECT_TOUCH("directTouch", "直触屏");
+    DIRECT_TOUCH("directTouch", "平板触控"),
+    TRACKPAD("trackpad", "触控板");
 
     companion object {
         fun fromRaw(raw: String?): AndroidTouchMode =
-            entries.firstOrNull { it.rawValue == raw } ?: TRACKPAD
+            entries.firstOrNull { it.rawValue == raw } ?: DIRECT_TOUCH
     }
 }
 
@@ -196,7 +196,7 @@ data class MobileAppUiState(
     val easyTierAvailable: Boolean = false,
     val supportedCodecMask: Int = StreamViewportMapper.CODEC_MASK_H264,
     val codecCapabilityHint: String = "本机解码支持：检测中…",
-    val defaultTouchMode: AndroidTouchMode = AndroidTouchMode.TRACKPAD,
+    val defaultTouchMode: AndroidTouchMode = AndroidTouchMode.DIRECT_TOUCH,
     val hudVisibleByDefault: Boolean = false,
     val preferLandscapeSession: Boolean = true,
     val trackpadSensitivity: Float = 1.25f,

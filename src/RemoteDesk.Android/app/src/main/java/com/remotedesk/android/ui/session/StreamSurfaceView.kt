@@ -5,14 +5,16 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
-import android.view.GestureDetector
+import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -29,24 +31,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.remotedesk.android.policies.AndroidKeyMapper
 import com.remotedesk.android.policies.AndroidStickyModifiers
-import com.remotedesk.android.policies.StreamViewportMapper
+import com.remotedesk.android.policies.MobileTouchGestureEngine
+import com.remotedesk.android.policies.MobileViewportTransform
+import com.remotedesk.android.policies.TouchEventAction
+import com.remotedesk.android.policies.TouchFeedbackEvent
+import com.remotedesk.android.policies.TouchInputMode
+import com.remotedesk.android.policies.TouchInputSink
+import com.remotedesk.android.policies.TouchPointer
+import com.remotedesk.android.policies.ViewportTransformState
 import com.remotedesk.android.streaming.StreamSessionManager
 import com.remotedesk.android.streaming.StreamSessionManager.Companion.BTN_ACTION_PRESS
 import com.remotedesk.android.streaming.StreamSessionManager.Companion.BTN_ACTION_RELEASE
-import com.remotedesk.android.streaming.StreamSessionManager.Companion.BTN_LEFT
-import com.remotedesk.android.streaming.StreamSessionManager.Companion.BTN_RIGHT
 import com.remotedesk.android.ui.viewmodel.AndroidTouchMode
-import kotlin.math.abs
-import kotlin.math.hypot
-import kotlin.math.roundToInt
 
-private class VirtualCursorOverlayView(context: Context) : View(context) {
+private class TouchFeedbackOverlayView(context: Context) : View(context) {
     private val density = context.resources.displayMetrics.density
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+
+    private val cursorFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.FILL
     }
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val cursorStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         style = Paint.Style.STROKE
         strokeWidth = 1.4f * density
@@ -63,30 +68,149 @@ private class VirtualCursorOverlayView(context: Context) : View(context) {
         close()
     }
 
-    var cursorX: Float = 0f
-    var cursorY: Float = 0f
-    var showCursor: Boolean = true
+    private val rippleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f * density
+    }
+    private val rippleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val holdRingStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.6f * density
+    }
+    private val holdRingFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
+    private var cursorX: Float = 0f
+    private var cursorY: Float = 0f
+    private var cursorDragging: Boolean = false
+    var showCursor: Boolean = false
         set(value) {
             if (field != value) {
                 field = value
-                visibility = if (value) VISIBLE else GONE
                 invalidate()
             }
         }
 
-    fun updatePosition(x: Float, y: Float) {
+    private var rippleActive: Boolean = false
+    private var rippleX: Float = 0f
+    private var rippleY: Float = 0f
+    private var rippleIsRightClick: Boolean = false
+    private var rippleStartMs: Long = 0L
+
+    private var armedActive: Boolean = false
+    private var armedX: Float = 0f
+    private var armedY: Float = 0f
+
+    private var dragHaloActive: Boolean = false
+    private var dragHaloX: Float = 0f
+    private var dragHaloY: Float = 0f
+
+    fun updateCursor(x: Float, y: Float, isDragging: Boolean) {
         cursorX = x
         cursorY = y
-        invalidate()
+        cursorDragging = isDragging
+        if (showCursor) {
+            invalidate()
+        }
+    }
+
+    fun handleFeedback(event: TouchFeedbackEvent) {
+        when (event) {
+            is TouchFeedbackEvent.TapRipple -> {
+                armedActive = false
+                dragHaloActive = false
+                rippleActive = true
+                rippleX = event.x
+                rippleY = event.y
+                rippleIsRightClick = event.isRightClick
+                rippleStartMs = SystemClock.uptimeMillis()
+                invalidate()
+            }
+            is TouchFeedbackEvent.LongPressArmed -> {
+                armedActive = true
+                armedX = event.x
+                armedY = event.y
+                dragHaloActive = false
+                invalidate()
+            }
+            is TouchFeedbackEvent.DragActive -> {
+                armedActive = false
+                dragHaloActive = true
+                dragHaloX = event.x
+                dragHaloY = event.y
+                invalidate()
+            }
+            TouchFeedbackEvent.DragEnded -> {
+                armedActive = false
+                dragHaloActive = false
+                invalidate()
+            }
+            TouchFeedbackEvent.Clear -> {
+                armedActive = false
+                dragHaloActive = false
+                rippleActive = false
+                invalidate()
+            }
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!showCursor) return
-        canvas.save()
-        canvas.translate(cursorX, cursorY)
-        canvas.drawPath(cursorPath, fillPaint)
-        canvas.drawPath(cursorPath, strokePaint)
-        canvas.restore()
+        if (rippleActive) {
+            val elapsed = SystemClock.uptimeMillis() - rippleStartMs
+            if (elapsed in 0L..RIPPLE_DURATION_MS) {
+                val progress = elapsed.toFloat() / RIPPLE_DURATION_MS.toFloat()
+                val eased = 1f - (1f - progress) * (1f - progress)
+                val radius = (8f + 22f * eased) * density
+                val alpha = ((1f - progress) * 210f).toInt().coerceIn(0, 255)
+                val baseColor = if (rippleIsRightClick) COLOR_RIGHT_CLICK else COLOR_LEFT_CLICK
+                rippleStrokePaint.color = Color.argb(alpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+                rippleFillPaint.color = Color.argb((alpha * 0.22f).toInt(), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+                canvas.drawCircle(rippleX, rippleY, radius, rippleFillPaint)
+                canvas.drawCircle(rippleX, rippleY, radius, rippleStrokePaint)
+                postInvalidateOnAnimation()
+            } else {
+                rippleActive = false
+            }
+        }
+
+        if (armedActive) {
+            val radius = 24f * density
+            holdRingFillPaint.color = Color.argb(46, 255, 159, 10)
+            holdRingStrokePaint.color = Color.argb(230, 255, 159, 10)
+            canvas.drawCircle(armedX, armedY, radius, holdRingFillPaint)
+            canvas.drawCircle(armedX, armedY, radius, holdRingStrokePaint)
+        }
+
+        if (dragHaloActive) {
+            val radius = 20f * density
+            holdRingFillPaint.color = Color.argb(42, 10, 132, 255)
+            holdRingStrokePaint.color = Color.argb(220, 10, 132, 255)
+            canvas.drawCircle(dragHaloX, dragHaloY, radius, holdRingFillPaint)
+            canvas.drawCircle(dragHaloX, dragHaloY, radius, holdRingStrokePaint)
+        }
+
+        if (showCursor) {
+            if (cursorDragging) {
+                holdRingFillPaint.color = Color.argb(46, 10, 132, 255)
+                holdRingStrokePaint.color = Color.argb(210, 10, 132, 255)
+                canvas.drawCircle(cursorX, cursorY, 13f * density, holdRingFillPaint)
+                canvas.drawCircle(cursorX, cursorY, 13f * density, holdRingStrokePaint)
+            }
+            canvas.save()
+            canvas.translate(cursorX, cursorY)
+            canvas.drawPath(cursorPath, cursorFillPaint)
+            canvas.drawPath(cursorPath, cursorStrokePaint)
+            canvas.restore()
+        }
+    }
+
+    companion object {
+        private const val RIPPLE_DURATION_MS = 220L
+        private val COLOR_LEFT_CLICK = Color.rgb(240, 246, 255)
+        private val COLOR_RIGHT_CLICK = Color.rgb(255, 159, 10)
     }
 }
 
@@ -135,37 +259,54 @@ private class RemoteImeEditText(context: Context) : EditText(context) {
 
 class RemoteStreamHostView(context: Context) : FrameLayout(context) {
     val surfaceView = SurfaceView(context)
-    private val cursorOverlay = VirtualCursorOverlayView(context)
+    private val feedbackOverlay = TouchFeedbackOverlayView(context)
     private val imeEditText = RemoteImeEditText(context)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val choreographer = Choreographer.getInstance()
 
     var session: StreamSessionManager? = null
+        set(value) {
+            if (field !== value) {
+                cancelActiveInteraction()
+                field = value
+            }
+        }
+
     var streamWidth: Int = 1920
         set(value) {
             if (field != value && value > 0) {
                 field = value
-                clampVirtualCursor()
+                syncEngineMetrics()
                 requestLayout()
-                updateCursorOverlayPosition()
             }
         }
+
     var streamHeight: Int = 1080
         set(value) {
             if (field != value && value > 0) {
                 field = value
-                clampVirtualCursor()
+                syncEngineMetrics()
                 requestLayout()
-                updateCursorOverlayPosition()
             }
         }
-    var touchMode: AndroidTouchMode = AndroidTouchMode.TRACKPAD
+
+    var touchMode: AndroidTouchMode = AndroidTouchMode.DIRECT_TOUCH
         set(value) {
             if (field != value) {
                 field = value
-                cursorOverlay.showCursor = (value == AndroidTouchMode.TRACKPAD)
-                updateCursorOverlayPosition()
+                feedbackOverlay.showCursor = (value == AndroidTouchMode.TRACKPAD)
+                gestureEngine.setMode(value.toEngineMode())
             }
         }
+
     var trackpadSensitivity: Float = 1.25f
+        set(value) {
+            if (field != value) {
+                field = value
+                gestureEngine.setTrackpadSensitivity(value)
+            }
+        }
+
     var stickyModifiers: AndroidStickyModifiers = AndroidStickyModifiers()
 
     var onSurfaceReady: ((Surface, Int, Int) -> Unit)? = null
@@ -176,175 +317,116 @@ class RemoteStreamHostView(context: Context) : FrameLayout(context) {
     var onStickyModifiersConsumed: ((AndroidStickyModifiers) -> Unit)? = null
 
     private var surfaceAvailable = false
-    private var zoomScale = 1.0f
-    private var panOffsetX = 0f
-    private var panOffsetY = 0f
-
-    private var virtualCursorX = 960f
-    private var virtualCursorY = 540f
-
-    private var isDoubleTapDragging = false
-    private var doubleTapLastX = 0f
-    private var doubleTapLastY = 0f
-
-    private var isPinchZooming = false
-    private var pinchPrevFocusX = 0f
-    private var pinchPrevFocusY = 0f
-
-    private var twoFingerDownTime = 0L
-    private var twoFingerMoved = false
-    private var hadMultiTouchInGesture = false
-    private var twoFingerStartCenterX = 0f
-    private var twoFingerStartCenterY = 0f
-    private var lastTwoFingerCenterX = 0f
-    private var lastTwoFingerCenterY = 0f
-
     private var isResettingImeText = false
 
-    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var pendingLongPressRunnable: Runnable? = null
+    private var isFlingCallbackScheduled = false
+    private var lastFlingFrameNanos = 0L
 
-    private val gestureDetector = GestureDetector(
-        context,
-        object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent): Boolean = true
-
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (e.pointerCount > 1 || hadMultiTouchInGesture) return false
-                sendClickAt(e.x, e.y, BTN_LEFT)
-                return true
+    private val flingFrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!isFlingCallbackScheduled) return
+            val dtSec = if (lastFlingFrameNanos > 0L) {
+                ((frameTimeNanos - lastFlingFrameNanos).toDouble() / 1_000_000_000.0).toFloat()
+            } else {
+                1f / 60f
             }
-
-            override fun onLongPress(e: MotionEvent) {
-                if (isDoubleTapDragging || isPinchZooming || hadMultiTouchInGesture || e.pointerCount > 1) return
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                sendClickAt(e.x, e.y, BTN_RIGHT)
+            lastFlingFrameNanos = frameTimeNanos
+            gestureEngine.onFlingFrame(dtSec)
+            if (isFlingCallbackScheduled && gestureEngine.isFlinging) {
+                choreographer.postFrameCallback(this)
+            } else {
+                isFlingCallbackScheduled = false
+                lastFlingFrameNanos = 0L
             }
-
-            override fun onScroll(
-                e1: MotionEvent?,
-                e2: MotionEvent,
-                distanceX: Float,
-                distanceY: Float,
-            ): Boolean {
-                if (e2.pointerCount > 1 || hadMultiTouchInGesture || isDoubleTapDragging || isPinchZooming) return false
-                val dx = -distanceX
-                val dy = -distanceY
-                if (touchMode == AndroidTouchMode.TRACKPAD) {
-                    advanceVirtualCursor(dx, dy)
-                    sendCurrentVirtualCursorPosition()
-                } else {
-                    sendAbsoluteCursorPosition(e2.x, e2.y)
-                }
-                return true
-            }
-        },
-    ).apply {
-        setIsLongpressEnabled(true)
-        setOnDoubleTapListener(object : GestureDetector.OnDoubleTapListener {
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (hadMultiTouchInGesture) return false
-                sendClickAt(e.x, e.y, BTN_LEFT)
-                return true
-            }
-
-            override fun onDoubleTap(e: MotionEvent): Boolean {
-                val sess = session ?: return false
-                if (!sess.isStarted) return false
-                isDoubleTapDragging = true
-                doubleTapLastX = e.x
-                doubleTapLastY = e.y
-                if (touchMode == AndroidTouchMode.DIRECT_TOUCH) {
-                    sendAbsoluteCursorPosition(e.x, e.y)
-                } else {
-                    sendCurrentVirtualCursorPosition()
-                }
-                sess.sendMouseButton(BTN_ACTION_PRESS, BTN_LEFT)
-                return true
-            }
-
-            override fun onDoubleTapEvent(e: MotionEvent): Boolean {
-                if (!isDoubleTapDragging) return false
-                val sess = session
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_MOVE -> {
-                        if (touchMode == AndroidTouchMode.DIRECT_TOUCH) {
-                            sendAbsoluteCursorPosition(e.x, e.y)
-                        } else {
-                            val dx = e.x - doubleTapLastX
-                            val dy = e.y - doubleTapLastY
-                            doubleTapLastX = e.x
-                            doubleTapLastY = e.y
-                            advanceVirtualCursor(dx, dy)
-                            sendCurrentVirtualCursorPosition()
-                        }
-                    }
-                    MotionEvent.ACTION_UP,
-                    MotionEvent.ACTION_CANCEL,
-                    -> {
-                        isDoubleTapDragging = false
-                        sess?.sendMouseButton(BTN_ACTION_RELEASE, BTN_LEFT)
-                    }
-                }
-                return true
-            }
-        })
+        }
     }
 
-    private val scaleGestureDetector = ScaleGestureDetector(
-        context,
-        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-                pinchPrevFocusX = detector.focusX
-                pinchPrevFocusY = detector.focusY
-                return true
+    private val gestureSink: TouchInputSink = object : TouchInputSink {
+        override fun sendMousePosition(x: Short, y: Short, refWidth: Short, refHeight: Short) {
+            val sess = session ?: return
+            if (!sess.isStarted) return
+            sess.sendMousePosition(x, y, refWidth, refHeight)
+        }
+
+        override fun sendMouseButton(pressed: Boolean, button: Int) {
+            val sess = session ?: return
+            if (!sess.isStarted) return
+            val action = if (pressed) BTN_ACTION_PRESS else BTN_ACTION_RELEASE
+            sess.sendMouseButton(action, button)
+        }
+
+        override fun sendScrollV(highResDelta: Short) {
+            val sess = session ?: return
+            if (!sess.isStarted) return
+            sess.sendScrollV(highResDelta)
+        }
+
+        override fun sendScrollH(highResDelta: Short) {
+            val sess = session ?: return
+            if (!sess.isStarted) return
+            sess.sendScrollH(highResDelta)
+        }
+
+        override fun onViewportChanged(transform: ViewportTransformState) {
+            applySurfaceZoomPan(transform)
+            onZoomChanged?.invoke(transform.zoomScale)
+        }
+
+        override fun onVirtualCursorChanged(
+            streamX: Float,
+            streamY: Float,
+            viewX: Float,
+            viewY: Float,
+            isDragging: Boolean,
+        ) {
+            feedbackOverlay.updateCursor(viewX, viewY, isDragging)
+        }
+
+        override fun onHapticFeedback() {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+
+        override fun onVisualFeedback(event: TouchFeedbackEvent) {
+            feedbackOverlay.handleFeedback(event)
+        }
+
+        override fun onFlingStateChanged(active: Boolean) {
+            if (active) {
+                startFlingLoop()
+            } else {
+                stopFlingLoop()
             }
+        }
 
-            override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val factor = detector.scaleFactor
-                if (abs(factor - 1f) > 0.015f || zoomScale > 1.02f) {
-                    isPinchZooming = true
-                }
-                if (!isPinchZooming) return false
-
-                val prevScale = zoomScale
-                val nextScale = (prevScale * factor).coerceIn(1.0f, 4.0f)
-                val ratio = nextScale / prevScale.coerceAtLeast(1.0f)
-                val cx = width * 0.5f
-                val cy = height * 0.5f
-                val anchorDx = pinchPrevFocusX - cx - panOffsetX
-                val anchorDy = pinchPrevFocusY - cy - panOffsetY
-                val moveDx = detector.focusX - pinchPrevFocusX
-                val moveDy = detector.focusY - pinchPrevFocusY
-
-                zoomScale = nextScale
-                panOffsetX = (detector.focusX - cx) - anchorDx * ratio + moveDx * 0.5f
-                panOffsetY = (detector.focusY - cy) - anchorDy * ratio + moveDy * 0.5f
-                pinchPrevFocusX = detector.focusX
-                pinchPrevFocusY = detector.focusY
-
-                clampPanOffset()
-                applySurfaceZoomPan()
-                updateCursorOverlayPosition()
-                onZoomChanged?.invoke(zoomScale)
-                return true
+        override fun scheduleLongPress(delayMs: Long, token: Int) {
+            clearLongPressRunnable()
+            val runnable = Runnable {
+                pendingLongPressRunnable = null
+                gestureEngine.onLongPressTimeout(token)
             }
+            pendingLongPressRunnable = runnable
+            mainHandler.postDelayed(runnable, delayMs)
+        }
 
-            override fun onScaleEnd(detector: ScaleGestureDetector) {
-                isPinchZooming = false
-                if (zoomScale < 1.04f) {
-                    resetZoom()
-                }
-            }
-        },
+        override fun cancelLongPress() {
+            clearLongPressRunnable()
+        }
+    }
+
+    private val gestureEngine: MobileTouchGestureEngine = MobileTouchGestureEngine(
+        sink = gestureSink,
+        initialMode = touchMode.toEngineMode(),
     )
 
     init {
         setBackgroundColor(Color.BLACK)
         isFocusable = true
         isFocusableInTouchMode = true
+        feedbackOverlay.showCursor = (touchMode == AndroidTouchMode.TRACKPAD)
 
         addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(cursorOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(feedbackOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(imeEditText, LayoutParams(2, 2))
 
         imeEditText.translationX = -20f
@@ -370,6 +452,7 @@ class RemoteStreamHostView(context: Context) : FrameLayout(context) {
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 surfaceAvailable = false
+                cancelActiveInteraction()
                 onSurfaceDestroyed?.invoke()
             }
         })
@@ -385,7 +468,6 @@ class RemoteStreamHostView(context: Context) : FrameLayout(context) {
             override fun afterTextChanged(s: Editable?) {
                 if (isResettingImeText) return
                 val text = s?.toString().orEmpty()
-                // Wait for IME composing span to commit.
                 val composingStart = BaseInputConnection.getComposingSpanStart(s ?: return)
                 if (composingStart != -1) return
 
@@ -430,6 +512,9 @@ class RemoteStreamHostView(context: Context) : FrameLayout(context) {
             }
             false
         }
+
+        imeEditText.onDeleteBackwardEmpty = { sendBackspaceKey() }
+        imeEditText.onEnterPressed = { sendEnterKey() }
     }
 
     private fun resetImeSentinel() {
@@ -440,6 +525,7 @@ class RemoteStreamHostView(context: Context) : FrameLayout(context) {
     }
 
     fun setImeKeyboardVisible(visible: Boolean) {
+        cancelActiveInteraction()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
         if (visible) {
             resetImeSentinel()
@@ -454,12 +540,13 @@ class RemoteStreamHostView(context: Context) : FrameLayout(context) {
     }
 
     fun resetZoom() {
-        zoomScale = 1.0f
-        panOffsetX = 0f
-        panOffsetY = 0f
-        applySurfaceZoomPan()
-        updateCursorOverlayPosition()
-        onZoomChanged?.invoke(zoomScale)
+        gestureEngine.resetZoom()
+    }
+
+    fun cancelActiveInteraction() {
+        clearLongPressRunnable()
+        stopFlingLoop()
+        gestureEngine.cancelActiveInteraction()
     }
 
     fun currentSurfaceSize(): Pair<Int, Int> =
@@ -485,10 +572,29 @@ class RemoteStreamHostView(context: Context) : FrameLayout(context) {
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
         if (handleHardwareKeyEvent(event)) true else super.onKeyUp(keyCode, event)
 
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) {
+            cancelActiveInteraction()
+        }
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE) {
+            cancelActiveInteraction()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelActiveInteraction()
+        super.onDetachedFromWindow()
+    }
+
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val hostW = (right - left).coerceAtLeast(1)
         val hostH = (bottom - top).coerceAtLeast(1)
-        val rect = StreamViewportMapper.computeLetterboxRect(
+        val rect = MobileViewportTransform.computeLetterboxRect(
             hostWidth = hostW,
             hostHeight = hostH,
             streamWidth = streamWidth.coerceAtLeast(1),
@@ -500,79 +606,89 @@ class RemoteStreamHostView(context: Context) : FrameLayout(context) {
             rect.offsetX + rect.drawWidth,
             rect.offsetY + rect.drawHeight,
         )
-        cursorOverlay.layout(0, 0, hostW, hostH)
+        feedbackOverlay.layout(0, 0, hostW, hostH)
         imeEditText.layout(-20, -20, -18, -18)
-        clampPanOffset()
-        applySurfaceZoomPan()
-        updateCursorOverlayPosition()
+
+        syncEngineMetrics(hostW, hostH)
+        applySurfaceZoomPan(gestureEngine.viewport)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        scaleGestureDetector.onTouchEvent(event)
-
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                hadMultiTouchInGesture = false
-            }
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                hadMultiTouchInGesture = true
-                if (event.pointerCount == 2) {
-                    twoFingerDownTime = System.currentTimeMillis()
-                    twoFingerMoved = false
-                    val cx = (event.getX(0) + event.getX(1)) * 0.5f
-                    val cy = (event.getY(0) + event.getY(1)) * 0.5f
-                    twoFingerStartCenterX = cx
-                    twoFingerStartCenterY = cy
-                    lastTwoFingerCenterX = cx
-                    lastTwoFingerCenterY = cy
-                }
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (event.pointerCount == 2) {
-                    val cx = (event.getX(0) + event.getX(1)) * 0.5f
-                    val cy = (event.getY(0) + event.getY(1)) * 0.5f
-                    if (hypot(cx - twoFingerStartCenterX, cy - twoFingerStartCenterY) > touchSlop) {
-                        twoFingerMoved = true
-                    }
-                    if (!isPinchZooming && twoFingerMoved) {
-                        val dx = cx - lastTwoFingerCenterX
-                        val dy = cy - lastTwoFingerCenterY
-                        val sess = session
-                        if (sess != null && sess.isStarted) {
-                            val scrollV = (dy * 3.5f).roundToInt()
-                                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                            val scrollH = (-dx * 3.5f).roundToInt()
-                                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                            if (scrollV.toInt() != 0) sess.sendScrollV(scrollV)
-                            if (scrollH.toInt() != 0) sess.sendScrollH(scrollH)
-                        }
-                    }
-                    lastTwoFingerCenterX = cx
-                    lastTwoFingerCenterY = cy
-                }
-            }
-            MotionEvent.ACTION_POINTER_UP -> {
-                if (event.pointerCount == 2 && !twoFingerMoved && !isPinchZooming) {
-                    val elapsed = System.currentTimeMillis() - twoFingerDownTime
-                    if (elapsed <= 320L) {
-                        sendClickAt(twoFingerStartCenterX, twoFingerStartCenterY, BTN_RIGHT)
-                    }
-                }
-            }
-            MotionEvent.ACTION_UP,
-            MotionEvent.ACTION_CANCEL,
-            -> {
-                if (isDoubleTapDragging) {
-                    isDoubleTapDragging = false
-                    session?.sendMouseButton(BTN_ACTION_RELEASE, BTN_LEFT)
-                }
-            }
+        val action = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> TouchEventAction.DOWN
+            MotionEvent.ACTION_POINTER_DOWN -> TouchEventAction.POINTER_DOWN
+            MotionEvent.ACTION_MOVE -> TouchEventAction.MOVE
+            MotionEvent.ACTION_POINTER_UP -> TouchEventAction.POINTER_UP
+            MotionEvent.ACTION_UP -> TouchEventAction.UP
+            MotionEvent.ACTION_CANCEL -> TouchEventAction.CANCEL
+            else -> return true
         }
 
-        if (event.pointerCount == 1) {
-            gestureDetector.onTouchEvent(event)
+        val count = event.pointerCount
+        val pointers = ArrayList<TouchPointer>(count)
+        for (i in 0 until count) {
+            pointers.add(
+                TouchPointer(
+                    id = event.getPointerId(i),
+                    x = event.getX(i),
+                    y = event.getY(i),
+                ),
+            )
         }
+        val actionPointerId = if (event.actionIndex in 0 until count) {
+            event.getPointerId(event.actionIndex)
+        } else {
+            -1
+        }
+
+        gestureEngine.onTouchEvent(
+            action = action,
+            pointers = pointers,
+            timeMs = event.eventTime,
+            actionPointerId = actionPointerId,
+        )
         return true
+    }
+
+    private fun syncEngineMetrics(
+        hostW: Int = width.coerceAtLeast(1),
+        hostH: Int = height.coerceAtLeast(1),
+    ) {
+        gestureEngine.updateMetrics(
+            hostWidth = hostW,
+            hostHeight = hostH,
+            streamWidth = streamWidth.coerceAtLeast(1),
+            streamHeight = streamHeight.coerceAtLeast(1),
+            density = resources.displayMetrics.density.coerceAtLeast(0.75f),
+        )
+    }
+
+    private fun applySurfaceZoomPan(transform: ViewportTransformState) {
+        surfaceView.pivotX = surfaceView.width * 0.5f
+        surfaceView.pivotY = surfaceView.height * 0.5f
+        surfaceView.scaleX = transform.zoomScale
+        surfaceView.scaleY = transform.zoomScale
+        surfaceView.translationX = transform.panOffsetX
+        surfaceView.translationY = transform.panOffsetY
+    }
+
+    private fun startFlingLoop() {
+        if (isFlingCallbackScheduled) return
+        isFlingCallbackScheduled = true
+        lastFlingFrameNanos = 0L
+        choreographer.postFrameCallback(flingFrameCallback)
+    }
+
+    private fun stopFlingLoop() {
+        if (!isFlingCallbackScheduled) return
+        isFlingCallbackScheduled = false
+        lastFlingFrameNanos = 0L
+        choreographer.removeFrameCallback(flingFrameCallback)
+    }
+
+    private fun clearLongPressRunnable() {
+        pendingLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingLongPressRunnable = null
     }
 
     private fun sendBackspaceKey() {
@@ -593,120 +709,14 @@ class RemoteStreamHostView(context: Context) : FrameLayout(context) {
         }
     }
 
-    private fun applySurfaceZoomPan() {
-        surfaceView.pivotX = surfaceView.width * 0.5f
-        surfaceView.pivotY = surfaceView.height * 0.5f
-        surfaceView.scaleX = zoomScale
-        surfaceView.scaleY = zoomScale
-        surfaceView.translationX = panOffsetX
-        surfaceView.translationY = panOffsetY
-    }
-
-    private fun clampPanOffset() {
-        if (zoomScale <= 1.01f) {
-            panOffsetX = 0f
-            panOffsetY = 0f
-            return
-        }
-        val maxX = width * (zoomScale - 1.0f) * 0.55f
-        val maxY = height * (zoomScale - 1.0f) * 0.55f
-        panOffsetX = panOffsetX.coerceIn(-maxX, maxX)
-        panOffsetY = panOffsetY.coerceIn(-maxY, maxY)
-    }
-
-    private fun clampVirtualCursor() {
-        val refW = streamWidth.coerceAtLeast(1)
-        val refH = streamHeight.coerceAtLeast(1)
-        virtualCursorX = virtualCursorX.coerceIn(0f, (refW - 1).coerceAtLeast(0).toFloat())
-        virtualCursorY = virtualCursorY.coerceIn(0f, (refH - 1).coerceAtLeast(0).toFloat())
-    }
-
-    private fun advanceVirtualCursor(dx: Float, dy: Float) {
-        val refW = streamWidth.coerceAtLeast(1).toFloat()
-        val refH = streamHeight.coerceAtLeast(1).toFloat()
-        val hostW = width.coerceAtLeast(1).toFloat()
-        val hostH = height.coerceAtLeast(1).toFloat()
-        val scaleX = (refW / hostW) * trackpadSensitivity / zoomScale.coerceAtLeast(1.0f)
-        val scaleY = (refH / hostH) * trackpadSensitivity / zoomScale.coerceAtLeast(1.0f)
-        virtualCursorX += dx * scaleX
-        virtualCursorY += dy * scaleY
-        clampVirtualCursor()
-        updateCursorOverlayPosition()
-    }
-
-    private fun updateCursorOverlayPosition() {
-        if (touchMode != AndroidTouchMode.TRACKPAD || width <= 0 || height <= 0) return
-        val rect = StreamViewportMapper.computeLetterboxRect(
-            hostWidth = width,
-            hostHeight = height,
-            streamWidth = streamWidth.coerceAtLeast(1),
-            streamHeight = streamHeight.coerceAtLeast(1),
-        )
-        val refW = streamWidth.coerceAtLeast(1).toFloat()
-        val refH = streamHeight.coerceAtLeast(1).toFloat()
-        val baseX = rect.offsetX + (virtualCursorX / refW) * rect.drawWidth
-        val baseY = rect.offsetY + (virtualCursorY / refH) * rect.drawHeight
-        val cx = width * 0.5f
-        val cy = height * 0.5f
-        val viewX = (baseX - cx) * zoomScale + cx + panOffsetX
-        val viewY = (baseY - cy) * zoomScale + cy + panOffsetY
-        cursorOverlay.updatePosition(viewX, viewY)
-    }
-
-    private fun sendCurrentVirtualCursorPosition() {
-        val sess = session ?: return
-        if (!sess.isStarted) return
-        val refW = streamWidth.coerceAtLeast(1).coerceAtMost(Short.MAX_VALUE.toInt()).toShort()
-        val refH = streamHeight.coerceAtLeast(1).coerceAtMost(Short.MAX_VALUE.toInt()).toShort()
-        val x = virtualCursorX.roundToInt().coerceIn(0, (refW - 1).coerceAtLeast(0)).toShort()
-        val y = virtualCursorY.roundToInt().coerceIn(0, (refH - 1).coerceAtLeast(0)).toShort()
-        sess.sendMousePosition(x, y, refW, refH)
-    }
-
-    private fun sendAbsoluteCursorPosition(viewX: Float, viewY: Float) {
-        val sess = session ?: return
-        if (!sess.isStarted) return
-        val hostW = width.coerceAtLeast(1)
-        val hostH = height.coerceAtLeast(1)
-        val cx = hostW * 0.5f
-        val cy = hostH * 0.5f
-        val ux = (viewX - cx - panOffsetX) / zoomScale.coerceAtLeast(1.0f) + cx
-        val uy = (viewY - cy - panOffsetY) / zoomScale.coerceAtLeast(1.0f) + cy
-        val refW = streamWidth.coerceAtLeast(1)
-        val refH = streamHeight.coerceAtLeast(1)
-        val (sx, sy) = StreamViewportMapper.mapClientToStream(
-            clientX = ux.toDouble(),
-            clientY = uy.toDouble(),
-            hostWidth = hostW,
-            hostHeight = hostH,
-            streamWidth = refW,
-            streamHeight = refH,
-        )
-        virtualCursorX = sx.toFloat()
-        virtualCursorY = sy.toFloat()
-        sess.sendMousePosition(
-            x = sx,
-            y = sy,
-            refWidth = refW.coerceAtMost(Short.MAX_VALUE.toInt()).toShort(),
-            refHeight = refH.coerceAtMost(Short.MAX_VALUE.toInt()).toShort(),
-        )
-    }
-
-    private fun sendClickAt(viewX: Float, viewY: Float, button: Int) {
-        val sess = session ?: return
-        if (!sess.isStarted) return
-        if (touchMode == AndroidTouchMode.DIRECT_TOUCH) {
-            sendAbsoluteCursorPosition(viewX, viewY)
-        } else {
-            sendCurrentVirtualCursorPosition()
-        }
-        sess.sendMouseButton(BTN_ACTION_PRESS, button)
-        sess.sendMouseButton(BTN_ACTION_RELEASE, button)
-    }
-
     companion object {
         private const val SENTINEL_PREFIX = " "
     }
+}
+
+private fun AndroidTouchMode.toEngineMode(): TouchInputMode = when (this) {
+    AndroidTouchMode.DIRECT_TOUCH -> TouchInputMode.DIRECT_TOUCH
+    AndroidTouchMode.TRACKPAD -> TouchInputMode.TRACKPAD
 }
 
 @Composable
@@ -738,7 +748,7 @@ fun StreamSurfaceView(
             if (view.streamWidth != streamWidth) view.streamWidth = streamWidth
             if (view.streamHeight != streamHeight) view.streamHeight = streamHeight
             if (view.touchMode != touchMode) view.touchMode = touchMode
-            view.trackpadSensitivity = trackpadSensitivity
+            if (view.trackpadSensitivity != trackpadSensitivity) view.trackpadSensitivity = trackpadSensitivity
             if (view.stickyModifiers != stickyModifiers) view.stickyModifiers = stickyModifiers
         },
     )
