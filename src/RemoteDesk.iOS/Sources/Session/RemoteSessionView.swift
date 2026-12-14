@@ -1168,7 +1168,6 @@ public struct RemoteSessionView: View {
     @State private var currentInterfaceOrientation: MobileInterfaceOrientation = IOSDeviceHardwareInfo.currentInterfaceOrientation()
     @State private var isIslandPressing: Bool = false
     @State private var islandLongPressTriggered: Bool = false
-    @State private var islandPressCancelledByDrift: Bool = false
     @State private var islandLongPressTask: Task<Void, Never>?
     @State private var showIslandQuickStatus: Bool = false
     @State private var islandQuickStatusTask: Task<Void, Never>?
@@ -1356,6 +1355,7 @@ public struct RemoteSessionView: View {
         }
         .ignoresSafeArea(.keyboard)
         .statusBarHidden(true)
+        .defersSystemGestures(on: .all)
         .preferredColorScheme(.dark)
         .onAppear {
             orientation.enterRemoteSession(preferPortrait: !preferLandscapeOnStart)
@@ -1368,6 +1368,7 @@ public struct RemoteSessionView: View {
             syncDynamicIslandRingState(for: controller.connectionHealth)
         }
         .onDisappear {
+            resetIslandPressGestureState()
             cancelAllOverlayTimers()
             controller.clearStickyModifiers()
             controller.cancelActiveTouchInteraction()
@@ -1652,6 +1653,11 @@ public struct RemoteSessionView: View {
             safeInsets: safeInsets,
             orientation: currentInterfaceOrientation
         )
+        let hitRect = MobileCapsuleLayoutPolicy.dynamicIslandHitRect(
+            screenSize: screenSize,
+            safeInsets: safeInsets,
+            orientation: currentInterfaceOrientation
+        )
         let ringColor = controller.statusDotColor
         let isConnecting = (controller.connectionHealth == .connecting)
         let isCalmHealthy = (controller.connectionHealth == .healthy && isIslandRingSettled && !isIslandPressing && !showIslandQuickStatus)
@@ -1664,18 +1670,16 @@ public struct RemoteSessionView: View {
             return 0.86
         }()
         let glowRadius: CGFloat = {
-            if isIslandPressing { return 8.5 }
+            if isIslandPressing { return 10.0 }
             if showIslandQuickStatus { return 6.0 }
             if isConnecting { return isConnectingPulseHigh ? 7.0 : 2.5 }
             if isCalmHealthy { return 2.2 }
             return 5.0
         }()
-        let strokeWidth: CGFloat = isIslandPressing ? 2.6 : 2.0
-        let ringScale: CGFloat = isIslandPressing ? 1.065 : 1.0
+        let strokeWidth: CGFloat = isIslandPressing ? 3.0 : 2.0
+        let ringScale: CGFloat = isIslandPressing ? 1.08 : 1.0
         let ringW = CGFloat(pillRect.width) + 4.0
         let ringH = CGFloat(pillRect.height) + 4.0
-        let hitW = CGFloat(pillRect.width) + 32.0
-        let hitH = CGFloat(pillRect.height) + 28.0
 
         ZStack {
             // Softly glowing status ring tightly hugging the outside of the physical Dynamic Island pill
@@ -1684,7 +1688,7 @@ public struct RemoteSessionView: View {
                 .shadow(color: ringColor.opacity(ringOpacity * 0.85), radius: glowRadius)
                 .frame(width: ringW, height: ringH)
                 .scaleEffect(ringScale)
-                .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isIslandPressing)
+                .animation(.spring(response: 0.14, dampingFraction: 0.75), value: isIslandPressing)
                 .animation(.easeInOut(duration: 0.45), value: isIslandRingSettled)
                 .animation(.easeInOut(duration: 0.22), value: showIslandQuickStatus)
                 .animation(
@@ -1694,30 +1698,22 @@ public struct RemoteSessionView: View {
                 .allowsHitTesting(false)
                 .position(x: CGFloat(pillRect.midX), y: CGFloat(pillRect.midY))
 
-            // Generous invisible touch zone for Quick Tap (status peek) and ~0.35s Long Press (control bar)
-            Color.clear
-                .frame(width: hitW, height: hitH)
-                .contentShape(Capsule(style: .continuous))
-                .gesture(
-                    DragGesture(minimumDistance: 0, coordinateSpace: .named("sessionOverlay"))
-                        .onChanged { value in
-                            if islandPressCancelledByDrift || islandLongPressTriggered {
-                                return
-                            }
-                            let drift = hypot(value.translation.width, value.translation.height)
-                            if drift > 36.0 {
-                                cancelIslandPressByDrift()
-                                return
-                            }
-                            if !isIslandPressing {
-                                beginIslandPressGesture()
-                            }
-                        }
-                        .onEnded { _ in
-                            endIslandPressGesture()
-                        }
-                )
-                .position(x: CGFloat(pillRect.midX), y: CGFloat(pillRect.midY))
+            // Dedicated native UIKit touch pad over asymmetrically inward-expanded hit zone
+            // for instant frame-0 finger-down detection (Quick Tap: status peek; ~0.25s Long Press: control bar)
+            IOSDynamicIslandTouchPad(
+                driftCancelThreshold: MobileCapsuleLayoutPolicy.dynamicIslandPressDriftCancelThreshold,
+                onPressBegan: {
+                    beginIslandPressGesture()
+                },
+                onPressEnded: {
+                    endIslandPressGesture()
+                },
+                onPressCancelled: {
+                    resetIslandPressGestureState()
+                }
+            )
+            .frame(width: CGFloat(hitRect.width), height: CGFloat(hitRect.height))
+            .position(x: CGFloat(hitRect.midX), y: CGFloat(hitRect.midY))
 
             // Quick single-tap unobtrusive status summary pill right beside the Dynamic Island
             if showIslandQuickStatus {
@@ -2302,20 +2298,27 @@ public struct RemoteSessionView: View {
     }
 
     private func beginIslandPressGesture() {
-        islandLongPressTriggered = false
-        islandPressCancelledByDrift = false
-        isIslandPressing = true
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.prepare()
-
+        guard !isCapsuleExpanded else { return }
         islandLongPressTask?.cancel()
+        islandLongPressTriggered = false
+        isIslandPressing = true
+
+        // Immediate tactile confirmation on frame 0 so the user knows the Dynamic Island registered their touch
+        let touchDownHaptic = UIImpactFeedbackGenerator(style: .light)
+        touchDownHaptic.prepare()
+        touchDownHaptic.impactOccurred()
+
+        // Pre-warm medium haptic for snappier long-press completion
+        let expandHaptic = UIImpactFeedbackGenerator(style: .medium)
+        expandHaptic.prepare()
+
         islandLongPressTask = Task { @MainActor in
             let nanos = UInt64(MobileCapsuleLayoutPolicy.dynamicIslandLongPressSeconds * 1_000_000_000)
             try? await Task.sleep(nanoseconds: nanos)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isIslandPressing else { return }
             islandLongPressTriggered = true
             isIslandPressing = false
-            haptic.impactOccurred()
+            expandHaptic.impactOccurred()
             hideIslandQuickStatus()
             withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                 isCapsuleExpanded = true
@@ -2323,23 +2326,15 @@ public struct RemoteSessionView: View {
         }
     }
 
-    private func cancelIslandPressByDrift() {
-        islandLongPressTask?.cancel()
-        islandLongPressTask = nil
-        isIslandPressing = false
-        islandPressCancelledByDrift = true
-    }
-
     private func resetIslandPressGestureState() {
         islandLongPressTask?.cancel()
         islandLongPressTask = nil
         isIslandPressing = false
         islandLongPressTriggered = false
-        islandPressCancelledByDrift = false
     }
 
     private func endIslandPressGesture() {
-        let shouldTriggerQuickPeek = isIslandPressing && !islandLongPressTriggered && !islandPressCancelledByDrift
+        let shouldTriggerQuickPeek = isIslandPressing && !islandLongPressTriggered
         resetIslandPressGestureState()
 
         if shouldTriggerQuickPeek {

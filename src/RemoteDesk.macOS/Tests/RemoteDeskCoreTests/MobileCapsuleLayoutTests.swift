@@ -402,4 +402,98 @@ final class MobileCapsuleLayoutTests: XCTestCase {
         XCTAssertEqual(landLeftPill.maxX, 852.0 - 11.0, accuracy: 0.1)
         XCTAssertEqual(landLeftPill.midY, 393.0 * 0.5, accuracy: 0.1)
     }
+
+    // MARK: - 7. Dynamic Island Asymmetrically Expanded Hit Rect & Long-Press Timing
+
+    func testDynamicIslandLongPressThresholdAndDriftTolerance() {
+        XCTAssertEqual(MobileCapsuleLayoutPolicy.dynamicIslandLongPressSeconds, 0.25, accuracy: 0.001)
+        XCTAssertEqual(MobileCapsuleLayoutPolicy.dynamicIslandHitInwardPadding, 32.0, accuracy: 0.001)
+        XCTAssertEqual(MobileCapsuleLayoutPolicy.dynamicIslandHitLateralPadding, 30.0, accuracy: 0.001)
+        XCTAssertEqual(MobileCapsuleLayoutPolicy.dynamicIslandPressDriftCancelThreshold, 52.0, accuracy: 0.001)
+    }
+
+    func testDynamicIslandHitRectExpandsInwardFromCutoutAcrossOrientations() {
+        // Portrait iPhone 15 Pro (393x852, top=59) -> top bezel y=0 down to pill.maxY + 32, width = pill + 60
+        let portraitScreen = MobileSize(width: 393, height: 852)
+        let portraitInsets = MobileSafeInsets(top: 59, bottom: 34)
+        let portraitPill = MobileCapsuleLayoutPolicy.dynamicIslandPillRect(
+            screenSize: portraitScreen,
+            safeInsets: portraitInsets,
+            orientation: .portrait
+        )
+        let portraitHit = MobileCapsuleLayoutPolicy.dynamicIslandHitRect(
+            screenSize: portraitScreen,
+            safeInsets: portraitInsets,
+            orientation: .portrait
+        )
+        XCTAssertEqual(portraitHit.minY, 0.0, accuracy: 0.1)
+        XCTAssertEqual(portraitHit.maxY, portraitPill.maxY + 32.0, accuracy: 0.1)
+        XCTAssertEqual(portraitHit.width, portraitPill.width + 60.0, accuracy: 0.1)
+        XCTAssertEqual(portraitHit.midX, portraitScreen.width * 0.5, accuracy: 0.1)
+        XCTAssertGreaterThan(portraitHit.maxY, portraitInsets.top)
+
+        // LandscapeRight (852x393, island on LEFT edge) -> left bezel x=0 rightward to pill.maxX + 32, height = pill + 60
+        let landScreen = MobileSize(width: 852, height: 393)
+        let landInsets = MobileSafeInsets(top: 0, bottom: 21, leading: 59, trailing: 59)
+        let landRightPill = MobileCapsuleLayoutPolicy.dynamicIslandPillRect(
+            screenSize: landScreen,
+            safeInsets: landInsets,
+            orientation: .landscapeRight
+        )
+        let landRightHit = MobileCapsuleLayoutPolicy.dynamicIslandHitRect(
+            screenSize: landScreen,
+            safeInsets: landInsets,
+            orientation: .landscapeRight
+        )
+        XCTAssertEqual(landRightHit.minX, 0.0, accuracy: 0.1)
+        XCTAssertEqual(landRightHit.maxX, landRightPill.maxX + 32.0, accuracy: 0.1)
+        XCTAssertEqual(landRightHit.height, landRightPill.height + 60.0, accuracy: 0.1)
+        XCTAssertEqual(landRightHit.midY, landScreen.height * 0.5, accuracy: 0.1)
+        XCTAssertGreaterThan(landRightHit.maxX, landInsets.leading)
+
+        // LandscapeLeft (852x393, island on RIGHT edge) -> pill.minX - 32 rightward to screen.width, height = pill + 60
+        let landLeftPill = MobileCapsuleLayoutPolicy.dynamicIslandPillRect(
+            screenSize: landScreen,
+            safeInsets: landInsets,
+            orientation: .landscapeLeft
+        )
+        let landLeftHit = MobileCapsuleLayoutPolicy.dynamicIslandHitRect(
+            screenSize: landScreen,
+            safeInsets: landInsets,
+            orientation: .landscapeLeft
+        )
+        XCTAssertEqual(landLeftHit.minX, landLeftPill.minX - 32.0, accuracy: 0.1)
+        XCTAssertEqual(landLeftHit.maxX, landScreen.width, accuracy: 0.1)
+        XCTAssertEqual(landLeftHit.height, landLeftPill.height + 60.0, accuracy: 0.1)
+        XCTAssertEqual(landLeftHit.midY, landScreen.height * 0.5, accuracy: 0.1)
+        XCTAssertLessThan(landLeftHit.minX, landScreen.width - landInsets.trailing)
+
+        // PortraitUpsideDown (island on BOTTOM edge) -> pill.minY - 32 downward to screen.height, width = pill + 60
+        let upsideDownInsets = MobileSafeInsets(top: 34, bottom: 59)
+        let upsideDownPill = MobileCapsuleLayoutPolicy.dynamicIslandPillRect(
+            screenSize: portraitScreen,
+            safeInsets: upsideDownInsets,
+            orientation: .portraitUpsideDown
+        )
+        let upsideDownHit = MobileCapsuleLayoutPolicy.dynamicIslandHitRect(
+            screenSize: portraitScreen,
+            safeInsets: upsideDownInsets,
+            orientation: .portraitUpsideDown
+        )
+        XCTAssertEqual(upsideDownHit.minY, upsideDownPill.minY - 32.0, accuracy: 0.1)
+        XCTAssertEqual(upsideDownHit.maxY, portraitScreen.height, accuracy: 0.1)
+        XCTAssertEqual(upsideDownHit.width, upsideDownPill.width + 60.0, accuracy: 0.1)
+
+        // Clamping on compact bounds never exceeds screen dimensions
+        let tinyScreen = MobileSize(width: 140, height: 60)
+        let clampedHit = MobileCapsuleLayoutPolicy.dynamicIslandHitRect(
+            screenSize: tinyScreen,
+            safeInsets: .zero,
+            orientation: .portrait
+        )
+        XCTAssertGreaterThanOrEqual(clampedHit.minX, 0.0)
+        XCTAssertGreaterThanOrEqual(clampedHit.minY, 0.0)
+        XCTAssertLessThanOrEqual(clampedHit.maxX, tinyScreen.width)
+        XCTAssertLessThanOrEqual(clampedHit.maxY, tinyScreen.height)
+    }
 }

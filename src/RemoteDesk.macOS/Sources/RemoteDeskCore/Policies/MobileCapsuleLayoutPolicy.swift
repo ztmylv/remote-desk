@@ -141,7 +141,7 @@ public struct MobileExpandedPanelLayout: Equatable, Sendable {
 public enum MobileCapsuleLayoutPolicy {
     // Timing constants
     public static let idleTimeoutSeconds: Double = 3.0
-    public static let dynamicIslandLongPressSeconds: Double = 0.35
+    public static let dynamicIslandLongPressSeconds: Double = 0.25
     public static let dynamicIslandQuickPeekSeconds: Double = 2.5
     public static let dynamicIslandRingSettleSeconds: Double = 3.0
 
@@ -158,6 +158,9 @@ public enum MobileCapsuleLayoutPolicy {
     public static let dynamicIslandMaxBezelInset: Double = 16.0
     public static let dynamicIslandSafeAreaThreshold: Double = 54.0
     public static let cutoutOverlapPadding: Double = 8.0
+    public static let dynamicIslandHitInwardPadding: Double = 32.0
+    public static let dynamicIslandHitLateralPadding: Double = 30.0
+    public static let dynamicIslandPressDriftCancelThreshold: Double = 52.0
 
     // Known Dynamic Island hardware machine identifiers (`utsname.machine`)
     private static let explicitDynamicIslandIdentifiers: Set<String> = [
@@ -358,6 +361,65 @@ public enum MobileCapsuleLayoutPolicy {
                 height: dynamicIslandPillLength
             )
         }
+    }
+
+    /// Computes an asymmetrically inward-expanded touch hit rect around the physical Dynamic Island
+    /// cutout in full-screen coordinates. Because the black cutout glass has no capacitive sensor,
+    /// touches register on the active screen pixels bordering the cutout; extending from the outer
+    /// bezel through `+dynamicIslandHitInwardPadding` (32pt) into the active screen and
+    /// `+dynamicIslandHitLateralPadding` (30pt) on each lateral side makes finger presses reliable.
+    public static func dynamicIslandHitRect(
+        screenSize: MobileSize,
+        safeInsets: MobileSafeInsets,
+        orientation: MobileInterfaceOrientation
+    ) -> MobileRect {
+        let w = max(1.0, screenSize.width)
+        let h = max(1.0, screenSize.height)
+        let edge = resolveDynamicIslandEdge(
+            orientation: orientation,
+            screenSize: screenSize,
+            safeInsets: safeInsets
+        )
+        let pillRect = dynamicIslandPillRect(
+            screenSize: screenSize,
+            safeInsets: safeInsets,
+            orientation: orientation
+        )
+
+        let minX: Double
+        let maxX: Double
+        let minY: Double
+        let maxY: Double
+
+        switch edge {
+        case .top:
+            minX = max(0.0, pillRect.minX - dynamicIslandHitLateralPadding)
+            maxX = min(w, pillRect.maxX + dynamicIslandHitLateralPadding)
+            minY = 0.0
+            maxY = min(h, pillRect.maxY + dynamicIslandHitInwardPadding)
+        case .bottom:
+            minX = max(0.0, pillRect.minX - dynamicIslandHitLateralPadding)
+            maxX = min(w, pillRect.maxX + dynamicIslandHitLateralPadding)
+            minY = max(0.0, pillRect.minY - dynamicIslandHitInwardPadding)
+            maxY = h
+        case .left:
+            minX = 0.0
+            maxX = min(w, pillRect.maxX + dynamicIslandHitInwardPadding)
+            minY = max(0.0, pillRect.minY - dynamicIslandHitLateralPadding)
+            maxY = min(h, pillRect.maxY + dynamicIslandHitLateralPadding)
+        case .right:
+            minX = max(0.0, pillRect.minX - dynamicIslandHitInwardPadding)
+            maxX = w
+            minY = max(0.0, pillRect.minY - dynamicIslandHitLateralPadding)
+            maxY = min(h, pillRect.maxY + dynamicIslandHitLateralPadding)
+        }
+
+        return MobileRect(
+            x: minX,
+            y: minY,
+            width: max(0.0, maxX - minX),
+            height: max(0.0, maxY - minY)
+        )
     }
 
     // MARK: - Floating Capsule Sizing & 4-Edge Snapping

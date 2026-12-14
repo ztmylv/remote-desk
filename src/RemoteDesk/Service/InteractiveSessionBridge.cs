@@ -380,6 +380,7 @@ internal sealed class PrivacyCurtainController : IDisposable
     private delegate IntPtr HookProcDelegate(int nCode, IntPtr wParam, IntPtr lParam);
 
     private readonly Dispatcher _dispatcher;
+    private readonly PrivacyCursorSuppressionGuard _cursorSuppression;
     private Window? _curtainWindow;
     private HwndSource? _curtainHwndSource;
     private IntPtr _hotkeyHwnd;
@@ -392,6 +393,11 @@ internal sealed class PrivacyCurtainController : IDisposable
     public PrivacyCurtainController(Dispatcher dispatcher)
     {
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+        _cursorSuppression = new PrivacyCursorSuppressionGuard(
+            MagInitialize,
+            MagShowSystemCursor,
+            MagUninitialize);
+        AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
     }
 
     private volatile bool _isEnabled;
@@ -428,6 +434,7 @@ internal sealed class PrivacyCurtainController : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
         try
         {
             if (_dispatcher.CheckAccess())
@@ -437,7 +444,13 @@ internal sealed class PrivacyCurtainController : IDisposable
         }
         catch
         {
+            _cursorSuppression.Restore();
         }
+    }
+
+    private void OnProcessExit(object? sender, EventArgs e)
+    {
+        _cursorSuppression.Restore();
     }
 
     private AgentPrivacyResultDto EnableOnUiThread()
@@ -471,6 +484,9 @@ internal sealed class PrivacyCurtainController : IDisposable
                 // WPF may rewrite extended styles when the HWND first becomes visible.
                 ConfigureCurtain(hwnd);
             }
+            // Best-effort hide DWM hardware cursor sprite on the physical display;
+            // process-lifetime scoped by Magnification API and never blocks the curtain.
+            _cursorSuppression.TryHide();
             IsEnabled = true;
         }
         catch (Exception ex)
@@ -514,6 +530,7 @@ internal sealed class PrivacyCurtainController : IDisposable
 
     private AgentPrivacyResultDto DisableOnUiThread()
     {
+        _cursorSuppression.Restore();
         UninstallEscapeHook();
         UnregisterEscapeHotkey();
         var win = _curtainWindow;
@@ -537,6 +554,7 @@ internal sealed class PrivacyCurtainController : IDisposable
             return;
 
         _curtainWindow = null;
+        _cursorSuppression.Restore();
         UninstallEscapeHook();
         UnregisterEscapeHotkey();
         IsEnabled = false;
@@ -695,6 +713,18 @@ internal sealed class PrivacyCurtainController : IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("Magnification.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MagInitialize();
+
+    [DllImport("Magnification.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MagUninitialize();
+
+    [DllImport("Magnification.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MagShowSystemCursor([MarshalAs(UnmanagedType.Bool)] bool fShowCursor);
 }
 
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]

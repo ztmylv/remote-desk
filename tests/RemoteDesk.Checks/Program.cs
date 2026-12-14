@@ -343,7 +343,8 @@ try
         .Concat(Milestone3Checks.CreateTests(location))
         .Concat(LinuxSupportChecks.CreateTests(location))
         .Concat(SunshinePrivilegePolicyChecks.CreateTests(location))
-        .Concat(SessionLockAndDisplayRestoreChecks.CreateTests(location));
+        .Concat(SessionLockAndDisplayRestoreChecks.CreateTests(location))
+        .Concat(PrivacyCursorSuppressionChecks.CreateTests());
 
     var failed = 0;
     foreach (var (name, run) in allTests)
