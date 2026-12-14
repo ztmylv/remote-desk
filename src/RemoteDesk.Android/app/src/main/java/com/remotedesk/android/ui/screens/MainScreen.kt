@@ -108,6 +108,8 @@ fun MainScreen(
             isPortraitSessionMode = isPortraitSessionMode,
             autoMatchResolution = uiState.settings.autoMatchResolution,
             autoSyncClipboard = uiState.settings.autoSyncClipboard,
+            initialCapsuleDockState = uiState.capsuleDockState,
+            onCapsuleDockStateChanged = { viewModel.setCapsuleDockState(it) },
             onTogglePortraitMode = onTogglePortraitSessionMode,
             onStreamOptionsChanged = { viewModel.updateDefaultStreamOptions(it) },
             onSessionPrefsChanged = { autoMatch, autoClip ->

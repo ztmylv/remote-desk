@@ -233,6 +233,41 @@ public struct SettingsView: View {
 
             Toggle("进入远控默认横屏显示", isOn: $vm.preferLandscapeSession)
 
+            VStack(alignment: .leading, spacing: 8) {
+                Text("会话状态显示模式")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.muted)
+                Picker("会话状态显示模式", selection: Binding(
+                    get: { vm.effectiveSessionStatusDisplayMode },
+                    set: { mode in
+                        if mode == .floatingCapsule || vm.supportsDynamicIsland {
+                            vm.sessionStatusDisplayMode = mode
+                        }
+                    }
+                )) {
+                    ForEach(MobileSessionStatusDisplayMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!vm.supportsDynamicIsland)
+                .opacity(vm.supportsDynamicIsland ? 1.0 : 0.55)
+
+                if vm.supportsDynamicIsland {
+                    Text("悬浮胶囊可吸附屏幕四边并在静置 3 秒后收窄；灵动岛模式轻点查看延迟，长按展开控制栏。")
+                        .font(.caption)
+                        .foregroundStyle(palette.muted)
+                } else {
+                    Label("需支持灵动岛的 iPhone", systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(palette.muted)
+                }
+            }
+            .padding(.vertical, 2)
+            .onAppear {
+                vm.refreshDynamicIslandSupport()
+            }
+
             Toggle("默认显示性能 HUD 仪表盘", isOn: $vm.hudVisibleByDefault)
 
             Toggle("自动匹配远程桌面分辨率", isOn: Binding(

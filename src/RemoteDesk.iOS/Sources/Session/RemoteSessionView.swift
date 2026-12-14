@@ -18,6 +18,13 @@ public enum MobileSessionSheetKind: Identifiable, Equatable {
     }
 }
 
+public enum MobileSessionConnectionHealth: Equatable, Sendable {
+    case connecting
+    case healthy
+    case warning
+    case disconnected
+}
+
 // MARK: - Mobile Remote Session Controller
 
 @MainActor
@@ -53,6 +60,7 @@ public final class MobileRemoteSessionController: ObservableObject {
     @Published public var stickyModifiers = IOSStickyModifiers()
     @Published public var isImeKeyboardActive: Bool = false
     @Published public var isHotkeyStripVisible: Bool = false
+    @Published public var selectedKeyboardTab: MobileKeyboardPanelTab = .combos
     @Published public var currentZoomScale: CGFloat = 1.0
 
     @Published public var isMuted: Bool = false
@@ -65,6 +73,7 @@ public final class MobileRemoteSessionController: ObservableObject {
     @Published public var pendingPowerAlertAction: (action: String, label: String)?
 
     @Published public var statusDotColor: Color = Color(hex: 0xFF9F0A)
+    @Published public var connectionHealth: MobileSessionConnectionHealth = .connecting
     @Published public var showStatusCard: Bool = true
     @Published public var statusCardTitle: String = "正在初始化原生串流引擎…"
     @Published public var statusCardDetail: String = ""
@@ -72,6 +81,22 @@ public final class MobileRemoteSessionController: ObservableObject {
 
     @Published public var toastMessage: String?
     @Published public var latestMetrics: StreamMetrics = StreamMetrics()
+
+    public var isUsingDynamicIslandMode: Bool = false
+
+    public var dynamicIslandQuickStatusText: String {
+        switch connectionHealth {
+        case .connecting:
+            return "\(device.name) · 连接中"
+        case .disconnected:
+            return "\(device.name) · 已断开"
+        case .healthy, .warning:
+            if latestMetrics.rttMs > 0 {
+                return "\(device.name) · \(latestMetrics.rttMs)ms"
+            }
+            return connectionHealth == .warning ? "\(device.name) · 网络波动" : "\(device.name) · 已连接"
+        }
+    }
 
     public weak var metalView: IOSMetalStreamUIView?
 
@@ -94,6 +119,7 @@ public final class MobileRemoteSessionController: ObservableObject {
     private var firstFrameWatchdogTask: Task<Void, Never>?
     private var currentConnectStage: String = "初始化原生串流引擎"
     private var peerChannelReachable: Bool = true
+    private let keyTapHaptic = UIImpactFeedbackGenerator(style: .light)
 
     public var hasPeerChannel: Bool { peerContext != nil }
 
@@ -175,6 +201,7 @@ public final class MobileRemoteSessionController: ObservableObject {
         let gen = connectionGeneration
         connectTask?.cancel()
         cancelWatchdogs()
+        clearStickyModifiers()
         firstFrameReceived = false
         launchedRemoteStream = false
 
@@ -205,6 +232,7 @@ public final class MobileRemoteSessionController: ObservableObject {
         clipboardTimer?.invalidate()
         heartbeatTimer?.invalidate()
         toastTimer?.invalidate()
+        clearStickyModifiers()
 
         let sess = activeSession
         activeSession = nil
@@ -615,17 +643,23 @@ public final class MobileRemoteSessionController: ObservableObject {
                 self.connectWatchdogTask?.cancel()
                 self.connectWatchdogTask = nil
                 self.armFirstFrameWatchdog(generation: generation)
+                self.connectionHealth = .healthy
                 self.statusDotColor = Color(hex: 0x30D158)
                 self.showStatusCard = false
                 self.metalView?.focusHardwareKeyboard()
-                self.showToast("已连接 · \(self.touchMode.displayName) · 拖动悬浮胶囊可切换控制")
+                let hint = self.isUsingDynamicIslandMode
+                    ? "轻点灵动岛查看延迟，长按展开控制栏"
+                    : "拖动悬浮胶囊可停靠四边"
+                self.showToast("已连接 · \(self.touchMode.displayName) · \(hint)")
             }
         }
 
         session.onDisconnected = { [weak self] code, message in
             Task { @MainActor [weak self] in
                 guard let self, !self.isStale(generation) else { return }
+                self.clearStickyModifiers()
                 await self.cleanupAfterConnectFailure(cancelRemoteStream: false)
+                self.connectionHealth = .disconnected
                 self.statusDotColor = Color(hex: 0xFF453A)
                 let title = code == 0 ? "远控会话已结束" : "远控连接已断开 (\(code))"
                 self.setError(title, detail: message)
@@ -635,6 +669,7 @@ public final class MobileRemoteSessionController: ObservableObject {
         session.onConnectionQualityChanged = { [weak self] isPoor in
             Task { @MainActor [weak self] in
                 guard let self, !self.isStale(generation) else { return }
+                self.connectionHealth = isPoor ? .warning : .healthy
                 self.statusDotColor = isPoor ? Color(hex: 0xFF9F0A) : Color(hex: 0x30D158)
                 if isPoor {
                     self.showToast("网络波动较大，建议在「画质」中降低码率")
@@ -651,6 +686,7 @@ public final class MobileRemoteSessionController: ObservableObject {
                     self.cancelWatchdogs()
                 }
                 let poor = metrics.rttMs > 120 || metrics.droppedFrames > 20
+                self.connectionHealth = poor ? .warning : .healthy
                 self.statusDotColor = poor ? Color(hex: 0xFF9F0A) : Color(hex: 0x30D158)
             }
         }
@@ -674,20 +710,78 @@ public final class MobileRemoteSessionController: ObservableObject {
 
     public func toggleImeKeyboard() {
         metalView?.cancelActiveTouchInteraction()
-        isImeKeyboardActive.toggle()
-        metalView?.setImeKeyboardVisible(isImeKeyboardActive)
+        let nextActive = !isImeKeyboardActive
+        if nextActive && isHotkeyStripVisible {
+            isHotkeyStripVisible = false
+            clearStickyModifiers()
+        }
+        isImeKeyboardActive = nextActive
+        metalView?.setImeKeyboardVisible(nextActive)
     }
 
     public func toggleHotkeyStrip() {
-        isHotkeyStripVisible.toggle()
+        metalView?.cancelActiveTouchInteraction()
+        if isHotkeyStripVisible {
+            closeHotkeyStrip()
+        } else {
+            if isImeKeyboardActive {
+                isImeKeyboardActive = false
+                metalView?.setImeKeyboardVisible(false)
+            }
+            isHotkeyStripVisible = true
+        }
     }
 
-    public func toggleStickyCtrl() { stickyModifiers.ctrl.toggle() }
-    public func toggleStickyAlt() { stickyModifiers.alt.toggle() }
-    public func toggleStickyShift() { stickyModifiers.shift.toggle() }
-    public func toggleStickyWin() { stickyModifiers.win.toggle() }
+    public func closeHotkeyStrip() {
+        isHotkeyStripVisible = false
+        clearStickyModifiers()
+    }
+
+    public func switchFromShortcutPanelToSystemKeyboard() {
+        metalView?.cancelActiveTouchInteraction()
+        isHotkeyStripVisible = false
+        clearStickyModifiers()
+        isImeKeyboardActive = true
+        metalView?.setImeKeyboardVisible(true)
+    }
+
+    public func switchFromSystemKeyboardToShortcutPanel() {
+        metalView?.cancelActiveTouchInteraction()
+        if isImeKeyboardActive {
+            isImeKeyboardActive = false
+            metalView?.setImeKeyboardVisible(false)
+        }
+        isHotkeyStripVisible = true
+    }
+
+    public func clearStickyModifiers() {
+        if stickyModifiers.hasAny {
+            stickyModifiers.reset()
+        }
+    }
+
+    public func toggleStickyCtrl() {
+        triggerKeyTapHaptic()
+        stickyModifiers.ctrl.toggle()
+    }
+
+    public func toggleStickyAlt() {
+        triggerKeyTapHaptic()
+        stickyModifiers.alt.toggle()
+    }
+
+    public func toggleStickyShift() {
+        triggerKeyTapHaptic()
+        stickyModifiers.shift.toggle()
+    }
+
+    public func toggleStickyWin() {
+        triggerKeyTapHaptic()
+        stickyModifiers.win.toggle()
+    }
 
     public func sendVirtualKey(vkCode: Int16, isExtended: Bool = false) {
+        triggerKeyTapHaptic()
         IOSKeyMapper.sendVirtualKeyWithStickyModifiers(
             session: activeSession,
             vkCode: vkCode,
@@ -696,9 +790,46 @@ public final class MobileRemoteSessionController: ObservableObject {
         )
     }
 
+    public func sendKeyCombo(_ combo: MobileKeyComboDescriptor) {
+        triggerKeyTapHaptic()
+        let extraSummary = stickyModifiers.summaryText
+        let canSend = (activeSession?.isStarted == true)
+        IOSKeyMapper.sendKeyCombo(
+            session: activeSession,
+            combo: combo,
+            sticky: &stickyModifiers
+        )
+        guard canSend else { return }
+        if extraSummary.isEmpty {
+            showToast("已发送：\(combo.label) (\(combo.keycapSubtitle))", duration: 1.4)
+        } else {
+            showToast("已发送：\(extraSummary) + \(combo.keycapSubtitle)", duration: 1.4)
+        }
+    }
+
+    public func sendFunctionKey(_ key: MobileFunctionKeyDescriptor) {
+        triggerKeyTapHaptic()
+        let stickySummary = stickyModifiers.summaryText
+        let canSend = (activeSession?.isStarted == true)
+        IOSKeyMapper.sendFunctionKey(
+            session: activeSession,
+            key: key,
+            sticky: &stickyModifiers
+        )
+        guard canSend, !stickySummary.isEmpty else { return }
+        showToast("已发送：\(stickySummary)+\(key.label)", duration: 1.4)
+    }
+
     public func sendHotkey(_ id: Int32, label: String) {
-        activeSession?.sendHotkey(id)
-        showToast("已发送组合键：\(label)")
+        triggerKeyTapHaptic()
+        clearStickyModifiers()
+        guard let session = activeSession, session.isStarted else { return }
+        session.sendHotkey(id)
+        showToast("已发送组合键：\(label)", duration: 1.4)
+    }
+
+    private func triggerKeyTapHaptic() {
+        keyTapHaptic.impactOccurred()
     }
 
     public func toggleMute() {
@@ -982,6 +1113,7 @@ public final class MobileRemoteSessionController: ObservableObject {
 
     private func setConnecting(_ title: String, detail: String) {
         currentConnectStage = detail.isEmpty ? title : "\(title) · \(detail)"
+        connectionHealth = .connecting
         statusDotColor = Color(hex: 0xFF9F0A)
         statusCardTitle = title
         statusCardDetail = detail
@@ -990,6 +1122,7 @@ public final class MobileRemoteSessionController: ObservableObject {
     }
 
     private func setError(_ title: String, detail: String) {
+        connectionHealth = .disconnected
         statusDotColor = Color(hex: 0xFF453A)
         statusCardTitle = title
         statusCardDetail = detail
@@ -1018,14 +1151,30 @@ public struct RemoteSessionView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     private let preferLandscapeOnStart: Bool
+    private let preferredStatusDisplayMode: MobileSessionStatusDisplayMode
+    private let initialSupportsDynamicIsland: Bool
+    private let onCapsuleDockStateChanged: ((MobileCapsuleDockState) -> Void)?
 
-    // Dynamic Capsule floating pill state
+    // Floating Capsule & Context-Aware Control Bar state
     @Namespace private var sessionGlassNamespace
     @State private var isCapsuleExpanded: Bool = false
-    @State private var isCapsuleDimmed: Bool = false
-    @State private var capsuleNormalizedPos: CGPoint = CGPoint(x: 0.5, y: 0.08)
+    @State private var isCapsuleIdle: Bool = false
+    @State private var capsuleDockState: MobileCapsuleDockState
     @State private var capsuleDragOffset: CGSize = .zero
-    @State private var dimTimer: Timer?
+    @State private var isDraggingCapsule: Bool = false
+    @State private var idleTimerTask: Task<Void, Never>?
+
+    // Live orientation & Dynamic Island status mode state
+    @State private var currentInterfaceOrientation: MobileInterfaceOrientation = IOSDeviceHardwareInfo.currentInterfaceOrientation()
+    @State private var isIslandPressing: Bool = false
+    @State private var islandLongPressTriggered: Bool = false
+    @State private var islandPressCancelledByDrift: Bool = false
+    @State private var islandLongPressTask: Task<Void, Never>?
+    @State private var showIslandQuickStatus: Bool = false
+    @State private var islandQuickStatusTask: Task<Void, Never>?
+    @State private var isIslandRingSettled: Bool = false
+    @State private var islandRingSettleTask: Task<Void, Never>?
+    @State private var isConnectingPulseHigh: Bool = false
 
     public init(
         launch: ActiveMobileSessionLaunch,
@@ -1035,10 +1184,18 @@ public struct RemoteSessionView: View {
         preferLandscape: Bool,
         autoMatchResolution: Bool,
         autoSyncClipboard: Bool,
+        statusDisplayMode: MobileSessionStatusDisplayMode = .floatingCapsule,
+        supportsDynamicIsland: Bool = false,
+        initialCapsuleDockState: MobileCapsuleDockState = .defaultState,
+        onCapsuleDockStateChanged: ((MobileCapsuleDockState) -> Void)? = nil,
         onStreamOptionsChanged: ((StreamOptions) -> Void)?,
         onSessionPrefsChanged: ((Bool, Bool) -> Void)?
     ) {
         self.preferLandscapeOnStart = preferLandscape
+        self.preferredStatusDisplayMode = statusDisplayMode
+        self.initialSupportsDynamicIsland = supportsDynamicIsland
+        self.onCapsuleDockStateChanged = onCapsuleDockStateChanged
+        _capsuleDockState = State(initialValue: initialCapsuleDockState)
         _controller = StateObject(wrappedValue: MobileRemoteSessionController(
             launch: launch,
             initialTouchMode: initialTouchMode,
@@ -1051,111 +1208,204 @@ public struct RemoteSessionView: View {
         ))
     }
 
+    private func resolvedSafeInsets(from outerGeo: GeometryProxy) -> MobileSafeInsets {
+        let geoSafe = MobileSafeInsets(
+            top: Double(outerGeo.safeAreaInsets.top),
+            bottom: Double(outerGeo.safeAreaInsets.bottom),
+            leading: Double(outerGeo.safeAreaInsets.leading),
+            trailing: Double(outerGeo.safeAreaInsets.trailing)
+        )
+        if geoSafe != .zero {
+            return geoSafe
+        }
+        return IOSDeviceHardwareInfo.currentWindowSafeInsets()
+    }
+
+    private func resolvedDisplayMode(safeInsets: MobileSafeInsets) -> MobileSessionStatusDisplayMode {
+        let supported = initialSupportsDynamicIsland || IOSDeviceHardwareInfo.supportsDynamicIsland(safeInsets: safeInsets)
+        return MobileCapsuleLayoutPolicy.resolveEffectiveDisplayMode(
+            preferred: preferredStatusDisplayMode,
+            supportsDynamicIsland: supported
+        )
+    }
+
     public var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.black.ignoresSafeArea()
+        GeometryReader { outerGeo in
+            let safeInsets = resolvedSafeInsets(from: outerGeo)
+            let effectiveDisplayMode = resolvedDisplayMode(safeInsets: safeInsets)
 
-                IOSMetalStreamView(
-                    session: controller.activeSession,
-                    streamWidth: controller.effectiveStreamWidth,
-                    streamHeight: controller.effectiveStreamHeight,
-                    sharpeningPercent: controller.currentOptions.sharpeningPercent,
-                    touchMode: controller.touchMode,
-                    trackpadSensitivity: controller.trackpadSensitivity,
-                    stickyModifiers: controller.stickyModifiers
-                ) { mtlView in
-                    controller.metalView = mtlView
-                    mtlView.trackpadSensitivity = controller.trackpadSensitivity
-                    mtlView.onZoomChanged = { [weak controller] scale in
-                        Task { @MainActor in controller?.currentZoomScale = scale }
-                    }
-                    mtlView.onImeActiveChanged = { [weak controller] active in
-                        Task { @MainActor in controller?.isImeKeyboardActive = active }
-                    }
-                    mtlView.onStickyModifiersConsumed = { [weak controller] updated in
-                        Task { @MainActor in controller?.stickyModifiers = updated }
-                    }
-                }
-                .ignoresSafeArea()
+            GeometryReader { fullGeo in
+                let fullSize = MobileSize(
+                    width: Double(fullGeo.size.width),
+                    height: Double(fullGeo.size.height)
+                )
 
-                // Click-through Telemetry HUD (clamped to safe area)
-                if controller.isHudVisible {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            telemetryHudCard
+                ZStack {
+                    Color.black
+
+                    IOSMetalStreamView(
+                        session: controller.activeSession,
+                        streamWidth: controller.effectiveStreamWidth,
+                        streamHeight: controller.effectiveStreamHeight,
+                        sharpeningPercent: controller.currentOptions.sharpeningPercent,
+                        touchMode: controller.touchMode,
+                        trackpadSensitivity: controller.trackpadSensitivity,
+                        stickyModifiers: controller.stickyModifiers
+                    ) { mtlView in
+                        controller.metalView = mtlView
+                        mtlView.trackpadSensitivity = controller.trackpadSensitivity
+                        mtlView.onZoomChanged = { [weak controller] scale in
+                            Task { @MainActor in controller?.currentZoomScale = scale }
                         }
-                        Spacer()
+                        mtlView.onImeActiveChanged = { [weak controller] active in
+                            Task { @MainActor in
+                                controller?.isImeKeyboardActive = active
+                                if active, controller?.isHotkeyStripVisible == true {
+                                    controller?.closeHotkeyStrip()
+                                }
+                            }
+                        }
+                        mtlView.onStickyModifiersConsumed = { [weak controller] updated in
+                            Task { @MainActor in controller?.stickyModifiers = updated }
+                        }
+                        mtlView.onRequestShortcutPanel = { [weak controller] in
+                            Task { @MainActor in
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                    controller?.switchFromSystemKeyboardToShortcutPanel()
+                                }
+                            }
+                        }
                     }
-                    .padding(.top, max(geo.safeAreaInsets.top, 6) + 6)
-                    .padding(.trailing, max(geo.safeAreaInsets.trailing, 10) + 4)
-                    .opacity(isCapsuleExpanded ? 0.10 : 0.92)
-                    .animation(.easeOut(duration: 0.16), value: isCapsuleExpanded)
-                    .allowsHitTesting(false)
-                }
 
-                // Collapsible Virtual Hotkey Strip (docked above bottom safe area)
-                if controller.isHotkeyStripVisible {
-                    VStack {
-                        Spacer()
-                        virtualHotkeyStrip
-                            .padding(.horizontal, max(max(geo.safeAreaInsets.leading, geo.safeAreaInsets.trailing), 12))
-                            .padding(.bottom, max(geo.safeAreaInsets.bottom, 10) + 6)
+                    // Click-through Telemetry HUD (clamped to safe area)
+                    if controller.isHudVisible {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                telemetryHudCard
+                            }
+                            Spacer()
+                        }
+                        .padding(.top, CGFloat(max(safeInsets.top, 6.0) + 6.0))
+                        .padding(.trailing, CGFloat(max(safeInsets.trailing, 10.0) + 4.0))
+                        .opacity(isCapsuleExpanded ? 0.10 : 0.92)
+                        .animation(.easeOut(duration: 0.16), value: isCapsuleExpanded)
+                        .allowsHitTesting(false)
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
 
-                // Draggable Edge-Snapping Auto-Translucent Dynamic Capsule / Top Control Dock
-                floatingDynamicCapsule(in: geo)
-
-                // Connecting / Error Status Card
-                if controller.showStatusCard {
-                    centerStatusCard
-                }
-
-                // Bottom Toast Banner
-                if let toast = controller.toastMessage {
-                    VStack {
-                        Spacer()
-                        Text(toast)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .rdLiquidGlass(in: Capsule(style: .continuous))
-                            .padding(.bottom, (controller.isHotkeyStripVisible ? 68 : 20) + geo.safeAreaInsets.bottom)
+                    // UU远程-Style Collapsible PC Shortcut & Function Keyboard Panel
+                    if controller.isHotkeyStripVisible {
+                        VStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            mobileShortcutKeyboardPanel(
+                                screenSize: fullGeo.size,
+                                safeInsets: safeInsets
+                            )
+                            .padding(.horizontal, CGFloat(max(max(safeInsets.leading, safeInsets.trailing), 10.0)))
+                            .padding(.bottom, CGFloat(max(safeInsets.bottom, 8.0) + 4.0))
+                        }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
+
+                    // Session Status Overlay: Dynamic Island Mode OR 4-Edge Floating Capsule + Context-Aware Control Bar
+                    sessionStatusOverlay(
+                        mode: effectiveDisplayMode,
+                        screenSize: fullSize,
+                        safeInsets: safeInsets
+                    )
+
+                    // Connecting / Error Status Card
+                    if controller.showStatusCard {
+                        centerStatusCard
+                    }
+
+                    // Toast Banner (moves to top when bottom shortcut panel is open so it never overlaps keys)
+                    if let toast = controller.toastMessage {
+                        VStack {
+                            if !controller.isHotkeyStripVisible {
+                                Spacer()
+                            }
+                            Text(toast)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .rdLiquidGlass(in: Capsule(style: .continuous))
+                                .padding(.top, controller.isHotkeyStripVisible ? CGFloat(max(safeInsets.top, 8.0) + 10.0) : 0)
+                                .padding(.bottom, controller.isHotkeyStripVisible ? 0 : CGFloat(20.0 + safeInsets.bottom))
+                            if controller.isHotkeyStripVisible {
+                                Spacer()
+                            }
+                        }
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                    }
+                }
+                .frame(width: fullGeo.size.width, height: fullGeo.size.height)
+                .onChange(of: fullGeo.size) { _ in
+                    refreshInterfaceOrientation()
+                }
+                .onAppear {
+                    controller.isUsingDynamicIslandMode = (effectiveDisplayMode == .dynamicIsland)
+                }
+                .onChange(of: effectiveDisplayMode) { nextMode in
+                    controller.isUsingDynamicIslandMode = (nextMode == .dynamicIsland)
                 }
             }
+            .ignoresSafeArea()
         }
+        .ignoresSafeArea(.keyboard)
         .statusBarHidden(true)
         .preferredColorScheme(.dark)
         .onAppear {
             orientation.enterRemoteSession(preferPortrait: !preferLandscapeOnStart)
+            refreshInterfaceOrientation()
             controller.onRequestDismiss = {
                 dismiss()
             }
             controller.start()
-            armDimTimer()
+            armIdleTimer()
+            syncDynamicIslandRingState(for: controller.connectionHealth)
         }
         .onDisappear {
-            dimTimer?.invalidate()
+            cancelAllOverlayTimers()
+            controller.clearStickyModifiers()
             controller.cancelActiveTouchInteraction()
             controller.cleanupAndClose()
             orientation.exitRemoteSession()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            refreshInterfaceOrientation()
+        }
+        .onChange(of: orientation.isPortraitSessionMode) { _ in
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                refreshInterfaceOrientation()
+            }
+        }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
+                controller.clearStickyModifiers()
                 controller.cancelActiveTouchInteraction()
+                resetIslandPressGestureState()
+                isDraggingCapsule = false
+                capsuleDragOffset = .zero
+                if !isCapsuleExpanded {
+                    armIdleTimer()
+                }
+            } else {
+                refreshInterfaceOrientation()
             }
         }
         .onChange(of: isCapsuleExpanded) { expanded in
+            resetIslandPressGestureState()
             if expanded {
                 controller.cancelActiveTouchInteraction()
+                hideIslandQuickStatus()
             }
+        }
+        .onChange(of: controller.connectionHealth) { health in
+            syncDynamicIslandRingState(for: health)
         }
         .onChange(of: controller.activeSheet) { sheet in
             if sheet != nil {
@@ -1202,114 +1452,430 @@ public struct RemoteSessionView: View {
         }
     }
 
-    // MARK: - Draggable Edge-Snapping Dynamic Capsule & Safe-Area Top Dock
+    // MARK: - Session Status Overlay (Floating Capsule + Dynamic Island Mode + 4-Edge Control Bar)
 
     @ViewBuilder
-    private func floatingDynamicCapsule(in geo: GeometryProxy) -> some View {
-        let size = geo.size
-        let safeTop = max(geo.safeAreaInsets.top + 22, 28)
-        let safeBottom = max(size.height - max(geo.safeAreaInsets.bottom, 16) - 28, safeTop + 40)
-        let safeMarginX = max(max(geo.safeAreaInsets.leading, geo.safeAreaInsets.trailing) + 78, 86)
-        let baseX = min(max(capsuleNormalizedPos.x * size.width, safeMarginX), max(safeMarginX, size.width - safeMarginX))
-        let baseY = min(max(capsuleNormalizedPos.y * size.height, safeTop), safeBottom)
+    private func sessionStatusOverlay(
+        mode: MobileSessionStatusDisplayMode,
+        screenSize: MobileSize,
+        safeInsets: MobileSafeInsets
+    ) -> some View {
+        let islandEdge = MobileCapsuleLayoutPolicy.resolveDynamicIslandEdge(
+            orientation: currentInterfaceOrientation,
+            screenSize: screenSize,
+            safeInsets: safeInsets
+        )
+        let activeAnchorEdge: MobileCapsuleEdge = (mode == .dynamicIsland) ? islandEdge : capsuleDockState.edge
+        let activeAlongFraction: Double = (mode == .dynamicIsland) ? 0.5 : capsuleDockState.alongEdgeFraction
 
         RDGlassContainer(spacing: 12) {
-            if isCapsuleExpanded {
-                let sideMargin = max(max(geo.safeAreaInsets.leading, geo.safeAreaInsets.trailing), 12)
-                let dockMaxWidth = min(560.0, max(280.0, size.width - sideMargin * 2))
-
-                ZStack(alignment: .top) {
-                    Color.black.opacity(0.001)
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                isCapsuleExpanded = false
-                            }
-                            armDimTimer()
-                        }
-
-                    VStack(spacing: 0) {
-                        expandedCapsulePanel(maxWidth: dockMaxWidth)
-                            .rdGlassEffectID("sessionDock", in: sessionGlassNamespace)
-                            .padding(.top, max(geo.safeAreaInsets.top, 6) + 8)
-                            .padding(.horizontal, sideMargin)
-                        Spacer(minLength: 0)
-                    }
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
-            } else {
-                collapsedCapsulePill
-                    .rdGlassEffectID("sessionDock", in: sessionGlassNamespace)
-                    .opacity(isCapsuleDimmed ? 0.52 : 0.98)
-                    .position(x: baseX + capsuleDragOffset.width, y: baseY + capsuleDragOffset.height)
-                    .gesture(
-                        DragGesture()
-                            .onChanged { value in
-                                wakeCapsule()
-                                capsuleDragOffset = value.translation
-                            }
-                            .onEnded { value in
-                                let finalX = baseX + value.translation.width
-                                let finalY = baseY + value.translation.height
-                                let snapped = snapToNearestEdge(
-                                    point: CGPoint(x: finalX, y: finalY),
-                                    size: size,
-                                    safeTop: safeTop,
-                                    safeBottom: safeBottom,
-                                    marginX: safeMarginX
-                                )
-                                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                                    capsuleNormalizedPos = CGPoint(
-                                        x: snapped.x / max(size.width, 1),
-                                        y: snapped.y / max(size.height, 1)
-                                    )
-                                    capsuleDragOffset = .zero
-                                }
-                                armDimTimer()
-                            }
+            ZStack(alignment: .topLeading) {
+                if isCapsuleExpanded {
+                    expandedControlOverlay(
+                        anchorEdge: activeAnchorEdge,
+                        alongEdgeFraction: activeAlongFraction,
+                        screenSize: screenSize,
+                        safeInsets: safeInsets
                     )
-                    .animation(.easeInOut(duration: 0.25), value: isCapsuleDimmed)
+                    .zIndex(20)
+                } else if mode == .dynamicIsland {
+                    dynamicIslandOverlay(
+                        edge: islandEdge,
+                        screenSize: screenSize,
+                        safeInsets: safeInsets
+                    )
+                    .zIndex(10)
+                } else {
+                    floatingCapsuleCollapsedOverlay(
+                        screenSize: screenSize,
+                        safeInsets: safeInsets
+                    )
+                    .zIndex(10)
+                }
             }
+            .frame(width: CGFloat(screenSize.width), height: CGFloat(screenSize.height), alignment: .topLeading)
+            .coordinateSpace(name: "sessionOverlay")
         }
     }
 
-    private var collapsedCapsulePill: some View {
-        Button {
-            wakeCapsule()
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                isCapsuleExpanded = true
+    // MARK: - 1. 4-Edge True Edge-Hugging Floating Capsule (Awake & Low-Obstruction Idle)
+
+    @ViewBuilder
+    private func floatingCapsuleCollapsedOverlay(
+        screenSize: MobileSize,
+        safeInsets: MobileSafeInsets
+    ) -> some View {
+        let hasRtt = controller.latestMetrics.rttMs > 0
+        let visualState: MobileCapsuleVisualState = (isDraggingCapsule || !isCapsuleIdle) ? .awake : .idle
+        let frame = MobileCapsuleLayoutPolicy.capsuleFrame(
+            dockState: capsuleDockState,
+            visualState: visualState,
+            hasRtt: hasRtt,
+            screenSize: screenSize,
+            safeInsets: safeInsets,
+            orientation: currentInterfaceOrientation
+        )
+        let hitW = max(CGFloat(frame.width) + 20, CGFloat(MobileCapsuleLayoutPolicy.minimumTouchTargetSize))
+        let hitH = max(CGFloat(frame.height) + 20, CGFloat(MobileCapsuleLayoutPolicy.minimumTouchTargetSize))
+
+        ZStack {
+            if visualState == .idle {
+                idleEdgeHandleView(width: CGFloat(frame.width), height: CGFloat(frame.height))
+            } else {
+                awakeCapsulePillView(
+                    isVertical: capsuleDockState.edge.isVertical,
+                    width: CGFloat(frame.width),
+                    height: CGFloat(frame.height)
+                )
             }
-        } label: {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(controller.statusDotColor)
-                    .frame(width: 8, height: 8)
-
-                Text(controller.device.name)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-
-                if controller.latestMetrics.rttMs > 0 {
-                    Text("\(controller.latestMetrics.rttMs)ms")
-                        .font(.caption2.weight(.medium).monospaced())
-                        .foregroundStyle(.white.opacity(0.82))
-                }
-
-                Image(systemName: "chevron.down.circle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .rdLiquidGlass(in: Capsule(style: .continuous), interactive: true)
         }
-        .buttonStyle(.plain)
+        .rdGlassEffectID("sessionDock", in: sessionGlassNamespace)
+        .frame(width: hitW, height: hitH)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .named("sessionOverlay"))
+                .onChanged { value in
+                    if !isDraggingCapsule {
+                        let dist = hypot(value.translation.width, value.translation.height)
+                        if dist >= 8.0 {
+                            isDraggingCapsule = true
+                            wakeCapsule()
+                            capsuleDragOffset = value.translation
+                        }
+                    } else {
+                        capsuleDragOffset = value.translation
+                    }
+                }
+                .onEnded { value in
+                    if isDraggingCapsule {
+                        let finalCenter = MobilePoint(
+                            x: frame.midX + Double(value.translation.width),
+                            y: frame.midY + Double(value.translation.height)
+                        )
+                        let snapped = MobileCapsuleLayoutPolicy.snapToNearestEdge(
+                            point: finalCenter,
+                            screenSize: screenSize,
+                            safeInsets: safeInsets
+                        )
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                            capsuleDockState = snapped
+                            capsuleDragOffset = .zero
+                            isDraggingCapsule = false
+                        }
+                        onCapsuleDockStateChanged?(snapped)
+                        armIdleTimer()
+                    } else {
+                        wakeCapsule()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                            isCapsuleExpanded = true
+                        }
+                    }
+                }
+        )
+        .position(
+            x: CGFloat(frame.midX) + capsuleDragOffset.width,
+            y: CGFloat(frame.midY) + capsuleDragOffset.height
+        )
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: visualState)
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: capsuleDockState)
     }
 
     @ViewBuilder
-    private func expandedCapsulePanel(maxWidth: CGFloat) -> some View {
+    private func awakeCapsulePillView(isVertical: Bool, width: CGFloat, height: CGFloat) -> some View {
+        let rtt = controller.latestMetrics.rttMs
+        Group {
+            if isVertical {
+                VStack(spacing: 2) {
+                    Circle()
+                        .fill(controller.statusDotColor)
+                        .frame(width: 7, height: 7)
+                        .shadow(color: controller.statusDotColor.opacity(0.65), radius: 2.5)
+                    if rtt > 0 {
+                        Text("\(rtt)")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Text("ms")
+                            .font(.system(size: 8, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.76))
+                            .lineLimit(1)
+                    }
+                }
+            } else {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(controller.statusDotColor)
+                        .frame(width: 7, height: 7)
+                        .shadow(color: controller.statusDotColor.opacity(0.65), radius: 2.5)
+                    if rtt > 0 {
+                        Text("\(rtt)ms")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+        .frame(width: width, height: height)
+        .rdLiquidGlass(in: Capsule(style: .continuous), interactive: true)
+    }
+
+    @ViewBuilder
+    private func idleEdgeHandleView(width: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            Capsule(style: .continuous)
+                .fill(Color.black.opacity(0.38))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.30), lineWidth: 0.75)
+                )
+            Circle()
+                .fill(controller.statusDotColor)
+                .frame(width: 5.5, height: 5.5)
+                .shadow(color: controller.statusDotColor.opacity(0.75), radius: 2.5)
+        }
+        .frame(width: width, height: height)
+        .opacity(0.55)
+    }
+
+    // MARK: - 2. In-App Cutout-Hugging Dynamic Island Status Mode
+
+    @ViewBuilder
+    private func dynamicIslandOverlay(
+        edge: MobileCapsuleEdge,
+        screenSize: MobileSize,
+        safeInsets: MobileSafeInsets
+    ) -> some View {
+        let pillRect = MobileCapsuleLayoutPolicy.dynamicIslandPillRect(
+            screenSize: screenSize,
+            safeInsets: safeInsets,
+            orientation: currentInterfaceOrientation
+        )
+        let ringColor = controller.statusDotColor
+        let isConnecting = (controller.connectionHealth == .connecting)
+        let isCalmHealthy = (controller.connectionHealth == .healthy && isIslandRingSettled && !isIslandPressing && !showIslandQuickStatus)
+
+        let ringOpacity: Double = {
+            if isIslandPressing { return 1.0 }
+            if showIslandQuickStatus { return 0.95 }
+            if isConnecting { return isConnectingPulseHigh ? 0.95 : 0.40 }
+            if isCalmHealthy { return 0.36 }
+            return 0.86
+        }()
+        let glowRadius: CGFloat = {
+            if isIslandPressing { return 8.5 }
+            if showIslandQuickStatus { return 6.0 }
+            if isConnecting { return isConnectingPulseHigh ? 7.0 : 2.5 }
+            if isCalmHealthy { return 2.2 }
+            return 5.0
+        }()
+        let strokeWidth: CGFloat = isIslandPressing ? 2.6 : 2.0
+        let ringScale: CGFloat = isIslandPressing ? 1.065 : 1.0
+        let ringW = CGFloat(pillRect.width) + 4.0
+        let ringH = CGFloat(pillRect.height) + 4.0
+        let hitW = CGFloat(pillRect.width) + 32.0
+        let hitH = CGFloat(pillRect.height) + 28.0
+
+        ZStack {
+            // Softly glowing status ring tightly hugging the outside of the physical Dynamic Island pill
+            Capsule(style: .continuous)
+                .stroke(ringColor.opacity(ringOpacity), lineWidth: strokeWidth)
+                .shadow(color: ringColor.opacity(ringOpacity * 0.85), radius: glowRadius)
+                .frame(width: ringW, height: ringH)
+                .scaleEffect(ringScale)
+                .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isIslandPressing)
+                .animation(.easeInOut(duration: 0.45), value: isIslandRingSettled)
+                .animation(.easeInOut(duration: 0.22), value: showIslandQuickStatus)
+                .animation(
+                    isConnecting ? .easeInOut(duration: 1.15).repeatForever(autoreverses: true) : .easeOut(duration: 0.25),
+                    value: isConnectingPulseHigh
+                )
+                .allowsHitTesting(false)
+                .position(x: CGFloat(pillRect.midX), y: CGFloat(pillRect.midY))
+
+            // Generous invisible touch zone for Quick Tap (status peek) and ~0.35s Long Press (control bar)
+            Color.clear
+                .frame(width: hitW, height: hitH)
+                .contentShape(Capsule(style: .continuous))
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .named("sessionOverlay"))
+                        .onChanged { value in
+                            if islandPressCancelledByDrift || islandLongPressTriggered {
+                                return
+                            }
+                            let drift = hypot(value.translation.width, value.translation.height)
+                            if drift > 36.0 {
+                                cancelIslandPressByDrift()
+                                return
+                            }
+                            if !isIslandPressing {
+                                beginIslandPressGesture()
+                            }
+                        }
+                        .onEnded { _ in
+                            endIslandPressGesture()
+                        }
+                )
+                .position(x: CGFloat(pillRect.midX), y: CGFloat(pillRect.midY))
+
+            // Quick single-tap unobtrusive status summary pill right beside the Dynamic Island
+            if showIslandQuickStatus {
+                dynamicIslandQuickStatusPill(
+                    edge: edge,
+                    pillRect: pillRect,
+                    screenSize: screenSize
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+            }
+        }
+        .animation(.easeOut(duration: 0.20), value: showIslandQuickStatus)
+        .onAppear {
+            resetIslandPressGestureState()
+            if controller.connectionHealth == .connecting {
+                restartDynamicIslandConnectingPulse()
+            }
+        }
+        .onDisappear {
+            resetIslandPressGestureState()
+        }
+    }
+
+    @ViewBuilder
+    private func dynamicIslandQuickStatusPill(
+        edge: MobileCapsuleEdge,
+        pillRect: MobileRect,
+        screenSize: MobileSize
+    ) -> some View {
+        let badge = HStack(spacing: 6) {
+            Circle()
+                .fill(controller.statusDotColor)
+                .frame(width: 6.5, height: 6.5)
+            Text(controller.dynamicIslandQuickStatusText)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5.5)
+        .rdLiquidGlass(in: Capsule(style: .continuous))
+        .allowsHitTesting(false)
+
+        Group {
+            switch edge {
+            case .top:
+                VStack(spacing: 0) {
+                    badge
+                        .padding(.top, CGFloat(pillRect.maxY) + 10)
+                    Spacer(minLength: 0)
+                }
+                .frame(width: CGFloat(screenSize.width), height: CGFloat(screenSize.height), alignment: .top)
+            case .bottom:
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    badge
+                        .padding(.bottom, CGFloat(max(0, screenSize.height - pillRect.minY)) + 10)
+                }
+                .frame(width: CGFloat(screenSize.width), height: CGFloat(screenSize.height), alignment: .bottom)
+            case .left:
+                HStack(spacing: 0) {
+                    badge
+                        .padding(.leading, CGFloat(pillRect.maxX) + 10)
+                    Spacer(minLength: 0)
+                }
+                .frame(width: CGFloat(screenSize.width), height: CGFloat(screenSize.height), alignment: .leading)
+            case .right:
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    badge
+                        .padding(.trailing, CGFloat(max(0, screenSize.width - pillRect.minX)) + 10)
+                }
+                .frame(width: CGFloat(screenSize.width), height: CGFloat(screenSize.height), alignment: .trailing)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    // MARK: - 3. Context-Aware 4-Edge Expanded Control Bar Overlay
+
+    @ViewBuilder
+    private func expandedControlOverlay(
+        anchorEdge: MobileCapsuleEdge,
+        alongEdgeFraction: Double,
+        screenSize: MobileSize,
+        safeInsets: MobileSafeInsets
+    ) -> some View {
+        let layout = MobileCapsuleLayoutPolicy.expandedPanelLayout(
+            anchorEdge: anchorEdge,
+            alongEdgeFraction: alongEdgeFraction,
+            screenSize: screenSize,
+            safeInsets: safeInsets,
+            orientation: currentInterfaceOrientation
+        )
+
+        ZStack(alignment: .topLeading) {
+            // Tap-outside backdrop to collapse & re-arm idle timer
+            Color.black.opacity(0.001)
+                .frame(width: CGFloat(screenSize.width), height: CGFloat(screenSize.height))
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    collapseControlBar()
+                }
+
+            switch layout.layoutKind {
+            case .horizontalBar:
+                if anchorEdge == .bottom {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        expandedHorizontalControlBar(
+                            anchorEdge: .bottom,
+                            maxWidth: CGFloat(layout.frame.width)
+                        )
+                        .rdGlassEffectID("sessionDock", in: sessionGlassNamespace)
+                        .padding(.bottom, CGFloat(max(safeInsets.bottom, 10.0) + 8.0))
+                        .padding(.horizontal, CGFloat(max(max(safeInsets.leading, safeInsets.trailing), 12.0)))
+                    }
+                    .frame(width: CGFloat(screenSize.width), height: CGFloat(screenSize.height))
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    VStack(spacing: 0) {
+                        expandedHorizontalControlBar(
+                            anchorEdge: .top,
+                            maxWidth: CGFloat(layout.frame.width)
+                        )
+                        .rdGlassEffectID("sessionDock", in: sessionGlassNamespace)
+                        .padding(.top, CGFloat(max(safeInsets.top, 6.0) + 8.0))
+                        .padding(.horizontal, CGFloat(max(max(safeInsets.leading, safeInsets.trailing), 12.0)))
+                        Spacer(minLength: 0)
+                    }
+                    .frame(width: CGFloat(screenSize.width), height: CGFloat(screenSize.height))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+            case .sideDrawer:
+                expandedSideDrawerPanel(
+                    anchorEdge: anchorEdge,
+                    width: CGFloat(layout.frame.width),
+                    maxHeight: CGFloat(layout.frame.height)
+                )
+                .rdGlassEffectID("sessionDock", in: sessionGlassNamespace)
+                .position(x: CGFloat(layout.frame.midX), y: CGFloat(layout.frame.midY))
+                .transition(.move(edge: anchorEdge == .left ? .leading : .trailing).combined(with: .opacity))
+            }
+        }
+    }
+
+    private func collapseChevronIcon(for edge: MobileCapsuleEdge) -> String {
+        switch edge {
+        case .top: return "chevron.up.circle.fill"
+        case .bottom: return "chevron.down.circle.fill"
+        case .left: return "chevron.left.circle.fill"
+        case .right: return "chevron.right.circle.fill"
+        }
+    }
+
+    @ViewBuilder
+    private func expandedHorizontalControlBar(anchorEdge: MobileCapsuleEdge, maxWidth: CGFloat) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 Circle()
@@ -1339,19 +1905,16 @@ public struct RemoteSessionView: View {
                 .buttonStyle(RDSessionControlButtonStyle(tone: .danger, horizontalPadding: 10, verticalPadding: 5))
 
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                        isCapsuleExpanded = false
-                    }
-                    armDimTimer()
+                    collapseControlBar()
                 } label: {
-                    Image(systemName: "chevron.up.circle.fill")
+                    Image(systemName: collapseChevronIcon(for: anchorEdge))
                         .font(.title3)
                         .foregroundStyle(.white.opacity(0.85))
                 }
                 .buttonStyle(.plain)
             }
 
-            // Row 1: Input, Orientation, Keyboard, Hotkeys, Quality
+            // Row 1: Input, Orientation, Keyboard, Hotkeys, Quality, Zoom Reset
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     Button {
@@ -1369,15 +1932,23 @@ public struct RemoteSessionView: View {
                     .buttonStyle(RDSessionControlButtonStyle())
 
                     Button {
+                        let willOpen = !controller.isImeKeyboardActive
                         controller.toggleImeKeyboard()
+                        if willOpen {
+                            collapseControlBar()
+                        }
                     } label: {
                         Label("键盘", systemImage: "keyboard")
                     }
                     .buttonStyle(RDSessionControlButtonStyle(tone: controller.isImeKeyboardActive ? .active : .normal))
 
                     Button {
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        let willOpen = !controller.isHotkeyStripVisible
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                             controller.toggleHotkeyStrip()
+                        }
+                        if willOpen {
+                            collapseControlBar()
                         }
                     } label: {
                         Label("快捷键", systemImage: "command")
@@ -1436,31 +2007,7 @@ public struct RemoteSessionView: View {
                     .buttonStyle(RDSessionControlButtonStyle(tone: controller.privacyEnabled ? .warning : .normal))
                     .disabled(!controller.hasPeerChannel)
 
-                    Menu {
-                        Button {
-                            controller.requestPowerAction("lock", label: "锁定远程屏幕")
-                        } label: {
-                            Label("锁定远程屏幕", systemImage: "lock.fill")
-                        }
-                        Button(role: .destructive) {
-                            controller.requestPowerAction("restart", label: "重启远程电脑")
-                        } label: {
-                            Label("重启远程电脑", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        Button(role: .destructive) {
-                            controller.requestPowerAction("shutdown", label: "关闭远程电脑")
-                        } label: {
-                            Label("关闭远程电脑", systemImage: "power")
-                        }
-                    } label: {
-                        Label("电源", systemImage: "power")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 7)
-                            .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
-                    }
-                    .disabled(!controller.hasPeerChannel)
+                    powerMenuButton(fullWidth: false)
 
                     Button {
                         controller.activeSheet = .help
@@ -1477,83 +2024,799 @@ public struct RemoteSessionView: View {
         .rdLiquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
-    private func snapToNearestEdge(point: CGPoint, size: CGSize, safeTop: CGFloat, safeBottom: CGFloat, marginX: CGFloat) -> CGPoint {
-        let clampedX = min(max(point.x, marginX), max(marginX, size.width - marginX))
-        let clampedY = min(max(point.y, safeTop), safeBottom)
+    @ViewBuilder
+    private func expandedSideDrawerPanel(
+        anchorEdge: MobileCapsuleEdge,
+        width: CGFloat,
+        maxHeight: CGFloat
+    ) -> some View {
+        let columns = [
+            GridItem(.flexible(), spacing: 6),
+            GridItem(.flexible(), spacing: 6),
+        ]
 
-        let distTop = abs(clampedY - safeTop)
-        let distBottom = abs(safeBottom - clampedY)
-        let distLeft = abs(clampedX - marginX)
-        let distRight = abs((size.width - marginX) - clampedX)
-        let minDist = min(distTop, distBottom, distLeft, distRight)
+        VStack(spacing: 8) {
+            // Compact drawer header: device identity, link hint, disconnect, collapse
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(controller.statusDotColor)
+                        .frame(width: 7.5, height: 7.5)
 
-        if minDist == distTop { return CGPoint(x: clampedX, y: safeTop) }
-        if minDist == distBottom { return CGPoint(x: clampedX, y: safeBottom) }
-        if minDist == distLeft { return CGPoint(x: marginX, y: clampedY) }
-        return CGPoint(x: max(marginX, size.width - marginX), y: clampedY)
-    }
+                    Text(controller.device.name)
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
 
-    private func wakeCapsule() {
-        isCapsuleDimmed = false
-        dimTimer?.invalidate()
-    }
+                    Spacer(minLength: 2)
 
-    private func armDimTimer() {
-        dimTimer?.invalidate()
-        dimTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { _ in
-            Task { @MainActor in
-                if !isCapsuleExpanded {
-                    isCapsuleDimmed = true
+                    Button {
+                        collapseControlBar()
+                    } label: {
+                        Image(systemName: collapseChevronIcon(for: anchorEdge))
+                            .font(.title3)
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 6) {
+                    Text(controller.linkHint)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
+                        .lineLimit(1)
+
+                    if controller.latestMetrics.rttMs > 0 {
+                        Text("\(controller.latestMetrics.rttMs)ms")
+                            .font(.caption2.weight(.semibold).monospaced())
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 2)
+
+                    Button {
+                        controller.cancelAndDisconnect()
+                    } label: {
+                        Label("断开", systemImage: "xmark.circle.fill")
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(RDSessionControlButtonStyle(tone: .danger, horizontalPadding: 9, verticalPadding: 4.5))
                 }
             }
-        }
-    }
 
-    // MARK: - Collapsible Virtual Hotkey Strip
+            Divider().overlay(Color.white.opacity(0.16))
 
-    private var virtualHotkeyStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                hotkeyKeyBtn("Esc") { controller.sendVirtualKey(vkCode: 0x1B) }
-                hotkeyKeyBtn("Tab") { controller.sendVirtualKey(vkCode: 0x09) }
-                hotkeyStickyBtn("Ctrl", active: controller.stickyModifiers.ctrl) { controller.toggleStickyCtrl() }
-                hotkeyStickyBtn("Alt", active: controller.stickyModifiers.alt) { controller.toggleStickyAlt() }
-                hotkeyStickyBtn("Shift", active: controller.stickyModifiers.shift) { controller.toggleStickyShift() }
-                hotkeyStickyBtn("Win", active: controller.stickyModifiers.win) { controller.toggleStickyWin() }
-                hotkeyKeyBtn("Del") { controller.sendVirtualKey(vkCode: 0x2E, isExtended: true) }
+            // Compact scrollable 2-column grid of all session controls
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVGrid(columns: columns, spacing: 6) {
+                    sideDrawerButton(
+                        title: controller.touchMode.displayName,
+                        systemImage: controller.touchMode.iconName,
+                        tone: .active
+                    ) {
+                        controller.toggleTouchMode()
+                    }
 
-                Divider().frame(height: 18).overlay(Color.white.opacity(0.25))
+                    sideDrawerButton(
+                        title: orientation.isPortraitSessionMode ? "切横屏" : "切竖屏",
+                        systemImage: "rotate.right",
+                        tone: .normal
+                    ) {
+                        orientation.toggleSessionPortraitMode()
+                    }
 
-                hotkeyKeyBtn("Ctrl+Alt+Del") { controller.sendHotkey(StreamCoreBridge.hotkeyCtrlAltDel, label: "Ctrl+Alt+Del") }
-                hotkeyKeyBtn("Alt+Tab") { controller.sendHotkey(StreamCoreBridge.hotkeyAltTab, label: "Alt+Tab") }
-                hotkeyKeyBtn("Win+D") { controller.sendHotkey(StreamCoreBridge.hotkeyWinD, label: "Win+D") }
-                hotkeyKeyBtn("任务管理器") { controller.sendHotkey(StreamCoreBridge.hotkeyCtrlShiftEsc, label: "Ctrl+Shift+Esc") }
-                hotkeyKeyBtn("Win+L") { controller.sendHotkey(StreamCoreBridge.hotkeyWinL, label: "Win+L") }
+                    sideDrawerButton(
+                        title: "键盘",
+                        systemImage: "keyboard",
+                        tone: controller.isImeKeyboardActive ? .active : .normal
+                    ) {
+                        let willOpen = !controller.isImeKeyboardActive
+                        controller.toggleImeKeyboard()
+                        if willOpen {
+                            collapseControlBar()
+                        }
+                    }
 
-                Divider().frame(height: 18).overlay(Color.white.opacity(0.25))
+                    sideDrawerButton(
+                        title: "快捷键",
+                        systemImage: "command",
+                        tone: controller.isHotkeyStripVisible ? .active : .normal
+                    ) {
+                        let willOpen = !controller.isHotkeyStripVisible
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            controller.toggleHotkeyStrip()
+                        }
+                        if willOpen {
+                            collapseControlBar()
+                        }
+                    }
 
-                ForEach(1...12, id: \.self) { fn in
-                    hotkeyKeyBtn("F\(fn)") {
-                        controller.sendVirtualKey(vkCode: Int16(0x70 + fn - 1))
+                    sideDrawerButton(
+                        title: controller.qualitySummaryLabel,
+                        systemImage: "slider.horizontal.3",
+                        tone: .normal
+                    ) {
+                        controller.draftOptions = controller.currentOptions
+                        controller.activeSheet = .quality
+                    }
+
+                    sideDrawerButton(
+                        title: controller.isMuted ? "静音" : "声音",
+                        systemImage: controller.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                        tone: controller.isMuted ? .warning : .normal
+                    ) {
+                        controller.toggleMute()
+                    }
+
+                    sideDrawerButton(
+                        title: "HUD",
+                        systemImage: "speedometer",
+                        tone: controller.isHudVisible ? .active : .normal
+                    ) {
+                        controller.toggleHud()
+                    }
+
+                    sideDrawerButton(
+                        title: "剪贴板",
+                        systemImage: "doc.on.clipboard",
+                        tone: controller.clipboardSyncEnabled && controller.hasPeerChannel ? .active : .normal,
+                        disabled: !controller.hasPeerChannel
+                    ) {
+                        controller.activeSheet = .clipboard
+                    }
+
+                    sideDrawerButton(
+                        title: "防窥",
+                        systemImage: controller.privacyEnabled ? "eye.slash.fill" : "eye",
+                        tone: controller.privacyEnabled ? .warning : .normal,
+                        disabled: !controller.hasPeerChannel
+                    ) {
+                        Task { await controller.togglePrivacyScreen() }
+                    }
+
+                    powerMenuButton(fullWidth: true)
+
+                    sideDrawerButton(
+                        title: "帮助",
+                        systemImage: "questionmark.circle",
+                        tone: .normal
+                    ) {
+                        controller.activeSheet = .help
+                    }
+
+                    if controller.currentZoomScale > 1.03 {
+                        sideDrawerButton(
+                            title: String(format: "重置 %.1fx", controller.currentZoomScale),
+                            systemImage: "arrow.up.left.and.arrow.down.right",
+                            tone: .warning
+                        ) {
+                            controller.metalView?.resetZoom()
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
         }
-        .rdLiquidGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .frame(width: width)
+        .frame(maxHeight: maxHeight)
+        .rdLiquidGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     @ViewBuilder
-    private func hotkeyKeyBtn(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(RDSessionControlButtonStyle(horizontalPadding: 9, verticalPadding: 6))
+    private func sideDrawerButton(
+        title: String,
+        systemImage: String,
+        tone: RDSessionControlButtonStyle.Tone,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .lineLimit(1)
+                .minimumScaleFactor(0.80)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(RDSessionControlButtonStyle(tone: tone, horizontalPadding: 8, verticalPadding: 7))
+        .disabled(disabled)
     }
 
     @ViewBuilder
-    private func hotkeyStickyBtn(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(RDSessionControlButtonStyle(tone: active ? .active : .normal, horizontalPadding: 9, verticalPadding: 6))
+    private func powerMenuButton(fullWidth: Bool) -> some View {
+        Menu {
+            Button {
+                controller.requestPowerAction("lock", label: "锁定远程屏幕")
+            } label: {
+                Label("锁定远程屏幕", systemImage: "lock.fill")
+            }
+            Button(role: .destructive) {
+                controller.requestPowerAction("restart", label: "重启远程电脑")
+            } label: {
+                Label("重启远程电脑", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Button(role: .destructive) {
+                controller.requestPowerAction("shutdown", label: "关闭远程电脑")
+            } label: {
+                Label("关闭远程电脑", systemImage: "power")
+            }
+        } label: {
+            Label("电源", systemImage: "power")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.80)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+                .padding(.horizontal, fullWidth ? 8 : 11)
+                .padding(.vertical, 7)
+                .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
+                .opacity(controller.hasPeerChannel ? 1.0 : 0.42)
+        }
+        .disabled(!controller.hasPeerChannel)
+    }
+
+    // MARK: - Overlay Timers & Gesture Helpers
+
+    private func refreshInterfaceOrientation() {
+        let next = IOSDeviceHardwareInfo.currentInterfaceOrientation()
+        if next != .unknown && next != currentInterfaceOrientation {
+            currentInterfaceOrientation = next
+        }
+    }
+
+    private func collapseControlBar() {
+        resetIslandPressGestureState()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            isCapsuleExpanded = false
+        }
+        armIdleTimer()
+        if controller.connectionHealth == .healthy {
+            armDynamicIslandRingSettleTimer()
+        }
+    }
+
+    private func wakeCapsule() {
+        idleTimerTask?.cancel()
+        idleTimerTask = nil
+        if isCapsuleIdle {
+            isCapsuleIdle = false
+        }
+    }
+
+    private func armIdleTimer() {
+        idleTimerTask?.cancel()
+        isCapsuleIdle = false
+        idleTimerTask = Task { @MainActor in
+            let nanos = UInt64(MobileCapsuleLayoutPolicy.idleTimeoutSeconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            if !isCapsuleExpanded && !isDraggingCapsule {
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    isCapsuleIdle = true
+                }
+            }
+        }
+    }
+
+    private func beginIslandPressGesture() {
+        islandLongPressTriggered = false
+        islandPressCancelledByDrift = false
+        isIslandPressing = true
+        let haptic = UIImpactFeedbackGenerator(style: .medium)
+        haptic.prepare()
+
+        islandLongPressTask?.cancel()
+        islandLongPressTask = Task { @MainActor in
+            let nanos = UInt64(MobileCapsuleLayoutPolicy.dynamicIslandLongPressSeconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            islandLongPressTriggered = true
+            isIslandPressing = false
+            haptic.impactOccurred()
+            hideIslandQuickStatus()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                isCapsuleExpanded = true
+            }
+        }
+    }
+
+    private func cancelIslandPressByDrift() {
+        islandLongPressTask?.cancel()
+        islandLongPressTask = nil
+        isIslandPressing = false
+        islandPressCancelledByDrift = true
+    }
+
+    private func resetIslandPressGestureState() {
+        islandLongPressTask?.cancel()
+        islandLongPressTask = nil
+        isIslandPressing = false
+        islandLongPressTriggered = false
+        islandPressCancelledByDrift = false
+    }
+
+    private func endIslandPressGesture() {
+        let shouldTriggerQuickPeek = isIslandPressing && !islandLongPressTriggered && !islandPressCancelledByDrift
+        resetIslandPressGestureState()
+
+        if shouldTriggerQuickPeek {
+            // Quick single tap: briefly brighten ring + show unobtrusive status summary pill for ~2.5s
+            triggerIslandQuickStatusPeek()
+        }
+    }
+
+    private func triggerIslandQuickStatusPeek() {
+        islandRingSettleTask?.cancel()
+        isIslandRingSettled = false
+        showIslandQuickStatus = true
+
+        islandQuickStatusTask?.cancel()
+        islandQuickStatusTask = Task { @MainActor in
+            let nanos = UInt64(MobileCapsuleLayoutPolicy.dynamicIslandQuickPeekSeconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                showIslandQuickStatus = false
+            }
+            if controller.connectionHealth == .healthy {
+                armDynamicIslandRingSettleTimer()
+            }
+        }
+    }
+
+    private func hideIslandQuickStatus() {
+        islandQuickStatusTask?.cancel()
+        islandQuickStatusTask = nil
+        showIslandQuickStatus = false
+    }
+
+    private func syncDynamicIslandRingState(for health: MobileSessionConnectionHealth) {
+        islandRingSettleTask?.cancel()
+        islandRingSettleTask = nil
+
+        switch health {
+        case .connecting:
+            isIslandRingSettled = false
+            restartDynamicIslandConnectingPulse()
+        case .healthy:
+            isConnectingPulseHigh = false
+            isIslandRingSettled = false
+            armDynamicIslandRingSettleTimer()
+        case .warning, .disconnected:
+            isConnectingPulseHigh = false
+            isIslandRingSettled = false
+        }
+    }
+
+    private func restartDynamicIslandConnectingPulse() {
+        isConnectingPulseHigh = false
+        Task { @MainActor in
+            await Task.yield()
+            if controller.connectionHealth == .connecting {
+                isConnectingPulseHigh = true
+            }
+        }
+    }
+
+    private func armDynamicIslandRingSettleTimer() {
+        islandRingSettleTask?.cancel()
+        islandRingSettleTask = Task { @MainActor in
+            let nanos = UInt64(MobileCapsuleLayoutPolicy.dynamicIslandRingSettleSeconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            if controller.connectionHealth == .healthy && !isCapsuleExpanded && !showIslandQuickStatus {
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    isIslandRingSettled = true
+                }
+            }
+        }
+    }
+
+    private func cancelAllOverlayTimers() {
+        idleTimerTask?.cancel()
+        idleTimerTask = nil
+        islandLongPressTask?.cancel()
+        islandLongPressTask = nil
+        islandQuickStatusTask?.cancel()
+        islandQuickStatusTask = nil
+        islandRingSettleTask?.cancel()
+        islandRingSettleTask = nil
+    }
+
+    // MARK: - UU远程-Style Mobile PC Shortcut & Function Keyboard Panel
+
+    @ViewBuilder
+    private func mobileShortcutKeyboardPanel(
+        screenSize: CGSize,
+        safeInsets: MobileSafeInsets
+    ) -> some View {
+        let horizontalPad = CGFloat(max(max(safeInsets.leading, safeInsets.trailing), 10.0))
+        let panelWidth = min(max(screenSize.width - horizontalPad * 2, 280), 640)
+        let isLandscape = screenSize.width > screenSize.height
+        let isWideLayout = panelWidth >= 480
+        let isSingleRowHeader = panelWidth >= 560
+        let maxBodyHeight: CGFloat = isLandscape
+            ? min(max(screenSize.height * 0.40, 128), 186)
+            : min(max(screenSize.height * 0.36, 208), 276)
+
+        VStack(spacing: 8) {
+            shortcutPanelHeader(isSingleRowHeader: isSingleRowHeader)
+
+            Divider()
+                .overlay(Color.white.opacity(0.12))
+
+            ScrollView(.vertical, showsIndicators: false) {
+                switch controller.selectedKeyboardTab {
+                case .combos:
+                    shortcutCombosTabContent(isWideLayout: isWideLayout)
+                case .functionKeys:
+                    shortcutFunctionKeysTabContent(isWideLayout: isWideLayout)
+                }
+            }
+            .id(controller.selectedKeyboardTab)
+            .frame(maxHeight: maxBodyHeight)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(width: panelWidth)
+        .rdLiquidGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func shortcutPanelHeader(isSingleRowHeader: Bool) -> some View {
+        if isSingleRowHeader {
+            HStack(spacing: 8) {
+                shortcutTabSegmentedControl
+                    .fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    shortcutStickyModifiersRow(showPrefixLabel: false)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                shortcutHeaderUtilityButtons
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        } else {
+            VStack(spacing: 7) {
+                HStack(spacing: 8) {
+                    shortcutTabSegmentedControl
+                    Spacer(minLength: 4)
+                    shortcutHeaderUtilityButtons
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    shortcutStickyModifiersRow(showPrefixLabel: true)
+                }
+            }
+        }
+    }
+
+    private var shortcutTabSegmentedControl: some View {
+        HStack(spacing: 3) {
+            ForEach(MobileKeyboardPanelTab.allCases) { tab in
+                let isSelected = (controller.selectedKeyboardTab == tab)
+                Button {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                        controller.selectedKeyboardTab = tab
+                    }
+                } label: {
+                    Text(tab.displayName)
+                        .font(.system(size: 12, weight: isSelected ? .bold : .semibold))
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.70))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            isSelected ? Color(uiColor: .systemBlue).opacity(0.82) : Color.clear,
+                            in: Capsule(style: .continuous)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Color.black.opacity(0.32), in: Capsule(style: .continuous))
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+        )
+    }
+
+    @ViewBuilder
+    private func shortcutStickyModifiersRow(showPrefixLabel: Bool) -> some View {
+        HStack(spacing: 5) {
+            if showPrefixLabel {
+                Text("修饰键")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.60))
+                    .padding(.trailing, 2)
+            }
+
+            shortcutModifierPill("Ctrl", active: controller.stickyModifiers.ctrl) {
+                controller.toggleStickyCtrl()
+            }
+            shortcutModifierPill("Alt", active: controller.stickyModifiers.alt) {
+                controller.toggleStickyAlt()
+            }
+            shortcutModifierPill("Shift", active: controller.stickyModifiers.shift) {
+                controller.toggleStickyShift()
+            }
+            shortcutModifierPill("Win", active: controller.stickyModifiers.win) {
+                controller.toggleStickyWin()
+            }
+
+            if controller.stickyModifiers.hasAny {
+                Button {
+                    controller.clearStickyModifiers()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                        if showPrefixLabel {
+                            Text("清除")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                    }
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, showPrefixLabel ? 7 : 6)
+                    .padding(.vertical, 4.5)
+                    .background(Color(uiColor: .systemOrange).opacity(0.75), in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除修饰键")
+            }
+
+            if showPrefixLabel {
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private var shortcutHeaderUtilityButtons: some View {
+        HStack(spacing: 6) {
+            Button {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    controller.switchFromShortcutPanelToSystemKeyboard()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("系统键盘")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white.opacity(0.92))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5.5)
+                .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    controller.closeHotkeyStrip()
+                }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.86))
+                    .frame(width: 28, height: 28)
+                    .background(Color.white.opacity(0.14), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("收起快捷键盘")
+        }
+    }
+
+    @ViewBuilder
+    private func shortcutModifierPill(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4.5)
+                .background(
+                    active ? Color(uiColor: .systemBlue).opacity(0.88) : Color.white.opacity(0.12),
+                    in: Capsule(style: .continuous)
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            active ? Color.white.opacity(0.45) : Color.white.opacity(0.12),
+                            lineWidth: 0.6
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Tab 1 — 常用组合
+
+    @ViewBuilder
+    private func shortcutCombosTabContent(isWideLayout: Bool) -> some View {
+        let columnCount = isWideLayout ? 4 : 3
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: columnCount)
+
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(MobileComboSection.allCases) { section in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(section.displayName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .padding(.leading, 2)
+
+                    LazyVGrid(columns: columns, spacing: 6) {
+                        ForEach(MobileKeyboardPanelPolicy.combos(in: section)) { combo in
+                            shortcutComboKeyCard(combo)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func shortcutComboKeyCard(_ combo: MobileKeyComboDescriptor) -> some View {
+        let isCriticalSystem = (combo.id == "ctrl_alt_del" || combo.id == "win_l")
+        Button {
+            controller.sendKeyCombo(combo)
+        } label: {
+            VStack(spacing: 2) {
+                Text(combo.label)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.80)
+                Text(combo.keycapSubtitle)
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(isCriticalSystem ? Color(hex: 0xFFB86C) : .white.opacity(0.64))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 7.5)
+        }
+        .buttonStyle(RDShortcutKeycapButtonStyle(isAccentHighlighted: isCriticalSystem))
+    }
+
+    // MARK: Tab 2 — 功能键
+
+    @ViewBuilder
+    private func shortcutFunctionKeysTabContent(isWideLayout: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if isWideLayout {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(spacing: 6) {
+                        functionSystemNavGrid(columnCount: 6)
+                        functionPrimaryEditRow
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    functionArrowCluster
+                        .frame(width: 136)
+                }
+
+                functionFKeysGrid(columnCount: 6)
+            } else {
+                functionSystemNavGrid(columnCount: 4)
+                functionPrimaryEditRow
+
+                HStack {
+                    Spacer(minLength: 0)
+                    functionArrowCluster
+                        .frame(width: 164)
+                    Spacer(minLength: 0)
+                }
+
+                functionFKeysGrid(columnCount: 4)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func functionSystemNavGrid(columnCount: Int) -> some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 5), count: columnCount)
+        LazyVGrid(columns: columns, spacing: 5) {
+            ForEach(MobileKeyboardPanelPolicy.compactSystemAndNavKeys) { key in
+                functionKeyButton(key, height: 32)
+            }
+        }
+    }
+
+    private var functionPrimaryEditRow: some View {
+        HStack(spacing: 5) {
+            ForEach(MobileKeyboardPanelPolicy.primaryEditingKeys) { key in
+                Button {
+                    controller.sendFunctionKey(key)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(key.label)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if let subtitle = key.keycapSubtitle {
+                            Text(subtitle)
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.60))
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 33)
+                }
+                .buttonStyle(RDShortcutKeycapButtonStyle(isAccentHighlighted: key.id == "enter"))
+            }
+        }
+    }
+
+    private var functionArrowCluster: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 5) {
+                Color.clear.frame(maxWidth: .infinity, maxHeight: 31)
+                functionArrowKeyButton(MobileKeyboardPanelPolicy.arrowUpKey)
+                Color.clear.frame(maxWidth: .infinity, maxHeight: 31)
+            }
+            HStack(spacing: 5) {
+                functionArrowKeyButton(MobileKeyboardPanelPolicy.arrowLeftKey)
+                functionArrowKeyButton(MobileKeyboardPanelPolicy.arrowDownKey)
+                functionArrowKeyButton(MobileKeyboardPanelPolicy.arrowRightKey)
+            }
+        }
+        .padding(6)
+        .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+        )
+    }
+
+    @ViewBuilder
+    private func functionArrowKeyButton(_ key: MobileFunctionKeyDescriptor) -> some View {
+        Button {
+            controller.sendFunctionKey(key)
+        } label: {
+            Text(key.label)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 31)
+        }
+        .buttonStyle(RDShortcutKeycapButtonStyle())
+    }
+
+    @ViewBuilder
+    private func functionFKeysGrid(columnCount: Int) -> some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 5), count: columnCount)
+        LazyVGrid(columns: columns, spacing: 5) {
+            ForEach(MobileKeyboardPanelPolicy.fKeys) { key in
+                functionKeyButton(key, height: 30)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func functionKeyButton(_ key: MobileFunctionKeyDescriptor, height: CGFloat) -> some View {
+        Button {
+            controller.sendFunctionKey(key)
+        } label: {
+            Text(key.label)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+        }
+        .buttonStyle(RDShortcutKeycapButtonStyle())
     }
 
     // MARK: - Telemetry HUD
@@ -1625,6 +2888,36 @@ public struct RemoteSessionView: View {
         .frame(maxWidth: 380)
         .rdLiquidGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(24)
+    }
+}
+
+// MARK: - Shortcut Keyboard Keycap Button Style
+
+private struct RDShortcutKeycapButtonStyle: ButtonStyle {
+    var isAccentHighlighted: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let bgColor: Color = {
+            if isAccentHighlighted {
+                return configuration.isPressed
+                    ? Color(uiColor: .systemBlue).opacity(0.42)
+                    : Color.white.opacity(0.16)
+            }
+            return Color.white.opacity(configuration.isPressed ? 0.28 : 0.12)
+        }()
+        let borderColor: Color = {
+            if isAccentHighlighted {
+                return Color.white.opacity(configuration.isPressed ? 0.42 : 0.24)
+            }
+            return Color.white.opacity(configuration.isPressed ? 0.34 : 0.12)
+        }()
+
+        configuration.label
+            .background(bgColor, in: shape)
+            .overlay(shape.strokeBorder(borderColor, lineWidth: 0.6))
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            .animation(.spring(response: 0.18, dampingFraction: 0.82), value: configuration.isPressed)
     }
 }
 
@@ -1846,10 +3139,12 @@ private struct IOSHelpSheet: View {
                     Label("单指长按抬手 / 双指轻点：鼠标右键", systemImage: "hand.point.up.left")
                     Label("双指平行滑动：自然滚轮与惯性；双指捏合（或放大后拖动）：缩放与平移", systemImage: "scroll")
                 }
-                Section("键盘与悬浮胶囊") {
-                    Label("拖动悬浮胶囊可吸附停靠到屏幕边缘", systemImage: "capsule")
+                Section("键盘、悬浮胶囊与灵动岛") {
+                    Label("悬浮胶囊支持拖移吸附至屏幕四边，静置 3 秒自动收窄为贴边细条，轻点即可按所在边缘展开控制栏", systemImage: "capsule")
+                    Label("灵动岛模式（支持灵动岛的 iPhone 可在设置启用）：轻点查看设备与延迟，长按展开控制栏", systemImage: "iphone.gen3")
                     Label("支持蓝牙/妙控外接键盘硬件按键直通", systemImage: "keyboard")
-                    Label("点击「键盘」可调出系统输入法发送中文/英文", systemImage: "textformat")
+                    Label("点击「键盘」可调出系统输入法发送中文/英文，顶部快捷栏支持一键切回快捷键盘", systemImage: "textformat")
+                    Label("点击「快捷键」打开 PC 快捷键盘面板：包含「常用组合」（复制粘贴、切换窗口、区域截屏、安全选项等）与「功能键」（方向键、Esc/Del/Home/End、F1-F12 及 Ctrl/Alt/Shift/Win 组合修饰键）", systemImage: "command")
                 }
             }
             .navigationTitle("操作手势指南")

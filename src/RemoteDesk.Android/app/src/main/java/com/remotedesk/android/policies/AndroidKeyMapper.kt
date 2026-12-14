@@ -29,6 +29,15 @@ data class AndroidStickyModifiers(
             return mask.toByte()
         }
 
+    fun toComboModifiers(): KeyComboModifiers = KeyComboModifiers(
+        ctrl = ctrl,
+        alt = alt,
+        shift = shift,
+        win = win,
+    )
+
+    fun cleared(): AndroidStickyModifiers = AndroidStickyModifiers()
+
     fun reset() {
         ctrl = false
         alt = false
@@ -191,6 +200,36 @@ object AndroidKeyMapper {
         session.sendKeyEvent(moonlightCode, StreamSessionManager.KEY_UP, finalMods)
     }
 
+    fun sendKeySteps(
+        session: StreamSessionManager?,
+        steps: List<KeyEventStep>,
+    ): Boolean {
+        if (session == null || !session.isStarted || steps.isEmpty()) return false
+        for (step in steps) {
+            session.sendKeyEvent(step.moonlightKeyCode, step.keyAction, step.modifiers)
+        }
+        return true
+    }
+
+    fun sendKeyCombo(
+        session: StreamSessionManager?,
+        combo: MobileKeyDescriptor,
+    ): Boolean {
+        if (session == null || !session.isStarted) return false
+        val nativeHotkeyId = combo.nativeHotkeyId
+        if (nativeHotkeyId != null) {
+            session.sendHotkey(nativeHotkeyId)
+            return true
+        }
+        val steps = MobileKeyboardPanelPolicy.buildKeyComboSteps(combo)
+        return sendKeySteps(session, steps)
+    }
+
+    fun resetStickyModifiers(sticky: AndroidStickyModifiers): AndroidStickyModifiers {
+        sticky.reset()
+        return AndroidStickyModifiers()
+    }
+
     fun sendVirtualKeyWithStickyModifiers(
         session: StreamSessionManager?,
         vkCode: Short,
@@ -198,73 +237,12 @@ object AndroidKeyMapper {
         sticky: AndroidStickyModifiers,
     ) {
         if (session == null || !session.isStarted) return
-        var modBits = sticky.moonlightModifierMask.toInt() and 0xFF
-        if (isExtended) {
-            modBits = modBits or SessionInputPolicy.MOD_MASK_EXTENDED
-        }
-        val mods = modBits.toByte()
-
-        if (sticky.ctrl) {
-            session.sendKeyEvent(
-                SessionInputPolicy.toMoonlightKeyCode(SessionInputPolicy.VK_LCONTROL),
-                StreamSessionManager.KEY_DOWN,
-                mods,
-            )
-        }
-        if (sticky.alt) {
-            session.sendKeyEvent(
-                SessionInputPolicy.toMoonlightKeyCode(SessionInputPolicy.VK_LMENU),
-                StreamSessionManager.KEY_DOWN,
-                mods,
-            )
-        }
-        if (sticky.shift) {
-            session.sendKeyEvent(
-                SessionInputPolicy.toMoonlightKeyCode(SessionInputPolicy.VK_LSHIFT),
-                StreamSessionManager.KEY_DOWN,
-                mods,
-            )
-        }
-        if (sticky.win) {
-            session.sendKeyEvent(
-                SessionInputPolicy.toMoonlightKeyCode(SessionInputPolicy.VK_LWIN),
-                StreamSessionManager.KEY_DOWN,
-                (modBits or SessionInputPolicy.MOD_MASK_EXTENDED).toByte(),
-            )
-        }
-
-        val moonlightCode = SessionInputPolicy.toMoonlightKeyCode(vkCode.toInt())
-        session.sendKeyEvent(moonlightCode, StreamSessionManager.KEY_DOWN, mods)
-        session.sendKeyEvent(moonlightCode, StreamSessionManager.KEY_UP, mods)
-
-        if (sticky.win) {
-            session.sendKeyEvent(
-                SessionInputPolicy.toMoonlightKeyCode(SessionInputPolicy.VK_LWIN),
-                StreamSessionManager.KEY_UP,
-                (modBits and SessionInputPolicy.MOD_MASK_META.inv()).toByte(),
-            )
-        }
-        if (sticky.shift) {
-            session.sendKeyEvent(
-                SessionInputPolicy.toMoonlightKeyCode(SessionInputPolicy.VK_LSHIFT),
-                StreamSessionManager.KEY_UP,
-                0,
-            )
-        }
-        if (sticky.alt) {
-            session.sendKeyEvent(
-                SessionInputPolicy.toMoonlightKeyCode(SessionInputPolicy.VK_LMENU),
-                StreamSessionManager.KEY_UP,
-                0,
-            )
-        }
-        if (sticky.ctrl) {
-            session.sendKeyEvent(
-                SessionInputPolicy.toMoonlightKeyCode(SessionInputPolicy.VK_LCONTROL),
-                StreamSessionManager.KEY_UP,
-                0,
-            )
-        }
+        val steps = MobileKeyboardPanelPolicy.buildKeyComboSteps(
+            vkCode = vkCode.toInt() and 0xFF,
+            isExtended = isExtended,
+            modifiers = sticky.toComboModifiers(),
+        )
+        sendKeySteps(session, steps)
         sticky.reset()
     }
 

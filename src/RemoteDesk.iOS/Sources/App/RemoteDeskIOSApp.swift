@@ -24,6 +24,12 @@ public struct RemoteDeskIOSApp: App {
                         preferLandscape: vm.preferLandscapeSession,
                         autoMatchResolution: vm.settings.autoMatchResolution,
                         autoSyncClipboard: vm.settings.autoSyncClipboard,
+                        statusDisplayMode: vm.sessionStatusDisplayMode,
+                        supportsDynamicIsland: vm.supportsDynamicIsland,
+                        initialCapsuleDockState: vm.capsuleDockState,
+                        onCapsuleDockStateChanged: { dockState in
+                            vm.updateCapsuleDockState(dockState)
+                        },
                         onStreamOptionsChanged: { updated in
                             vm.updateDefaultStreamOptions(updated)
                         },

@@ -130,6 +130,9 @@ public final class MobileAppViewModel: ObservableObject {
     private static let hudVisibleDefaultsKey = "com.remotedesk.ios.hudVisibleByDefault"
     private static let preferLandscapeDefaultsKey = "com.remotedesk.ios.preferLandscapeSession"
     private static let trackpadSensDefaultsKey = "com.remotedesk.ios.trackpadSensitivity"
+    private static let statusDisplayModeDefaultsKey = "com.remotedesk.ios.sessionStatusDisplayMode"
+    private static let capsuleDockEdgeDefaultsKey = "com.remotedesk.ios.capsuleDockEdge"
+    private static let capsuleAlongEdgeDefaultsKey = "com.remotedesk.ios.capsuleAlongEdgeFraction"
 
     // MARK: - Core Services
     private let settingsStore = SettingsStore()
@@ -181,6 +184,41 @@ public final class MobileAppViewModel: ObservableObject {
         didSet {
             guard !isBootstrappingInitialState else { return }
             UserDefaults.standard.set(trackpadSensitivity, forKey: Self.trackpadSensDefaultsKey)
+        }
+    }
+    @Published public var sessionStatusDisplayMode: MobileSessionStatusDisplayMode = .floatingCapsule {
+        didSet {
+            guard !isBootstrappingInitialState else { return }
+            UserDefaults.standard.set(sessionStatusDisplayMode.rawValue, forKey: Self.statusDisplayModeDefaultsKey)
+        }
+    }
+    @Published public var capsuleDockState: MobileCapsuleDockState = .defaultState {
+        didSet {
+            guard !isBootstrappingInitialState else { return }
+            UserDefaults.standard.set(capsuleDockState.edge.rawValue, forKey: Self.capsuleDockEdgeDefaultsKey)
+            UserDefaults.standard.set(capsuleDockState.alongEdgeFraction, forKey: Self.capsuleAlongEdgeDefaultsKey)
+        }
+    }
+    @Published public private(set) var supportsDynamicIsland: Bool = false
+
+    public var effectiveSessionStatusDisplayMode: MobileSessionStatusDisplayMode {
+        MobileCapsuleLayoutPolicy.resolveEffectiveDisplayMode(
+            preferred: sessionStatusDisplayMode,
+            supportsDynamicIsland: supportsDynamicIsland
+        )
+    }
+
+    public func updateCapsuleDockState(_ state: MobileCapsuleDockState) {
+        let clamped = MobileCapsuleDockState(edge: state.edge, alongEdgeFraction: state.alongEdgeFraction)
+        if capsuleDockState != clamped {
+            capsuleDockState = clamped
+        }
+    }
+
+    public func refreshDynamicIslandSupport() {
+        let supported = IOSDeviceHardwareInfo.supportsDynamicIsland()
+        if supportsDynamicIsland != supported {
+            supportsDynamicIsland = supported
         }
     }
 
@@ -380,6 +418,20 @@ public final class MobileAppViewModel: ObservableObject {
         if savedSens >= 0.4 && savedSens <= 3.0 {
             trackpadSensitivity = savedSens
         }
+        if let displayModeRaw = UserDefaults.standard.string(forKey: Self.statusDisplayModeDefaultsKey),
+           let displayMode = MobileSessionStatusDisplayMode(rawValue: displayModeRaw) {
+            sessionStatusDisplayMode = displayMode
+        }
+        let savedEdge = UserDefaults.standard.string(forKey: Self.capsuleDockEdgeDefaultsKey)
+            .flatMap(MobileCapsuleEdge.init(rawValue:)) ?? .top
+        let savedAlong: Double
+        if UserDefaults.standard.object(forKey: Self.capsuleAlongEdgeDefaultsKey) != nil {
+            savedAlong = UserDefaults.standard.double(forKey: Self.capsuleAlongEdgeDefaultsKey)
+        } else {
+            savedAlong = 0.5
+        }
+        capsuleDockState = MobileCapsuleDockState(edge: savedEdge, alongEdgeFraction: savedAlong)
+        supportsDynamicIsland = IOSDeviceHardwareInfo.supportsDynamicIsland()
 
         activeStreamOptions = StreamOptions.normalize(settings.defaultStream)
         localHostRenameInput = localDisplayName
@@ -402,6 +454,7 @@ public final class MobileAppViewModel: ObservableObject {
     /// so iOS never freezes on a white launch screen or stalls Local Network permission alerts.
     public func handleInitialSceneReady() async {
         MobileThemeApplier.apply(themeMode)
+        refreshDynamicIslandSupport()
         await Task.yield()
         try? await Task.sleep(nanoseconds: 150_000_000)
         guard !Task.isCancelled else { return }
@@ -414,6 +467,7 @@ public final class MobileAppViewModel: ObservableObject {
 
     public func handleSceneDidBecomeActive() {
         MobileThemeApplier.apply(themeMode)
+        refreshDynamicIslandSupport()
         guard hasCompletedInitialSceneBoot else { return }
         startBackgroundLoop()
     }

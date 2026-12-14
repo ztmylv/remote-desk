@@ -29,6 +29,7 @@ import com.remotedesk.android.network.EasyTierFfiBridge
 import com.remotedesk.android.network.EasyTierNoTunConfig
 import com.remotedesk.android.network.EasyTierNoTunConfigBuilder
 import com.remotedesk.android.network.SyncApiClient
+import com.remotedesk.android.policies.CapsuleDockState
 import com.remotedesk.android.policies.DeviceIdentityHelper
 import com.remotedesk.android.policies.PeerAddState
 import com.remotedesk.android.policies.PeerClassification
@@ -200,6 +201,7 @@ data class MobileAppUiState(
     val hudVisibleByDefault: Boolean = false,
     val preferLandscapeSession: Boolean = true,
     val trackpadSensitivity: Float = 1.25f,
+    val capsuleDockState: CapsuleDockState = CapsuleDockState.Default,
     val syncedDevices: List<SyncedDeviceInfo> = emptyList(),
     val unifiedDevices: List<UnifiedDeviceItem> = emptyList(),
     val selectedDeviceKey: String? = null,
@@ -351,6 +353,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         val hudVisible = prefs.getBoolean(KEY_HUD_VISIBLE, false)
         val preferLandscape = prefs.getBoolean(KEY_PREFER_LANDSCAPE, true)
         val sensitivity = prefs.getFloat(KEY_TRACKPAD_SENSITIVITY, 1.25f).coerceIn(0.4f, 3.0f)
+        val capsuleDockState = CapsuleDockState.deserialize(prefs.getString(KEY_CAPSULE_DOCK_STATE, null))
 
         val streamOpts = StreamOptions.normalize(loadedSettings.defaultStream)
         val netInfo = queryLocalNetworkInfo()
@@ -369,6 +372,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                 hudVisibleByDefault = hudVisible,
                 preferLandscapeSession = preferLandscape,
                 trackpadSensitivity = sensitivity,
+                capsuleDockState = capsuleDockState,
                 activeStreamOptions = streamOpts,
                 localNetworkInfo = netInfo,
                 localHostRenameInput = displayName,
@@ -455,6 +459,12 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         val clamped = sensitivity.coerceIn(0.5f, 2.5f)
         prefs.edit().putFloat(KEY_TRACKPAD_SENSITIVITY, clamped).apply()
         _uiState.update { it.copy(trackpadSensitivity = clamped) }
+    }
+
+    fun setCapsuleDockState(dockState: CapsuleDockState) {
+        val normalized = dockState.normalized()
+        prefs.edit().putString(KEY_CAPSULE_DOCK_STATE, normalized.serialize()).apply()
+        _uiState.update { it.copy(capsuleDockState = normalized) }
     }
 
     fun showBanner(message: String, tone: RDBadgeTone = RDBadgeTone.ACCENT) {
@@ -2098,6 +2108,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         private const val KEY_HUD_VISIBLE = "hud_visible_by_default"
         private const val KEY_PREFER_LANDSCAPE = "prefer_landscape_session"
         private const val KEY_TRACKPAD_SENSITIVITY = "trackpad_sensitivity"
+        private const val KEY_CAPSULE_DOCK_STATE = "capsule_dock_state"
 
         private fun parseOsBadge(osVersion: String?): String? {
             val raw = osVersion?.trim()?.takeIf { it.isNotEmpty() } ?: return null

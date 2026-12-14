@@ -26,13 +26,21 @@ public struct IOSStickyModifiers: Equatable, Sendable {
 
     public var hasAny: Bool { ctrl || alt || shift || win }
 
+    public var keyModifiers: MobileKeyModifiers {
+        var mods: MobileKeyModifiers = []
+        if ctrl { mods.insert(.ctrl) }
+        if alt { mods.insert(.alt) }
+        if shift { mods.insert(.shift) }
+        if win { mods.insert(.win) }
+        return mods
+    }
+
+    public var summaryText: String {
+        keyModifiers.summaryText
+    }
+
     public var moonlightModifierMask: Int8 {
-        var mask: UInt8 = 0
-        if shift { mask |= SessionInputPolicy.modMaskShift }
-        if ctrl { mask |= SessionInputPolicy.modMaskCtrl }
-        if alt { mask |= SessionInputPolicy.modMaskAlt }
-        if win { mask |= SessionInputPolicy.modMaskMeta }
-        return Int8(bitPattern: mask)
+        keyModifiers.moonlightModifierByte
     }
 
     public mutating func reset() {
@@ -213,49 +221,73 @@ public enum IOSKeyMapper {
         session.sendKeyEvent(vkCode: moonlightCode, keyAction: StreamCoreBridge.keyUp, modifiers: finalMods)
     }
 
+    public static func dispatchSteps(_ steps: [KeyEventStep], on session: NativeStreamSession?) {
+        guard let session, session.isStarted else { return }
+        for step in steps {
+            session.sendKeyEvent(
+                vkCode: step.moonlightKeyCode,
+                keyAction: step.keyAction,
+                modifiers: step.modifiers
+            )
+        }
+    }
+
+    public static func sendKeyCombo(
+        session: NativeStreamSession?,
+        combo: MobileKeyComboDescriptor
+    ) {
+        guard let session, session.isStarted else { return }
+        switch MobileKeyboardPanelPolicy.resolveDispatchPlan(for: combo) {
+        case .nativeHotkey(let hotkeyId):
+            session.sendHotkey(hotkeyId)
+        case .keySteps(let steps):
+            dispatchSteps(steps, on: session)
+        }
+    }
+
+    public static func sendKeyCombo(
+        session: NativeStreamSession?,
+        combo: MobileKeyComboDescriptor,
+        sticky: inout IOSStickyModifiers
+    ) {
+        let extra = sticky.keyModifiers
+        sticky.reset()
+        guard let session, session.isStarted else { return }
+        switch MobileKeyboardPanelPolicy.resolveDispatchPlan(for: combo, extraModifiers: extra) {
+        case .nativeHotkey(let hotkeyId):
+            session.sendHotkey(hotkeyId)
+        case .keySteps(let steps):
+            dispatchSteps(steps, on: session)
+        }
+    }
+
+    public static func sendFunctionKey(
+        session: NativeStreamSession?,
+        key: MobileFunctionKeyDescriptor,
+        sticky: inout IOSStickyModifiers
+    ) {
+        let mods = sticky.keyModifiers
+        sticky.reset()
+        guard let session, session.isStarted else { return }
+        let steps = MobileKeyboardPanelPolicy.buildKeyComboSteps(for: key, modifiers: mods)
+        dispatchSteps(steps, on: session)
+    }
+
     public static func sendVirtualKeyWithStickyModifiers(
         session: NativeStreamSession?,
         vkCode: Int16,
         isExtended: Bool = false,
         sticky: inout IOSStickyModifiers
     ) {
-        guard let session, session.isStarted else { return }
-        var modBits = UInt8(bitPattern: sticky.moonlightModifierMask)
-        if isExtended {
-            modBits |= SessionInputPolicy.modMaskExtended
-        }
-        let mods = Int8(bitPattern: modBits)
-
-        if sticky.ctrl {
-            session.sendKeyEvent(vkCode: SessionInputPolicy.toMoonlightKeyCode(0xA2), keyAction: StreamCoreBridge.keyDown, modifiers: mods)
-        }
-        if sticky.alt {
-            session.sendKeyEvent(vkCode: SessionInputPolicy.toMoonlightKeyCode(0xA4), keyAction: StreamCoreBridge.keyDown, modifiers: mods)
-        }
-        if sticky.shift {
-            session.sendKeyEvent(vkCode: SessionInputPolicy.toMoonlightKeyCode(0xA0), keyAction: StreamCoreBridge.keyDown, modifiers: mods)
-        }
-        if sticky.win {
-            session.sendKeyEvent(vkCode: SessionInputPolicy.toMoonlightKeyCode(0x5B), keyAction: StreamCoreBridge.keyDown, modifiers: Int8(bitPattern: modBits | SessionInputPolicy.modMaskExtended))
-        }
-
-        let moonlightCode = SessionInputPolicy.toMoonlightKeyCode(Int(vkCode))
-        session.sendKeyEvent(vkCode: moonlightCode, keyAction: StreamCoreBridge.keyDown, modifiers: mods)
-        session.sendKeyEvent(vkCode: moonlightCode, keyAction: StreamCoreBridge.keyUp, modifiers: mods)
-
-        if sticky.win {
-            session.sendKeyEvent(vkCode: SessionInputPolicy.toMoonlightKeyCode(0x5B), keyAction: StreamCoreBridge.keyUp, modifiers: Int8(bitPattern: modBits & ~SessionInputPolicy.modMaskMeta))
-        }
-        if sticky.shift {
-            session.sendKeyEvent(vkCode: SessionInputPolicy.toMoonlightKeyCode(0xA0), keyAction: StreamCoreBridge.keyUp, modifiers: 0)
-        }
-        if sticky.alt {
-            session.sendKeyEvent(vkCode: SessionInputPolicy.toMoonlightKeyCode(0xA4), keyAction: StreamCoreBridge.keyUp, modifiers: 0)
-        }
-        if sticky.ctrl {
-            session.sendKeyEvent(vkCode: SessionInputPolicy.toMoonlightKeyCode(0xA2), keyAction: StreamCoreBridge.keyUp, modifiers: 0)
-        }
+        let mods = sticky.keyModifiers
         sticky.reset()
+        guard let session, session.isStarted else { return }
+        let steps = MobileKeyboardPanelPolicy.buildKeyComboSteps(
+            vkCode: vkCode,
+            isExtended: isExtended,
+            modifiers: mods
+        )
+        dispatchSteps(steps, on: session)
     }
 
     public static func sendTextWithStickyModifiers(

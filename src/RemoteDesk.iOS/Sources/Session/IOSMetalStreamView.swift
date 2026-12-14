@@ -248,6 +248,7 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UITextFieldDe
     public var onZoomChanged: ((CGFloat) -> Void)?
     public var onImeActiveChanged: ((Bool) -> Void)?
     public var onStickyModifiersConsumed: ((IOSStickyModifiers) -> Void)?
+    public var onRequestShortcutPanel: (() -> Void)?
 
     // Metal pipeline
     private var commandQueue: MTLCommandQueue?
@@ -431,7 +432,40 @@ public final class IOSMetalStreamUIView: MTKView, MTKViewDelegate, UITextFieldDe
         imeField.onDeleteBackwardEmpty = { [weak self] in
             self?.sendBackspaceKey()
         }
+        imeField.inputAccessoryView = makeImeAccessoryToolbar()
         addSubview(imeField)
+    }
+
+    private func makeImeAccessoryToolbar() -> UIToolbar {
+        let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 40))
+        toolbar.barStyle = .black
+        toolbar.isTranslucent = true
+        toolbar.tintColor = .white
+
+        let shortcutBtn = UIBarButtonItem(
+            title: "快捷键盘",
+            style: .plain,
+            target: self,
+            action: #selector(handleImeAccessorySwitchToShortcutPanel)
+        )
+        let flex = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
+        let dismissBtn = UIBarButtonItem(
+            title: "收起键盘",
+            style: .done,
+            target: self,
+            action: #selector(handleImeAccessoryDismissKeyboard)
+        )
+        toolbar.items = [shortcutBtn, flex, dismissBtn]
+        toolbar.sizeToFit()
+        return toolbar
+    }
+
+    @objc private func handleImeAccessorySwitchToShortcutPanel() {
+        onRequestShortcutPanel?()
+    }
+
+    @objc private func handleImeAccessoryDismissKeyboard() {
+        setImeKeyboardVisible(false)
     }
 
     // MARK: - Public Controls

@@ -7,20 +7,26 @@ import android.view.KeyEvent
 import android.view.Surface
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,13 +34,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -42,6 +53,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ContentPasteGo
@@ -83,24 +96,31 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -119,6 +139,15 @@ import com.remotedesk.android.network.AgentPeerClient
 import com.remotedesk.android.network.SyncApiClient
 import com.remotedesk.android.policies.AndroidKeyMapper
 import com.remotedesk.android.policies.AndroidStickyModifiers
+import com.remotedesk.android.policies.CapsuleDockState
+import com.remotedesk.android.policies.CapsuleEdge
+import com.remotedesk.android.policies.CapsuleSafeInsets
+import com.remotedesk.android.policies.CapsuleVisualState
+import com.remotedesk.android.policies.ExpandedPanelLayoutMode
+import com.remotedesk.android.policies.MobileCapsuleLayoutPolicy
+import com.remotedesk.android.policies.MobileKeyDescriptor
+import com.remotedesk.android.policies.MobileKeyboardPanelPolicy
+import com.remotedesk.android.policies.MobileKeyboardTab
 import com.remotedesk.android.policies.RtspUrlRewriter
 import com.remotedesk.android.policies.StreamViewportMapper
 import com.remotedesk.android.security.CryptoHexHelpers
@@ -143,7 +172,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
-import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 enum class SessionSheetKind {
@@ -166,6 +195,7 @@ data class RemoteSessionUiState(
     val stickyModifiers: AndroidStickyModifiers = AndroidStickyModifiers(),
     val isImeKeyboardActive: Boolean = false,
     val isHotkeyStripVisible: Boolean = false,
+    val activeKeyboardTab: MobileKeyboardTab = MobileKeyboardTab.COMBOS,
     val currentZoomScale: Float = 1.0f,
     val isMuted: Boolean = false,
     val isHudVisible: Boolean,
@@ -308,6 +338,7 @@ class RemoteSessionController(
         cancelWatchdogs()
         firstFrameReceived = false
         launchedRemoteStream = false
+        resetStickyModifiers()
 
         val old = _uiState.value.activeSession
         if (old != null) {
@@ -339,6 +370,7 @@ class RemoteSessionController(
         toastJob?.cancel()
 
         hostView?.cancelActiveInteraction()
+        resetStickyModifiers()
         val sess = _uiState.value.activeSession
         _uiState.update { it.copy(activeSession = null) }
         hostView?.session = null
@@ -716,6 +748,7 @@ class RemoteSessionController(
     private suspend fun cleanupAfterConnectFailure(cancelRemoteStream: Boolean) {
         cancelWatchdogs()
         heartbeatJob?.cancel()
+        resetStickyModifiers()
         val old = _uiState.value.activeSession
         _uiState.update { it.copy(activeSession = null) }
         hostView?.session = null
@@ -762,16 +795,66 @@ class RemoteSessionController(
     fun toggleImeKeyboard() {
         hostView?.cancelActiveInteraction()
         val next = !_uiState.value.isImeKeyboardActive
-        _uiState.update { it.copy(isImeKeyboardActive = next) }
+        if (next) {
+            resetStickyModifiers()
+        }
+        _uiState.update {
+            it.copy(
+                isImeKeyboardActive = next,
+                isHotkeyStripVisible = if (next) false else it.isHotkeyStripVisible,
+            )
+        }
         hostView?.setImeKeyboardVisible(next)
     }
 
     fun setImeActiveFromHost(active: Boolean) {
-        _uiState.update { it.copy(isImeKeyboardActive = active) }
+        if (active) {
+            resetStickyModifiers()
+        }
+        _uiState.update {
+            it.copy(
+                isImeKeyboardActive = active,
+                isHotkeyStripVisible = if (active) false else it.isHotkeyStripVisible,
+            )
+        }
+    }
+
+    fun setShortcutPanelVisible(visible: Boolean) {
+        if (visible) {
+            hostView?.cancelActiveInteraction()
+            if (_uiState.value.isImeKeyboardActive) {
+                hostView?.setImeKeyboardVisible(false)
+            }
+            _uiState.update {
+                it.copy(
+                    isImeKeyboardActive = false,
+                    isHotkeyStripVisible = true,
+                )
+            }
+        } else {
+            resetStickyModifiers()
+            _uiState.update { it.copy(isHotkeyStripVisible = false) }
+        }
     }
 
     fun toggleHotkeyStrip() {
-        _uiState.update { it.copy(isHotkeyStripVisible = !it.isHotkeyStripVisible) }
+        setShortcutPanelVisible(!_uiState.value.isHotkeyStripVisible)
+    }
+
+    fun switchToSystemKeyboard() {
+        hostView?.cancelActiveInteraction()
+        resetStickyModifiers()
+        _uiState.update {
+            it.copy(
+                isHotkeyStripVisible = false,
+                isImeKeyboardActive = true,
+            )
+        }
+        hostView?.setImeKeyboardVisible(true)
+    }
+
+    fun selectKeyboardTab(tab: MobileKeyboardTab) {
+        _uiState.update { it.copy(activeKeyboardTab = tab) }
     }
 
     fun toggleStickyCtrl() = _uiState.update {
@@ -790,7 +873,16 @@ class RemoteSessionController(
         it.copy(stickyModifiers = it.stickyModifiers.copy(win = !it.stickyModifiers.win))
     }
 
+    fun resetStickyModifiers() {
+        val cleared = AndroidKeyMapper.resetStickyModifiers(_uiState.value.stickyModifiers.copy())
+        hostView?.stickyModifiers = cleared
+        if (_uiState.value.stickyModifiers.hasAny) {
+            _uiState.update { it.copy(stickyModifiers = cleared) }
+        }
+    }
+
     fun updateStickyModifiers(updated: AndroidStickyModifiers) {
+        hostView?.stickyModifiers = updated
         _uiState.update { it.copy(stickyModifiers = updated) }
     }
 
@@ -802,7 +894,25 @@ class RemoteSessionController(
             isExtended = isExtended,
             sticky = sticky,
         )
+        hostView?.stickyModifiers = sticky
         _uiState.update { it.copy(stickyModifiers = sticky) }
+    }
+
+    fun sendKeyCombo(combo: MobileKeyDescriptor) {
+        val sent = AndroidKeyMapper.sendKeyCombo(
+            session = _uiState.value.activeSession,
+            combo = combo,
+        )
+        if (_uiState.value.stickyModifiers.hasAny) {
+            resetStickyModifiers()
+        }
+        if (sent) {
+            showToast("已发送：${combo.label} (${combo.keycapSubtitle})", durationMs = 1500L)
+        }
+    }
+
+    fun sendFunctionKey(key: MobileKeyDescriptor) {
+        sendVirtualKey(vkCode = key.vkCodeShort, isExtended = key.isExtended)
     }
 
     fun sendHotkey(id: Int, label: String) {
@@ -1258,6 +1368,8 @@ fun RemoteSessionScreen(
     isPortraitSessionMode: Boolean,
     autoMatchResolution: Boolean,
     autoSyncClipboard: Boolean,
+    initialCapsuleDockState: CapsuleDockState = CapsuleDockState.Default,
+    onCapsuleDockStateChanged: (CapsuleDockState) -> Unit = {},
     onTogglePortraitMode: () -> Unit,
     onStreamOptionsChanged: (StreamOptions) -> Unit,
     onSessionPrefsChanged: (Boolean, Boolean) -> Unit,
@@ -1283,14 +1395,39 @@ fun RemoteSessionScreen(
     val state by controller.uiState.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    var isCapsuleExpanded by remember { mutableStateOf(false) }
+    var isCapsuleIdle by remember { mutableStateOf(false) }
+    var isCapsuleDragging by remember { mutableStateOf(false) }
+    var idleTimerGeneration by remember { mutableIntStateOf(0) }
+    var capsuleDockState by remember(launch.id) {
+        mutableStateOf(initialCapsuleDockState.normalized())
+    }
+
+    fun setCapsuleExpanded(expanded: Boolean) {
+        if (expanded) {
+            controller.cancelActiveTouchInteraction()
+            isCapsuleIdle = false
+            isCapsuleExpanded = true
+        } else {
+            isCapsuleExpanded = false
+            isCapsuleIdle = false
+            idleTimerGeneration += 1
+        }
+    }
+
     BackHandler {
-        controller.cancelAndDisconnect()
+        when {
+            isCapsuleExpanded -> setCapsuleExpanded(false)
+            state.isHotkeyStripVisible -> controller.setShortcutPanelVisible(false)
+            else -> controller.cancelAndDisconnect()
+        }
     }
 
     DisposableEffect(lifecycleOwner, controller) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 controller.cancelActiveTouchInteraction()
+                controller.resetStickyModifiers()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1308,23 +1445,21 @@ fun RemoteSessionScreen(
         }
     }
 
-    var isCapsuleExpanded by remember { mutableStateOf(false) }
-    var isCapsuleDimmed by remember { mutableStateOf(false) }
-    var capsuleNormalizedX by remember { mutableFloatStateOf(0.5f) }
-    var capsuleNormalizedY by remember { mutableFloatStateOf(0.06f) }
-
-    LaunchedEffect(isCapsuleExpanded, state.activeSheet, state.pendingPowerAction) {
-        if (isCapsuleExpanded || state.activeSheet != null || state.pendingPowerAction != null) {
+    LaunchedEffect(isCapsuleExpanded, state.isHotkeyStripVisible, state.activeSheet, state.pendingPowerAction) {
+        if (isCapsuleExpanded || state.isHotkeyStripVisible || state.activeSheet != null || state.pendingPowerAction != null) {
             controller.cancelActiveTouchInteraction()
         }
     }
 
-    LaunchedEffect(isCapsuleExpanded, isCapsuleDimmed) {
-        if (!isCapsuleExpanded && !isCapsuleDimmed) {
-            delay(3500L)
-            if (!isCapsuleExpanded) {
-                isCapsuleDimmed = true
-            }
+    LaunchedEffect(isCapsuleExpanded, isCapsuleDragging, idleTimerGeneration) {
+        if (isCapsuleExpanded || isCapsuleDragging) {
+            isCapsuleIdle = false
+            return@LaunchedEffect
+        }
+        isCapsuleIdle = false
+        delay(MobileCapsuleLayoutPolicy.IDLE_TIMEOUT_MS)
+        if (!isCapsuleExpanded && !isCapsuleDragging) {
+            isCapsuleIdle = true
         }
     }
 
@@ -1345,8 +1480,16 @@ fun RemoteSessionScreen(
             .background(Color.Black),
     ) {
         val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
         val containerW = with(density) { maxWidth.toPx() }
         val containerH = with(density) { maxHeight.toPx() }
+        val capsuleEdgeInsets = WindowInsets.displayCutout.union(WindowInsets.navigationBars)
+        val capsuleSafeInsets = CapsuleSafeInsets(
+            left = capsuleEdgeInsets.getLeft(density, layoutDirection).toFloat(),
+            top = capsuleEdgeInsets.getTop(density).toFloat(),
+            right = capsuleEdgeInsets.getRight(density, layoutDirection).toFloat(),
+            bottom = capsuleEdgeInsets.getBottom(density).toFloat(),
+        )
 
         StreamSurfaceView(
             session = state.activeSession,
@@ -1383,6 +1526,13 @@ fun RemoteSessionScreen(
             }
         }
 
+        val isLandscapeLayout = maxWidth > maxHeight
+        val shortcutPanelMaxHeight = if (isLandscapeLayout) {
+            (maxHeight * 0.50f).coerceIn(176.dp, 260.dp)
+        } else {
+            (maxHeight * 0.46f).coerceIn(248.dp, 368.dp)
+        }
+
         AnimatedVisibility(
             visible = state.isHotkeyStripVisible,
             enter = slideInVertically { it } + fadeIn(),
@@ -1390,38 +1540,51 @@ fun RemoteSessionScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .safeDrawingPadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
-            VirtualHotkeyStrip(
+            MobileShortcutKeyboardPanel(
+                activeTab = state.activeKeyboardTab,
                 sticky = state.stickyModifiers,
+                isLandscape = isLandscapeLayout,
+                maxPanelHeight = shortcutPanelMaxHeight,
+                onSelectTab = { controller.selectKeyboardTab(it) },
                 onToggleCtrl = { controller.toggleStickyCtrl() },
                 onToggleAlt = { controller.toggleStickyAlt() },
                 onToggleShift = { controller.toggleStickyShift() },
                 onToggleWin = { controller.toggleStickyWin() },
-                onSendVirtualKey = { vk, ext -> controller.sendVirtualKey(vk, ext) },
-                onSendHotkey = { id, lbl -> controller.sendHotkey(id, lbl) },
+                onClearSticky = { controller.resetStickyModifiers() },
+                onSendCombo = { controller.sendKeyCombo(it) },
+                onSendFunctionKey = { controller.sendFunctionKey(it) },
+                onSwitchToSystemKeyboard = { controller.switchToSystemKeyboard() },
+                onClose = { controller.setShortcutPanelVisible(false) },
             )
         }
 
         FloatingDynamicCapsule(
             containerWidthPx = containerW,
             containerHeightPx = containerH,
-            normalizedX = capsuleNormalizedX,
-            normalizedY = capsuleNormalizedY,
+            safeInsets = capsuleSafeInsets,
+            dockState = capsuleDockState,
             isExpanded = isCapsuleExpanded,
-            isDimmed = isCapsuleDimmed,
+            isIdle = isCapsuleIdle,
+            isDragging = isCapsuleDragging,
             state = state,
             controller = controller,
             isPortraitSessionMode = isPortraitSessionMode,
             onTogglePortraitMode = onTogglePortraitMode,
-            onExpandChanged = { exp ->
-                isCapsuleDimmed = false
-                isCapsuleExpanded = exp
+            onExpandChanged = { exp -> setCapsuleExpanded(exp) },
+            onDraggingChanged = { dragging ->
+                isCapsuleDragging = dragging
+                if (dragging) {
+                    isCapsuleIdle = false
+                } else {
+                    idleTimerGeneration += 1
+                }
             },
-            onPositionCommitted = { nx, ny ->
-                capsuleNormalizedX = nx
-                capsuleNormalizedY = ny
-                isCapsuleDimmed = false
+            onDockCommitted = { committed ->
+                val normalized = committed.normalized()
+                capsuleDockState = normalized
+                onCapsuleDockStateChanged(normalized)
             },
         )
 
@@ -1445,9 +1608,14 @@ fun RemoteSessionScreen(
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
-                .align(Alignment.BottomCenter)
+                .align(if (state.isHotkeyStripVisible) Alignment.TopCenter else Alignment.BottomCenter)
                 .safeDrawingPadding()
-                .padding(bottom = if (state.isHotkeyStripVisible) 68.dp else 24.dp, start = 16.dp, end = 16.dp),
+                .padding(
+                    top = if (state.isHotkeyStripVisible) 48.dp else 0.dp,
+                    bottom = if (state.isHotkeyStripVisible) 0.dp else 24.dp,
+                    start = 16.dp,
+                    end = 16.dp,
+                ),
         ) {
             Surface(
                 shape = CircleShape,
@@ -1545,105 +1713,625 @@ fun RemoteSessionScreen(
 private fun FloatingDynamicCapsule(
     containerWidthPx: Float,
     containerHeightPx: Float,
-    normalizedX: Float,
-    normalizedY: Float,
+    safeInsets: CapsuleSafeInsets,
+    dockState: CapsuleDockState,
     isExpanded: Boolean,
-    isDimmed: Boolean,
+    isIdle: Boolean,
+    isDragging: Boolean,
     state: RemoteSessionUiState,
     controller: RemoteSessionController,
     isPortraitSessionMode: Boolean,
     onTogglePortraitMode: () -> Unit,
     onExpandChanged: (Boolean) -> Unit,
-    onPositionCommitted: (Float, Float) -> Unit,
+    onDraggingChanged: (Boolean) -> Unit,
+    onDockCommitted: (CapsuleDockState) -> Unit,
 ) {
     val density = LocalDensity.current
+    val densityPx = density.density
     val scope = rememberCoroutineScope()
-    val safeTopPx = with(density) { 20.dp.toPx() }
-    val safeBottomPx = (containerHeightPx - with(density) { 64.dp.toPx() }).coerceAtLeast(safeTopPx + 40f)
-    val marginXPx = with(density) { if (isExpanded) 180.dp.toPx() else 72.dp.toPx() }.coerceAtMost(containerWidthPx * 0.44f)
+    val hasRtt = state.latestMetrics.rttMs > 0
+    val visualState = if (isIdle && !isDragging && !isExpanded) {
+        CapsuleVisualState.IDLE
+    } else {
+        CapsuleVisualState.ACTIVE
+    }
 
-    val targetX = (normalizedX * containerWidthPx).coerceIn(marginXPx, (containerWidthPx - marginXPx).coerceAtLeast(marginXPx))
-    val targetY = (normalizedY * containerHeightPx).coerceIn(safeTopPx, safeBottomPx)
+    val targetVisualRect = MobileCapsuleLayoutPolicy.computeCollapsedRect(
+        dock = dockState,
+        visualState = visualState,
+        hasRtt = hasRtt,
+        containerWidth = containerWidthPx,
+        containerHeight = containerHeightPx,
+        safeInsets = safeInsets,
+        density = densityPx,
+    )
 
-    val offsetX = remember { Animatable(targetX) }
-    val offsetY = remember { Animatable(targetY) }
+    val offsetX = remember { Animatable(targetVisualRect.x) }
+    val offsetY = remember { Animatable(targetVisualRect.y) }
+    var lastLayoutKey by remember {
+        mutableStateOf(Triple(containerWidthPx, containerHeightPx, safeInsets))
+    }
 
-    LaunchedEffect(targetX, targetY) {
-        if (!offsetX.isRunning && !offsetY.isRunning) {
-            offsetX.snapTo(targetX)
-            offsetY.snapTo(targetY)
+    LaunchedEffect(
+        targetVisualRect.x,
+        targetVisualRect.y,
+        containerWidthPx,
+        containerHeightPx,
+        safeInsets,
+        isDragging,
+    ) {
+        if (isDragging) return@LaunchedEffect
+        val currentLayoutKey = Triple(containerWidthPx, containerHeightPx, safeInsets)
+        if (currentLayoutKey != lastLayoutKey) {
+            lastLayoutKey = currentLayoutKey
+            offsetX.snapTo(targetVisualRect.x)
+            offsetY.snapTo(targetVisualRect.y)
+        } else {
+            launch {
+                offsetX.animateTo(
+                    targetValue = targetVisualRect.x,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+            launch {
+                offsetY.animateTo(
+                    targetValue = targetVisualRect.y,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
         }
     }
 
+    val animatedVisualWidthDp by animateDpAsState(
+        targetValue = with(density) { targetVisualRect.width.toDp() },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "capsuleVisualWidth",
+    )
+    val animatedVisualHeightDp by animateDpAsState(
+        targetValue = with(density) { targetVisualRect.height.toDp() },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "capsuleVisualHeight",
+    )
     val capsuleAlpha by animateFloatAsState(
-        targetValue = if (isExpanded) 1.0f else if (isDimmed) 0.45f else 0.96f,
+        targetValue = when {
+            isDragging -> 1.0f
+            visualState == CapsuleVisualState.IDLE -> 0.44f
+            else -> 0.94f
+        },
+        animationSpec = tween(durationMillis = 260),
         label = "capsuleAlpha",
     )
 
-    val pillHalfW = with(density) { if (isExpanded) 215.dp.toPx() else 90.dp.toPx() }
-        .coerceAtMost(containerWidthPx * 0.48f)
+    val animatedVisualWidthPx = with(density) { animatedVisualWidthDp.toPx() }
+    val animatedVisualHeightPx = with(density) { animatedVisualHeightDp.toPx() }
+    val minTouchDp = MobileCapsuleLayoutPolicy.MIN_TOUCH_TARGET_DP.dp
+    val touchWidthDp = animatedVisualWidthDp.coerceAtLeast(minTouchDp)
+    val touchHeightDp = animatedVisualHeightDp.coerceAtLeast(minTouchDp)
+    val touchWidthPx = with(density) { touchWidthDp.toPx() }
+    val touchHeightPx = with(density) { touchHeightDp.toPx() }
 
-    Box(
-        modifier = Modifier
-            .offset {
-                IntOffset(
-                    x = (offsetX.value - pillHalfW).roundToInt().coerceIn(8, (containerWidthPx - pillHalfW * 2f).roundToInt().coerceAtLeast(8)),
-                    y = offsetY.value.roundToInt(),
+    val latestContainerW by rememberUpdatedState(containerWidthPx)
+    val latestContainerH by rememberUpdatedState(containerHeightPx)
+    val latestSafeInsets by rememberUpdatedState(safeInsets)
+    val latestHasRtt by rememberUpdatedState(hasRtt)
+    val latestDockState by rememberUpdatedState(dockState)
+    val latestDensityPx by rememberUpdatedState(densityPx)
+    val latestVisualWidthPx by rememberUpdatedState(animatedVisualWidthPx)
+    val latestVisualHeightPx by rememberUpdatedState(animatedVisualHeightPx)
+    val latestOnExpand by rememberUpdatedState(onExpandChanged)
+    val latestOnDragging by rememberUpdatedState(onDraggingChanged)
+    val latestOnDockCommitted by rememberUpdatedState(onDockCommitted)
+
+    val estimatedPanelSize = remember(dockState.edge, containerWidthPx, containerHeightPx, safeInsets, densityPx) {
+        MobileCapsuleLayoutPolicy.estimateExpandedPanelSize(
+            edge = dockState.edge,
+            containerWidth = containerWidthPx,
+            containerHeight = containerHeightPx,
+            safeInsets = safeInsets,
+            density = densityPx,
+        )
+    }
+    var measuredPanelSize by remember(dockState.edge, containerWidthPx, containerHeightPx) {
+        mutableStateOf(IntSize.Zero)
+    }
+    val panelWidthPx = if (measuredPanelSize.width > 0) measuredPanelSize.width.toFloat() else estimatedPanelSize.width
+    val panelHeightPx = if (measuredPanelSize.height > 0) measuredPanelSize.height.toFloat() else estimatedPanelSize.height
+
+    val placement = MobileCapsuleLayoutPolicy.computeExpandedPanelPlacement(
+        dock = dockState,
+        hasRtt = hasRtt,
+        containerWidth = containerWidthPx,
+        containerHeight = containerHeightPx,
+        safeInsets = safeInsets,
+        panelWidth = panelWidthPx,
+        panelHeight = panelHeightPx,
+        density = densityPx,
+    )
+    val maxPanelWidthDp = with(density) { placement.maxWidth.toDp() }
+    val maxPanelHeightDp = with(density) { placement.maxHeight.toDp() }
+    val panelMarginDp = MobileCapsuleLayoutPolicy.EXPANDED_PANEL_MARGIN_DP.dp
+    val bottomPanelPaddingDp = with(density) { safeInsets.bottom.coerceAtLeast(0f).toDp() } + panelMarginDp
+    val rightPanelPaddingDp = with(density) { safeInsets.right.coerceAtLeast(0f).toDp() } + panelMarginDp
+
+    val panelAlignment = when (placement.mode) {
+        ExpandedPanelLayoutMode.HORIZONTAL_TOP -> Alignment.TopStart
+        ExpandedPanelLayoutMode.HORIZONTAL_BOTTOM -> Alignment.BottomStart
+        ExpandedPanelLayoutMode.SIDE_DRAWER_LEFT -> Alignment.TopStart
+        ExpandedPanelLayoutMode.SIDE_DRAWER_RIGHT -> Alignment.TopEnd
+    }
+    val enterTransition = when (placement.mode) {
+        ExpandedPanelLayoutMode.HORIZONTAL_TOP -> slideInVertically(tween(220)) { -it } + fadeIn(tween(180))
+        ExpandedPanelLayoutMode.HORIZONTAL_BOTTOM -> slideInVertically(tween(220)) { it } + fadeIn(tween(180))
+        ExpandedPanelLayoutMode.SIDE_DRAWER_LEFT -> slideInHorizontally(tween(220)) { -it } + fadeIn(tween(180))
+        ExpandedPanelLayoutMode.SIDE_DRAWER_RIGHT -> slideInHorizontally(tween(220)) { it } + fadeIn(tween(180))
+    }
+    val exitTransition = when (placement.mode) {
+        ExpandedPanelLayoutMode.HORIZONTAL_TOP -> slideOutVertically(tween(180)) { -it } + fadeOut(tween(150))
+        ExpandedPanelLayoutMode.HORIZONTAL_BOTTOM -> slideOutVertically(tween(180)) { it } + fadeOut(tween(150))
+        ExpandedPanelLayoutMode.SIDE_DRAWER_LEFT -> slideOutHorizontally(tween(180)) { -it } + fadeOut(tween(150))
+        ExpandedPanelLayoutMode.SIDE_DRAWER_RIGHT -> slideOutHorizontally(tween(180)) { it } + fadeOut(tween(150))
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Transparent backdrop to dismiss the expanded panel on outside tap
+        AnimatedVisibility(
+            visible = isExpanded,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(150)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onExpandChanged(false) },
+                    ),
+            )
+        }
+
+        // Context-aware expanded control panel / 2-column side drawer
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = panelAlignment,
+        ) {
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = enterTransition,
+                exit = exitTransition,
+                modifier = when (placement.mode) {
+                    ExpandedPanelLayoutMode.HORIZONTAL_TOP -> Modifier.offset {
+                        IntOffset(placement.x.roundToInt(), placement.y.roundToInt())
+                    }
+                    ExpandedPanelLayoutMode.HORIZONTAL_BOTTOM -> Modifier
+                        .padding(bottom = bottomPanelPaddingDp)
+                        .offset { IntOffset(placement.x.roundToInt(), 0) }
+                    ExpandedPanelLayoutMode.SIDE_DRAWER_LEFT -> Modifier.offset {
+                        IntOffset(placement.x.roundToInt(), placement.y.roundToInt())
+                    }
+                    ExpandedPanelLayoutMode.SIDE_DRAWER_RIGHT -> Modifier
+                        .padding(end = rightPanelPaddingDp)
+                        .offset { IntOffset(0, placement.y.roundToInt()) }
+                },
+            ) {
+                ExpandedCapsulePanel(
+                    mode = placement.mode,
+                    maxWidthDp = maxPanelWidthDp,
+                    maxHeightDp = maxPanelHeightDp,
+                    state = state,
+                    controller = controller,
+                    isPortraitSessionMode = isPortraitSessionMode,
+                    onTogglePortraitMode = onTogglePortraitMode,
+                    onCollapse = { onExpandChanged(false) },
+                    modifier = Modifier.onSizeChanged { measuredPanelSize = it },
                 )
             }
-            .alpha(capsuleAlpha)
-            .pointerInput(isExpanded, containerWidthPx, containerHeightPx) {
-                detectDragGestures(
-                    onDragStart = {
-                        onExpandChanged(isExpanded)
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        scope.launch {
-                            offsetX.snapTo((offsetX.value + dragAmount.x).coerceIn(marginXPx, (containerWidthPx - marginXPx).coerceAtLeast(marginXPx)))
-                            offsetY.snapTo((offsetY.value + dragAmount.y).coerceIn(safeTopPx, safeBottomPx))
-                        }
-                    },
-                    onDragEnd = {
-                        val cx = offsetX.value.coerceIn(marginXPx, (containerWidthPx - marginXPx).coerceAtLeast(marginXPx))
-                        val cy = offsetY.value.coerceIn(safeTopPx, safeBottomPx)
-                        val distTop = abs(cy - safeTopPx)
-                        val distBottom = abs(safeBottomPx - cy)
-                        val distLeft = abs(cx - marginXPx)
-                        val distRight = abs((containerWidthPx - marginXPx) - cx)
-                        val minDist = minOf(distTop, distBottom, distLeft, distRight)
-                        val (snappedX, snappedY) = when (minDist) {
-                            distTop -> cx to safeTopPx
-                            distBottom -> cx to safeBottomPx
-                            distLeft -> marginXPx to cy
-                            else -> (containerWidthPx - marginXPx).coerceAtLeast(marginXPx) to cy
-                        }
-                        scope.launch {
-                            offsetX.animateTo(snappedX, spring(stiffness = Spring.StiffnessMediumLow))
-                        }
-                        scope.launch {
-                            offsetY.animateTo(snappedY, spring(stiffness = Spring.StiffnessMediumLow))
-                        }
-                        onPositionCommitted(
-                            snappedX / containerWidthPx.coerceAtLeast(1f),
-                            snappedY / containerHeightPx.coerceAtLeast(1f),
-                        )
-                    },
-                )
-            },
-    ) {
+        }
+
+        // Collapsed edge-hugging capsule / slim idle handle
         if (!isExpanded) {
-            Surface(
-                onClick = { onExpandChanged(true) },
-                shape = CircleShape,
-                color = Color(0xFF1C1C1E).copy(alpha = 0.84f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
-                shadowElevation = 8.dp,
+            val touchBoxAlignment = when (dockState.edge) {
+                CapsuleEdge.TOP -> Alignment.TopCenter
+                CapsuleEdge.BOTTOM -> Alignment.BottomCenter
+                CapsuleEdge.LEFT -> Alignment.CenterStart
+                CapsuleEdge.RIGHT -> Alignment.CenterEnd
+            }
+            val pillShape = when {
+                visualState == CapsuleVisualState.ACTIVE -> CircleShape
+                dockState.edge == CapsuleEdge.TOP -> RoundedCornerShape(
+                    topStart = 3.dp,
+                    topEnd = 3.dp,
+                    bottomStart = 8.dp,
+                    bottomEnd = 8.dp,
+                )
+                dockState.edge == CapsuleEdge.BOTTOM -> RoundedCornerShape(
+                    topStart = 8.dp,
+                    topEnd = 8.dp,
+                    bottomStart = 3.dp,
+                    bottomEnd = 3.dp,
+                )
+                dockState.edge == CapsuleEdge.LEFT -> RoundedCornerShape(
+                    topStart = 3.dp,
+                    bottomStart = 3.dp,
+                    topEnd = 8.dp,
+                    bottomEnd = 8.dp,
+                )
+                else -> RoundedCornerShape(
+                    topStart = 8.dp,
+                    bottomStart = 8.dp,
+                    topEnd = 3.dp,
+                    bottomEnd = 3.dp,
+                )
+            }
+
+            Box(
+                contentAlignment = touchBoxAlignment,
+                modifier = Modifier
+                    .offset {
+                        val boxX = when (dockState.edge) {
+                            CapsuleEdge.LEFT -> offsetX.value
+                            CapsuleEdge.RIGHT -> offsetX.value + animatedVisualWidthPx - touchWidthPx
+                            CapsuleEdge.TOP, CapsuleEdge.BOTTOM ->
+                                offsetX.value + (animatedVisualWidthPx - touchWidthPx) * 0.5f
+                        }
+                        val boxY = when (dockState.edge) {
+                            CapsuleEdge.TOP -> offsetY.value
+                            CapsuleEdge.BOTTOM -> offsetY.value + animatedVisualHeightPx - touchHeightPx
+                            CapsuleEdge.LEFT, CapsuleEdge.RIGHT ->
+                                offsetY.value + (animatedVisualHeightPx - touchHeightPx) * 0.5f
+                        }
+                        IntOffset(boxX.roundToInt(), boxY.roundToInt())
+                    }
+                    .size(width = touchWidthDp, height = touchHeightDp)
+                    .pointerInput(Unit) {
+                        fun commitDrag(x: Float, y: Float, w: Float, h: Float) {
+                            val snapped = MobileCapsuleLayoutPolicy.snapToNearestEdge(
+                                centerX = x + w * 0.5f,
+                                centerY = y + h * 0.5f,
+                                hasRtt = latestHasRtt,
+                                containerWidth = latestContainerW,
+                                containerHeight = latestContainerH,
+                                safeInsets = latestSafeInsets,
+                                density = latestDensityPx,
+                            )
+                            latestOnDockCommitted(snapped)
+                            latestOnDragging(false)
+                        }
+
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            val touchSlop = viewConfiguration.touchSlop
+                            var dragged = false
+                            var finished = false
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var dragX = offsetX.value
+                            var dragY = offsetY.value
+                            var dragW = latestVisualWidthPx
+                            var dragH = latestVisualHeightPx
+
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (change == null) {
+                                        if (dragged) {
+                                            finished = true
+                                            commitDrag(dragX, dragY, dragW, dragH)
+                                        }
+                                        break
+                                    }
+                                    if (!change.pressed) {
+                                        if (dragged) {
+                                            change.consume()
+                                            finished = true
+                                            commitDrag(dragX, dragY, dragW, dragH)
+                                        } else if (!change.isConsumed) {
+                                            change.consume()
+                                            finished = true
+                                            latestOnExpand(true)
+                                        }
+                                        break
+                                    }
+                                    val delta = change.positionChange()
+                                    if (!dragged) {
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+                                        if (hypot(totalDx.toDouble(), totalDy.toDouble()) > touchSlop) {
+                                            dragged = true
+                                            latestOnDragging(true)
+                                            val activeSize = MobileCapsuleLayoutPolicy.collapsedSize(
+                                                edge = latestDockState.edge,
+                                                visualState = CapsuleVisualState.ACTIVE,
+                                                hasRtt = latestHasRtt,
+                                                density = latestDensityPx,
+                                            )
+                                            dragW = activeSize.width
+                                            dragH = activeSize.height
+                                            val curCenterX = offsetX.value + latestVisualWidthPx * 0.5f
+                                            val curCenterY = offsetY.value + latestVisualHeightPx * 0.5f
+                                            val clamped = MobileCapsuleLayoutPolicy.clampDragRect(
+                                                rawX = curCenterX - dragW * 0.5f + totalDx,
+                                                rawY = curCenterY - dragH * 0.5f + totalDy,
+                                                width = dragW,
+                                                height = dragH,
+                                                containerWidth = latestContainerW,
+                                                containerHeight = latestContainerH,
+                                                safeInsets = latestSafeInsets,
+                                            )
+                                            dragX = clamped.x
+                                            dragY = clamped.y
+                                            change.consume()
+                                            scope.launch {
+                                                offsetX.snapTo(dragX)
+                                                offsetY.snapTo(dragY)
+                                            }
+                                        }
+                                    } else if (delta != Offset.Zero) {
+                                        val clamped = MobileCapsuleLayoutPolicy.clampDragRect(
+                                            rawX = dragX + delta.x,
+                                            rawY = dragY + delta.y,
+                                            width = dragW,
+                                            height = dragH,
+                                            containerWidth = latestContainerW,
+                                            containerHeight = latestContainerH,
+                                            safeInsets = latestSafeInsets,
+                                        )
+                                        dragX = clamped.x
+                                        dragY = clamped.y
+                                        change.consume()
+                                        scope.launch {
+                                            offsetX.snapTo(dragX)
+                                            offsetY.snapTo(dragY)
+                                        }
+                                    }
+                                }
+                            } finally {
+                                if (dragged && !finished) {
+                                    latestOnDragging(false)
+                                }
+                            }
+                        }
+                    },
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .size(width = animatedVisualWidthDp, height = animatedVisualHeightDp)
+                        .alpha(capsuleAlpha),
+                    shape = pillShape,
+                    color = Color(0xFF1C1C1E).copy(
+                        alpha = if (visualState == CapsuleVisualState.IDLE) 0.78f else 0.86f,
+                    ),
+                    border = BorderStroke(
+                        width = if (visualState == CapsuleVisualState.IDLE) 0.75.dp else 1.dp,
+                        color = Color.White.copy(
+                            alpha = if (visualState == CapsuleVisualState.IDLE) 0.24f else 0.22f,
+                        ),
+                    ),
+                    shadowElevation = if (visualState == CapsuleVisualState.IDLE) 2.dp else 6.dp,
+                ) {
+                    CollapsedCapsuleContent(
+                        edge = dockState.edge,
+                        visualState = visualState,
+                        statusDotColor = state.statusDotColor,
+                        rttMs = state.latestMetrics.rttMs,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsedCapsuleContent(
+    edge: CapsuleEdge,
+    visualState: CapsuleVisualState,
+    statusDotColor: Color,
+    rttMs: Int,
+) {
+    Crossfade(
+        targetState = visualState,
+        animationSpec = tween(durationMillis = 200),
+        label = "collapsedCapsuleContent",
+    ) { targetVisual ->
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (targetVisual == CapsuleVisualState.IDLE) {
+                if (edge.isHorizontal) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(20.dp)
+                                .height(2.5.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.65f)),
+                        )
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .height(20.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.65f)),
+                        )
+                    }
+                }
+            } else {
+                if (edge.isHorizontal) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor),
+                        )
+                        if (rttMs > 0) {
+                            Text(
+                                text = "${rttMs}ms",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFFF5F5F7),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .width(14.dp)
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.45f)),
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor),
+                        )
+                        if (rttMs > 0) {
+                            Text(
+                                text = "$rttMs",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFFF5F5F7),
+                                lineHeight = 11.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Text(
+                                text = "ms",
+                                fontSize = 8.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF98989D),
+                                lineHeight = 9.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        } else {
+                            Spacer(Modifier.height(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(14.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.45f)),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandedCapsulePanel(
+    mode: ExpandedPanelLayoutMode,
+    maxWidthDp: Dp,
+    maxHeightDp: Dp,
+    state: RemoteSessionUiState,
+    controller: RemoteSessionController,
+    isPortraitSessionMode: Boolean,
+    onTogglePortraitMode: () -> Unit,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var powerMenuExpanded by remember { mutableStateOf(false) }
+
+    val collapseIcon = when (mode) {
+        ExpandedPanelLayoutMode.HORIZONTAL_TOP -> Icons.Rounded.ExpandLess
+        ExpandedPanelLayoutMode.HORIZONTAL_BOTTOM -> Icons.Rounded.ExpandMore
+        ExpandedPanelLayoutMode.SIDE_DRAWER_LEFT -> Icons.Rounded.ChevronLeft
+        ExpandedPanelLayoutMode.SIDE_DRAWER_RIGHT -> Icons.Rounded.ChevronRight
+    }
+
+    val panelModifier = modifier
+        .widthIn(max = maxWidthDp)
+        .heightIn(max = maxHeightDp)
+        .let { base ->
+            if (mode.isSideDrawer) {
+                base.width(maxWidthDp.coerceAtMost(MobileCapsuleLayoutPolicy.SIDE_DRAWER_MAX_WIDTH_DP.dp))
+            } else {
+                base
+            }
+        }
+        .clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = {},
+        )
+
+    Surface(
+        modifier = panelModifier,
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFF1C1C1E).copy(alpha = 0.93f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+        shadowElevation = 12.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = if (mode.isSideDrawer) 10.dp else 12.dp, vertical = 10.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -1653,259 +2341,474 @@ private fun FloatingDynamicCapsule(
                     )
                     Text(
                         text = controller.launch.device.name,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
                         color = Color(0xFFF5F5F7),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 110.dp),
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (state.latestMetrics.rttMs > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
                         Text(
-                            text = "${state.latestMetrics.rttMs}ms",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF98989D),
+                            text = controller.linkHint,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFFD1D1D6),
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable { onCollapse() },
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.ExpandMore,
-                        contentDescription = "展开控制胶囊",
-                        tint = Color.White.copy(alpha = 0.78f),
-                        modifier = Modifier.size(16.dp),
+                        imageVector = collapseIcon,
+                        contentDescription = "收起控制胶囊",
+                        tint = Color.White.copy(alpha = 0.80f),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
-        } else {
-            ExpandedCapsulePanel(
-                state = state,
-                controller = controller,
-                isPortraitSessionMode = isPortraitSessionMode,
-                onTogglePortraitMode = onTogglePortraitMode,
-                onCollapse = { onExpandChanged(false) },
-            )
+
+            if (mode.isHorizontal) {
+                ExpandedHorizontalActionRows(
+                    state = state,
+                    controller = controller,
+                    isPortraitSessionMode = isPortraitSessionMode,
+                    powerMenuExpanded = powerMenuExpanded,
+                    onPowerMenuExpandedChange = { powerMenuExpanded = it },
+                    onTogglePortraitMode = onTogglePortraitMode,
+                    onCollapse = onCollapse,
+                )
+            } else {
+                ExpandedSideDrawerGrid(
+                    state = state,
+                    controller = controller,
+                    isPortraitSessionMode = isPortraitSessionMode,
+                    powerMenuExpanded = powerMenuExpanded,
+                    onPowerMenuExpandedChange = { powerMenuExpanded = it },
+                    onTogglePortraitMode = onTogglePortraitMode,
+                    onCollapse = onCollapse,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun ExpandedCapsulePanel(
+private fun ExpandedHorizontalActionRows(
     state: RemoteSessionUiState,
     controller: RemoteSessionController,
     isPortraitSessionMode: Boolean,
+    powerMenuExpanded: Boolean,
+    onPowerMenuExpandedChange: (Boolean) -> Unit,
     onTogglePortraitMode: () -> Unit,
     onCollapse: () -> Unit,
 ) {
-    var powerMenuExpanded by remember { mutableStateOf(false) }
-
-    Surface(
-        modifier = Modifier.widthIn(max = 430.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF1C1C1E).copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
-        shadowElevation = 12.dp,
+    // Row 1: Input, Orientation, Keyboard, Hotkeys, Quality, Zoom Reset
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        RDCapsuleButton(
+            onClick = { controller.toggleTouchMode() },
+            tone = RDCapsuleTone.ACTIVE,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Icon(
+                imageVector = if (state.touchMode == VmTouchMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(state.touchMode.displayName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        RDCapsuleButton(onClick = onTogglePortraitMode) {
+            Icon(Icons.Rounded.ScreenRotation, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text(if (isPortraitSessionMode) "切横屏" else "切竖屏", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        RDCapsuleButton(
+            onClick = {
+                val willOpen = !state.isImeKeyboardActive
+                controller.toggleImeKeyboard()
+                if (willOpen) onCollapse()
+            },
+            tone = if (state.isImeKeyboardActive) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+        ) {
+            Icon(Icons.Rounded.Keyboard, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text("键盘", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        RDCapsuleButton(
+            onClick = {
+                val willOpen = !state.isHotkeyStripVisible
+                controller.toggleHotkeyStrip()
+                if (willOpen) onCollapse()
+            },
+            tone = if (state.isHotkeyStripVisible) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+        ) {
+            Icon(Icons.Rounded.KeyboardCommandKey, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text("快捷键", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        RDCapsuleButton(onClick = { controller.openSheet(SessionSheetKind.QUALITY) }) {
+            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text(state.qualitySummaryLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        if (state.currentZoomScale > 1.03f) {
+            RDCapsuleButton(
+                onClick = { controller.hostView?.resetZoom() },
+                tone = RDCapsuleTone.WARNING,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(state.statusDotColor),
+                Text(String.format("重置 %.1fx", state.currentZoomScale), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+
+    // Row 2: Sound, HUD, Clipboard, Privacy, Power, Help, Disconnect
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        RDCapsuleButton(
+            onClick = { controller.toggleMute() },
+            tone = if (state.isMuted) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
+        ) {
+            Icon(
+                imageVector = if (state.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(if (state.isMuted) "静音" else "声音", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        RDCapsuleButton(
+            onClick = { controller.toggleHud() },
+            tone = if (state.isHudVisible) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+        ) {
+            Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text("HUD", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        RDCapsuleButton(
+            onClick = { controller.openSheet(SessionSheetKind.CLIPBOARD) },
+            enabled = controller.hasPeerChannel,
+            tone = if (state.clipboardSyncEnabled && controller.hasPeerChannel) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+        ) {
+            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text("剪贴板", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        RDCapsuleButton(
+            onClick = { controller.togglePrivacyScreen() },
+            enabled = controller.hasPeerChannel,
+            tone = if (state.privacyEnabled) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
+        ) {
+            Icon(
+                imageVector = if (state.privacyEnabled) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+            )
+            Text("防窥", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        Box {
+            RDCapsuleButton(
+                onClick = { onPowerMenuExpandedChange(true) },
+                enabled = controller.hasPeerChannel,
+            ) {
+                Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                Text("电源", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            PowerDropdownMenu(
+                expanded = powerMenuExpanded,
+                onDismissRequest = { onPowerMenuExpandedChange(false) },
+                controller = controller,
+            )
+        }
+
+        RDCapsuleButton(onClick = { controller.openSheet(SessionSheetKind.HELP) }) {
+            Icon(Icons.Rounded.HelpOutline, contentDescription = "手势指南", modifier = Modifier.size(14.dp))
+        }
+
+        RDCapsuleButton(
+            onClick = { controller.cancelAndDisconnect() },
+            tone = RDCapsuleTone.DANGER,
+        ) {
+            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text("断开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun ExpandedSideDrawerGrid(
+    state: RemoteSessionUiState,
+    controller: RemoteSessionController,
+    isPortraitSessionMode: Boolean,
+    powerMenuExpanded: Boolean,
+    onPowerMenuExpandedChange: (Boolean) -> Unit,
+    onTogglePortraitMode: () -> Unit,
+    onCollapse: () -> Unit,
+) {
+    val drawerButtonPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Row 1: Touch Mode | Orientation
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RDCapsuleButton(
+                onClick = { controller.toggleTouchMode() },
+                tone = RDCapsuleTone.ACTIVE,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = if (state.touchMode == VmTouchMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
                 )
                 Text(
-                    text = controller.launch.device.name,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF5F5F7),
+                    text = state.touchMode.displayName,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = controller.linkHint,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFFD1D1D6),
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Icon(
-                    imageVector = Icons.Rounded.ExpandLess,
-                    contentDescription = "收起控制胶囊",
-                    tint = Color.White.copy(alpha = 0.78f),
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clickable { onCollapse() },
+            }
+
+            RDCapsuleButton(
+                onClick = onTogglePortraitMode,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.ScreenRotation, contentDescription = null, modifier = Modifier.size(14.dp))
+                Text(
+                    text = if (isPortraitSessionMode) "切横屏" else "切竖屏",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // Row 2: Keyboard | Hotkeys
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RDCapsuleButton(
+                onClick = {
+                    val willOpen = !state.isImeKeyboardActive
+                    controller.toggleImeKeyboard()
+                    if (willOpen) onCollapse()
+                },
+                tone = if (state.isImeKeyboardActive) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Keyboard, contentDescription = null, modifier = Modifier.size(14.dp))
+                Text("键盘", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+
+            RDCapsuleButton(
+                onClick = {
+                    val willOpen = !state.isHotkeyStripVisible
+                    controller.toggleHotkeyStrip()
+                    if (willOpen) onCollapse()
+                },
+                tone = if (state.isHotkeyStripVisible) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.KeyboardCommandKey, contentDescription = null, modifier = Modifier.size(14.dp))
+                Text("快捷键", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+
+        // Row 3: Quality | Sound/Mute
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RDCapsuleButton(
+                onClick = { controller.openSheet(SessionSheetKind.QUALITY) },
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                Text(
+                    text = state.qualitySummaryLabel,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            // Row 1: Input, Orientation, Keyboard, Hotkeys, Quality, Zoom Reset
+            RDCapsuleButton(
+                onClick = { controller.toggleMute() },
+                tone = if (state.isMuted) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = if (state.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(if (state.isMuted) "静音" else "声音", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+
+        // Row 4: HUD | Clipboard
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RDCapsuleButton(
+                onClick = { controller.toggleHud() },
+                tone = if (state.isHudVisible) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(14.dp))
+                Text("HUD", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+
+            RDCapsuleButton(
+                onClick = { controller.openSheet(SessionSheetKind.CLIPBOARD) },
+                enabled = controller.hasPeerChannel,
+                tone = if (state.clipboardSyncEnabled && controller.hasPeerChannel) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
+                Text("剪贴板", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+
+        // Row 5: Privacy | Power
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RDCapsuleButton(
+                onClick = { controller.togglePrivacyScreen() },
+                enabled = controller.hasPeerChannel,
+                tone = if (state.privacyEnabled) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = if (state.privacyEnabled) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text("防窥", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                RDCapsuleButton(
+                    onClick = { onPowerMenuExpandedChange(true) },
+                    enabled = controller.hasPeerChannel,
+                    contentPadding = drawerButtonPadding,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Text("电源", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                PowerDropdownMenu(
+                    expanded = powerMenuExpanded,
+                    onDismissRequest = { onPowerMenuExpandedChange(false) },
+                    controller = controller,
+                )
+            }
+        }
+
+        // Row 6 (+ Row 7 if Zoom Reset is shown): Zoom Reset, Help, Disconnect
+        if (state.currentZoomScale > 1.03f) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 RDCapsuleButton(
-                    onClick = { controller.toggleTouchMode() },
-                    tone = RDCapsuleTone.ACTIVE,
+                    onClick = { controller.hostView?.resetZoom() },
+                    tone = RDCapsuleTone.WARNING,
+                    contentPadding = drawerButtonPadding,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(
-                        imageVector = if (state.touchMode == VmTouchMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
+                    Text(
+                        text = String.format("重置 %.1fx", state.currentZoomScale),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Text(state.touchMode.displayName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                RDCapsuleButton(onClick = onTogglePortraitMode) {
-                    Icon(Icons.Rounded.ScreenRotation, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Text(if (isPortraitSessionMode) "切横屏" else "切竖屏", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
 
                 RDCapsuleButton(
-                    onClick = { controller.toggleImeKeyboard() },
-                    tone = if (state.isImeKeyboardActive) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                    onClick = { controller.openSheet(SessionSheetKind.HELP) },
+                    contentPadding = drawerButtonPadding,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Rounded.Keyboard, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Text("键盘", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                RDCapsuleButton(
-                    onClick = { controller.toggleHotkeyStrip() },
-                    tone = if (state.isHotkeyStripVisible) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
-                ) {
-                    Icon(Icons.Rounded.KeyboardCommandKey, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Text("快捷键", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                RDCapsuleButton(onClick = { controller.openSheet(SessionSheetKind.QUALITY) }) {
-                    Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Text(state.qualitySummaryLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                if (state.currentZoomScale > 1.03f) {
-                    RDCapsuleButton(
-                        onClick = { controller.hostView?.resetZoom() },
-                        tone = RDCapsuleTone.WARNING,
-                    ) {
-                        Text(String.format("重置 %.1fx", state.currentZoomScale), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    Icon(Icons.Rounded.HelpOutline, contentDescription = "手势指南", modifier = Modifier.size(14.dp))
+                    Text("帮助", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
 
-            // Row 2: Sound, HUD, Clipboard, Privacy, Power, Help, Disconnect
+            RDCapsuleButton(
+                onClick = { controller.cancelAndDisconnect() },
+                tone = RDCapsuleTone.DANGER,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                Text("断开", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        } else {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 RDCapsuleButton(
-                    onClick = { controller.toggleMute() },
-                    tone = if (state.isMuted) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
+                    onClick = { controller.openSheet(SessionSheetKind.HELP) },
+                    contentPadding = drawerButtonPadding,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(
-                        imageVector = if (state.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(if (state.isMuted) "静音" else "声音", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                RDCapsuleButton(
-                    onClick = { controller.toggleHud() },
-                    tone = if (state.isHudVisible) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
-                ) {
-                    Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Text("HUD", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                RDCapsuleButton(
-                    onClick = { controller.openSheet(SessionSheetKind.CLIPBOARD) },
-                    enabled = controller.hasPeerChannel,
-                    tone = if (state.clipboardSyncEnabled && controller.hasPeerChannel) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
-                ) {
-                    Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Text("剪贴板", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                RDCapsuleButton(
-                    onClick = { controller.togglePrivacyScreen() },
-                    enabled = controller.hasPeerChannel,
-                    tone = if (state.privacyEnabled) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
-                ) {
-                    Icon(
-                        imageVector = if (state.privacyEnabled) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text("防窥", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                Box {
-                    RDCapsuleButton(
-                        onClick = { powerMenuExpanded = true },
-                        enabled = controller.hasPeerChannel,
-                    ) {
-                        Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Text("电源", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    DropdownMenu(
-                        expanded = powerMenuExpanded,
-                        onDismissRequest = { powerMenuExpanded = false },
-                        modifier = Modifier.background(Color(0xFF242426)),
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("锁定远程屏幕", color = Color(0xFFF5F5F7)) },
-                            leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFFF5F5F7)) },
-                            onClick = {
-                                powerMenuExpanded = false
-                                controller.requestPowerAction("lock", "锁定远程屏幕")
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("重启远程电脑", color = Color(0xFFFF453A)) },
-                            leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = Color(0xFFFF453A)) },
-                            onClick = {
-                                powerMenuExpanded = false
-                                controller.requestPowerAction("restart", "重启远程电脑")
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("关闭远程电脑", color = Color(0xFFFF453A)) },
-                            leadingIcon = { Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = Color(0xFFFF453A)) },
-                            onClick = {
-                                powerMenuExpanded = false
-                                controller.requestPowerAction("shutdown", "关闭远程电脑")
-                            },
-                        )
-                    }
-                }
-
-                RDCapsuleButton(onClick = { controller.openSheet(SessionSheetKind.HELP) }) {
                     Icon(Icons.Rounded.HelpOutline, contentDescription = "手势指南", modifier = Modifier.size(14.dp))
+                    Text("帮助", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
 
                 RDCapsuleButton(
                     onClick = { controller.cancelAndDisconnect() },
                     tone = RDCapsuleTone.DANGER,
+                    contentPadding = drawerButtonPadding,
+                    modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Text("断开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("断开", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
@@ -1913,80 +2816,809 @@ private fun ExpandedCapsulePanel(
 }
 
 @Composable
-private fun VirtualHotkeyStrip(
+private fun PowerDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    controller: RemoteSessionController,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = Modifier.background(Color(0xFF242426)),
+    ) {
+        DropdownMenuItem(
+            text = { Text("锁定远程屏幕", color = Color(0xFFF5F5F7)) },
+            leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFFF5F5F7)) },
+            onClick = {
+                onDismissRequest()
+                controller.requestPowerAction("lock", "锁定远程屏幕")
+            },
+        )
+        DropdownMenuItem(
+            text = { Text("重启远程电脑", color = Color(0xFFFF453A)) },
+            leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = Color(0xFFFF453A)) },
+            onClick = {
+                onDismissRequest()
+                controller.requestPowerAction("restart", "重启远程电脑")
+            },
+        )
+        DropdownMenuItem(
+            text = { Text("关闭远程电脑", color = Color(0xFFFF453A)) },
+            leadingIcon = { Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = Color(0xFFFF453A)) },
+            onClick = {
+                onDismissRequest()
+                controller.requestPowerAction("shutdown", "关闭远程电脑")
+            },
+        )
+    }
+}
+
+@Composable
+private fun MobileShortcutKeyboardPanel(
+    activeTab: MobileKeyboardTab,
     sticky: AndroidStickyModifiers,
+    isLandscape: Boolean,
+    maxPanelHeight: Dp,
+    onSelectTab: (MobileKeyboardTab) -> Unit,
     onToggleCtrl: () -> Unit,
     onToggleAlt: () -> Unit,
     onToggleShift: () -> Unit,
     onToggleWin: () -> Unit,
-    onSendVirtualKey: (Short, Boolean) -> Unit,
-    onSendHotkey: (Int, String) -> Unit,
+    onClearSticky: () -> Unit,
+    onSendCombo: (MobileKeyDescriptor) -> Unit,
+    onSendFunctionKey: (MobileKeyDescriptor) -> Unit,
+    onSwitchToSystemKeyboard: () -> Unit,
+    onClose: () -> Unit,
 ) {
+    val bodyScrollState = rememberScrollState()
+    LaunchedEffect(activeTab) {
+        bodyScrollState.scrollTo(0)
+    }
+
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF1C1C1E).copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        modifier = Modifier
+            .widthIn(max = 640.dp)
+            .fillMaxWidth()
+            .heightIn(max = maxPanelHeight)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFF161618).copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        shadowElevation = 14.dp,
     ) {
-        Row(
+        Column(
             modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            HotkeyBtn("Esc") { onSendVirtualKey(0x1B.toShort(), false) }
-            HotkeyBtn("Tab") { onSendVirtualKey(0x09.toShort(), false) }
-            HotkeyStickyBtn("Ctrl", sticky.ctrl, onToggleCtrl)
-            HotkeyStickyBtn("Alt", sticky.alt, onToggleAlt)
-            HotkeyStickyBtn("Shift", sticky.shift, onToggleShift)
-            HotkeyStickyBtn("Win", sticky.win, onToggleWin)
-            HotkeyBtn("Del") { onSendVirtualKey(0x2E.toShort(), true) }
+            KeyboardPanelHeader(
+                activeTab = activeTab,
+                sticky = sticky,
+                isLandscape = isLandscape,
+                onSelectTab = onSelectTab,
+                onToggleCtrl = onToggleCtrl,
+                onToggleAlt = onToggleAlt,
+                onToggleShift = onToggleShift,
+                onToggleWin = onToggleWin,
+                onClearSticky = onClearSticky,
+                onSwitchToSystemKeyboard = onSwitchToSystemKeyboard,
+                onClose = onClose,
+            )
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
 
             Box(
                 modifier = Modifier
-                    .width(1.dp)
-                    .height(18.dp)
-                    .background(Color.White.copy(alpha = 0.25f)),
-            )
-
-            HotkeyBtn("Ctrl+Alt+Del") { onSendHotkey(StreamSessionManager.HOTKEY_CTRL_ALT_DEL, "Ctrl+Alt+Del") }
-            HotkeyBtn("Alt+Tab") { onSendHotkey(StreamSessionManager.HOTKEY_ALT_TAB, "Alt+Tab") }
-            HotkeyBtn("Win+D") { onSendHotkey(StreamSessionManager.HOTKEY_WIN_D, "Win+D") }
-            HotkeyBtn("任务管理器") { onSendHotkey(StreamSessionManager.HOTKEY_CTRL_SHIFT_ESC, "Ctrl+Shift+Esc") }
-            HotkeyBtn("Win+L") { onSendHotkey(StreamSessionManager.HOTKEY_WIN_L, "Win+L") }
-
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(18.dp)
-                    .background(Color.White.copy(alpha = 0.25f)),
-            )
-
-            for (fn in 1..12) {
-                HotkeyBtn("F$fn") { onSendVirtualKey((0x70 + fn - 1).toShort(), false) }
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(bodyScrollState),
+            ) {
+                when (activeTab) {
+                    MobileKeyboardTab.COMBOS -> ShortcutCombosTabContent(
+                        isLandscape = isLandscape,
+                        onSendCombo = onSendCombo,
+                    )
+                    MobileKeyboardTab.FUNCTION_KEYS -> FunctionKeysTabContent(
+                        isLandscape = isLandscape,
+                        sticky = sticky,
+                        onSendFunctionKey = onSendFunctionKey,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun HotkeyBtn(title: String, onClick: () -> Unit) {
-    RDCapsuleButton(
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
-    ) {
-        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+private fun KeyboardPanelHeader(
+    activeTab: MobileKeyboardTab,
+    sticky: AndroidStickyModifiers,
+    isLandscape: Boolean,
+    onSelectTab: (MobileKeyboardTab) -> Unit,
+    onToggleCtrl: () -> Unit,
+    onToggleAlt: () -> Unit,
+    onToggleShift: () -> Unit,
+    onToggleWin: () -> Unit,
+    onClearSticky: () -> Unit,
+    onSwitchToSystemKeyboard: () -> Unit,
+    onClose: () -> Unit,
+) {
+    if (isLandscape) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            KeyboardTabSwitcher(
+                activeTab = activeTab,
+                onSelectTab = onSelectTab,
+            )
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                StickyModifierChipRow(
+                    sticky = sticky,
+                    onToggleCtrl = onToggleCtrl,
+                    onToggleAlt = onToggleAlt,
+                    onToggleShift = onToggleShift,
+                    onToggleWin = onToggleWin,
+                    onClearSticky = onClearSticky,
+                )
+            }
+
+            SystemKeyboardSwitchButton(onClick = onSwitchToSystemKeyboard)
+            PanelCloseButton(onClick = onClose)
+        }
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                KeyboardTabSwitcher(
+                    activeTab = activeTab,
+                    onSelectTab = onSelectTab,
+                )
+                Spacer(Modifier.weight(1f))
+                SystemKeyboardSwitchButton(onClick = onSwitchToSystemKeyboard)
+                PanelCloseButton(onClick = onClose)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = "修饰键",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF98989D),
+                    modifier = Modifier.padding(end = 2.dp),
+                )
+                StickyModifierChipRow(
+                    sticky = sticky,
+                    onToggleCtrl = onToggleCtrl,
+                    onToggleAlt = onToggleAlt,
+                    onToggleShift = onToggleShift,
+                    onToggleWin = onToggleWin,
+                    onClearSticky = onClearSticky,
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun HotkeyStickyBtn(title: String, active: Boolean, onClick: () -> Unit) {
+private fun KeyboardTabSwitcher(
+    activeTab: MobileKeyboardTab,
+    onSelectTab: (MobileKeyboardTab) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color.White.copy(alpha = 0.07f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (tab in MobileKeyboardTab.entries) {
+                val selected = tab == activeTab
+                Surface(
+                    onClick = { onSelectTab(tab) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) Color(0xFF0A84FF).copy(alpha = 0.92f) else Color.Transparent,
+                    contentColor = if (selected) Color.White else Color(0xFFD1D1D6),
+                ) {
+                    Text(
+                        text = tab.title,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StickyModifierChipRow(
+    sticky: AndroidStickyModifiers,
+    onToggleCtrl: () -> Unit,
+    onToggleAlt: () -> Unit,
+    onToggleShift: () -> Unit,
+    onToggleWin: () -> Unit,
+    onClearSticky: () -> Unit,
+) {
+    StickyModifierChip("Ctrl", sticky.ctrl, onToggleCtrl)
+    StickyModifierChip("Alt", sticky.alt, onToggleAlt)
+    StickyModifierChip("Shift", sticky.shift, onToggleShift)
+    StickyModifierChip("Win", sticky.win, onToggleWin)
+    if (sticky.hasAny) {
+        Surface(
+            onClick = onClearSticky,
+            shape = RoundedCornerShape(8.dp),
+            color = Color(0xFFFF9F0A).copy(alpha = 0.18f),
+            contentColor = Color(0xFFFF9F0A),
+            border = BorderStroke(1.dp, Color(0xFFFF9F0A).copy(alpha = 0.40f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "清除修饰键",
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = "清除",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StickyModifierChip(
+    title: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
     RDCapsuleButton(
         onClick = onClick,
         tone = if (active) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
-        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = title,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun SystemKeyboardSwitchButton(onClick: () -> Unit) {
+    RDCapsuleButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Keyboard,
+            contentDescription = null,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(
+            text = "系统键盘",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun PanelCloseButton(onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = Color.White.copy(alpha = 0.10f),
+        contentColor = Color(0xFFD1D1D6),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(28.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = "收起快捷键盘",
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShortcutCombosTabContent(
+    isLandscape: Boolean,
+    onSendCombo: (MobileKeyDescriptor) -> Unit,
+) {
+    val columns = MobileKeyboardPanelPolicy.comboColumns(isLandscape)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (group in MobileKeyboardPanelPolicy.shortcutSections) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = group.section.title,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF98989D),
+                    modifier = Modifier.padding(horizontal = 2.dp),
+                )
+
+                val rows = group.items.chunked(columns)
+                for (rowItems in rows) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (item in rowItems) {
+                            ShortcutComboCard(
+                                descriptor = item,
+                                compact = isLandscape,
+                                onClick = { onSendCombo(item) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat(columns - rowItems.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutComboCard(
+    descriptor: MobileKeyDescriptor,
+    compact: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isSecurityCombo = descriptor.nativeHotkeyId == MobileKeyboardPanelPolicy.NATIVE_HOTKEY_CTRL_ALT_DEL
+    val cardBg = if (isSecurityCombo) {
+        Color(0xFFFF9F0A).copy(alpha = 0.12f)
+    } else {
+        Color.White.copy(alpha = 0.08f)
+    }
+    val cardBorder = if (isSecurityCombo) {
+        Color(0xFFFF9F0A).copy(alpha = 0.30f)
+    } else {
+        Color.White.copy(alpha = 0.12f)
+    }
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(if (compact) 44.dp else 48.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, cardBorder),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = descriptor.label,
+                fontSize = if (compact) 11.5.sp else 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFF5F5F7),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = descriptor.keycapSubtitle,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = FontFamily.Monospace,
+                color = if (isSecurityCombo) Color(0xFFFFB340) else Color(0xFF98989D),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FunctionKeysTabContent(
+    isLandscape: Boolean,
+    sticky: AndroidStickyModifiers,
+    onSendFunctionKey: (MobileKeyDescriptor) -> Unit,
+) {
+    val fColumns = MobileKeyboardPanelPolicy.functionKeyColumns(isLandscape)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (isLandscape) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        for (key in MobileKeyboardPanelPolicy.primarySystemKeys) {
+                            FunctionKeyCap(
+                                label = key.label,
+                                compact = true,
+                                onClick = { onSendFunctionKey(key) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        for (key in MobileKeyboardPanelPolicy.navigationKeys) {
+                            FunctionKeyCap(
+                                label = key.label,
+                                compact = true,
+                                onClick = { onSendFunctionKey(key) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        FunctionKeyCap(
+                            label = MobileKeyboardPanelPolicy.spaceKey.label,
+                            subtitle = MobileKeyboardPanelPolicy.spaceKey.keycapSubtitle,
+                            compact = true,
+                            onClick = { onSendFunctionKey(MobileKeyboardPanelPolicy.spaceKey) },
+                            modifier = Modifier.weight(1.35f),
+                        )
+                        FunctionKeyCap(
+                            label = MobileKeyboardPanelPolicy.backspaceKey.label,
+                            subtitle = "⌫",
+                            compact = true,
+                            onClick = { onSendFunctionKey(MobileKeyboardPanelPolicy.backspaceKey) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        FunctionKeyCap(
+                            label = MobileKeyboardPanelPolicy.enterKey.label,
+                            subtitle = "↵",
+                            compact = true,
+                            accent = true,
+                            onClick = { onSendFunctionKey(MobileKeyboardPanelPolicy.enterKey) },
+                            modifier = Modifier.weight(1.1f),
+                        )
+                    }
+                }
+
+                InvertedTArrowCluster(
+                    compact = true,
+                    onSendFunctionKey = onSendFunctionKey,
+                    modifier = Modifier.width(156.dp),
+                )
+            }
+        } else {
+            val topSystemRow = MobileKeyboardPanelPolicy.primarySystemKeys.take(5)
+            val secondNavRow = listOf(MobileKeyboardPanelPolicy.primarySystemKeys.last()) +
+                MobileKeyboardPanelPolicy.navigationKeys
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    for (key in topSystemRow) {
+                        FunctionKeyCap(
+                            label = key.label,
+                            compact = false,
+                            onClick = { onSendFunctionKey(key) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    for (key in secondNavRow) {
+                        FunctionKeyCap(
+                            label = key.label,
+                            compact = false,
+                            onClick = { onSendFunctionKey(key) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        FunctionKeyCap(
+                            label = MobileKeyboardPanelPolicy.backspaceKey.label,
+                            subtitle = "⌫",
+                            compact = false,
+                            onClick = { onSendFunctionKey(MobileKeyboardPanelPolicy.backspaceKey) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        FunctionKeyCap(
+                            label = MobileKeyboardPanelPolicy.enterKey.label,
+                            subtitle = "↵",
+                            compact = false,
+                            accent = true,
+                            onClick = { onSendFunctionKey(MobileKeyboardPanelPolicy.enterKey) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    FunctionKeyCap(
+                        label = MobileKeyboardPanelPolicy.spaceKey.label,
+                        subtitle = MobileKeyboardPanelPolicy.spaceKey.keycapSubtitle,
+                        compact = false,
+                        onClick = { onSendFunctionKey(MobileKeyboardPanelPolicy.spaceKey) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                InvertedTArrowCluster(
+                    compact = false,
+                    onSendFunctionKey = onSendFunctionKey,
+                    modifier = Modifier.width(156.dp),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "功能键 F1–F12",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF98989D),
+                )
+                if (sticky.hasAny) {
+                    Text(
+                        text = "修饰键已启用，点击功能键组合发送",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF4DA3FF),
+                    )
+                }
+            }
+
+            val fRows = MobileKeyboardPanelPolicy.functionKeysF1ToF12.chunked(fColumns)
+            for (rowKeys in fRows) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    for (fKey in rowKeys) {
+                        FunctionKeyCap(
+                            label = fKey.label,
+                            compact = isLandscape,
+                            monospace = true,
+                            onClick = { onSendFunctionKey(fKey) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(fColumns - rowKeys.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InvertedTArrowCluster(
+    compact: Boolean,
+    onSendFunctionKey: (MobileKeyDescriptor) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White.copy(alpha = 0.04f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Spacer(Modifier.weight(1f))
+                FunctionKeyCap(
+                    label = MobileKeyboardPanelPolicy.arrowUp.label,
+                    compact = compact,
+                    largeSymbol = true,
+                    onClick = { onSendFunctionKey(MobileKeyboardPanelPolicy.arrowUp) },
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.weight(1f))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                FunctionKeyCap(
+                    label = MobileKeyboardPanelPolicy.arrowLeft.label,
+                    compact = compact,
+                    largeSymbol = true,
+                    onClick = { onSendFunctionKey(MobileKeyboardPanelPolicy.arrowLeft) },
+                    modifier = Modifier.weight(1f),
+                )
+                FunctionKeyCap(
+                    label = MobileKeyboardPanelPolicy.arrowDown.label,
+                    compact = compact,
+                    largeSymbol = true,
+                    onClick = { onSendFunctionKey(MobileKeyboardPanelPolicy.arrowDown) },
+                    modifier = Modifier.weight(1f),
+                )
+                FunctionKeyCap(
+                    label = MobileKeyboardPanelPolicy.arrowRight.label,
+                    compact = compact,
+                    largeSymbol = true,
+                    onClick = { onSendFunctionKey(MobileKeyboardPanelPolicy.arrowRight) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FunctionKeyCap(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    compact: Boolean = false,
+    accent: Boolean = false,
+    monospace: Boolean = false,
+    largeSymbol: Boolean = false,
+) {
+    val bgColor = if (accent) {
+        Color(0xFF0A84FF).copy(alpha = 0.24f)
+    } else {
+        Color.White.copy(alpha = 0.09f)
+    }
+    val borderColor = if (accent) {
+        Color(0xFF4DA3FF).copy(alpha = 0.45f)
+    } else {
+        Color.White.copy(alpha = 0.13f)
+    }
+    val textColor = if (accent) Color(0xFF66B2FF) else Color(0xFFF5F5F7)
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(if (compact) 34.dp else 38.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+        ) {
+            Text(
+                text = label,
+                fontSize = when {
+                    largeSymbol -> 15.sp
+                    compact -> 11.sp
+                    else -> 11.5.sp
+                },
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                color = textColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (accent) Color(0xFF66B2FF).copy(alpha = 0.85f) else Color(0xFF98989D),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
     }
 }
 
@@ -2335,6 +3967,7 @@ private fun HelpSheetContent(onClose: () -> Unit) {
         Text("• 双指滑动：未放大时自然滚轮；捏合或放大后缩放平移", fontSize = 13.sp, color = Color(0xFFD1D1D6))
         HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
         Text("• 拖动悬浮胶囊可吸附停靠到屏幕边缘，支持外接键鼠与系统输入法", fontSize = 13.sp, color = Color(0xFFD1D1D6))
+        Text("• 点击「快捷键」可打开快捷键盘面板（常用组合键、功能键/方向键/F1–F12 与修饰键组合），支持一键切换系统键盘", fontSize = 13.sp, color = Color(0xFFD1D1D6))
         Spacer(Modifier.height(16.dp))
     }
 }
