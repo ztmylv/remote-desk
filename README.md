@@ -12,11 +12,11 @@
 
 <p align="center">
   <strong>面向 Windows、macOS、Ubuntu、iOS 与 Android 的五端原生高刷远程桌面一体化平台</strong><br />
-  <sub>自研零拷贝硬解内核 · iOS Liquid Glass 与 Android Material 3 原生触控 · 阿里云邀请码云同步 · EasyTier P2P 与移动端免 VPN <code>no_tun</code> 跨网直连</sub>
+  <sub>自研零拷贝硬解内核 · 平板式触控与四边贴合胶囊 · iOS 应用内灵动岛与快捷功能键盘 · 阿里云邀请码云同步 · EasyTier P2P 与移动端免 VPN <code>no_tun</code> 跨网直连</sub>
 </p>
 
 <p align="center">
-  <a href="https://github.com/zhengbaiyang/remote-desk/releases/latest">
+  <a href="https://github.com/ztmylv/remote-desk/releases/latest">
     <img src="https://img.shields.io/badge/Release-v2.2.3-0ea5e9?labelColor=203445&style=flat-square" alt="Latest Release v2.2.3" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0284c7?labelColor=203445&style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
@@ -60,8 +60,8 @@
 >   - **iOS 应用内灵动岛状态模式**：支持在灵动岛机型切换应用内灵动岛状态模式，并配备加固版原生触控垫，消除系统手势冲突与边缘误触；
 >   - **类 UU 移动端快捷功能键盘面板**：内置常用快捷键、功能键与组合键独立面板，覆盖远控办公与游戏高频键位；
 >   - **Windows 防窥隐藏物理鼠标**：开启物理防窥黑屏时自动隐藏被控端本地物理鼠标光标，解除防窥或异常退出后可靠恢复。
-> - **iOS / iPadOS 16+ 原生控制端**：采用 **SwiftUI + iOS 26/27 原生 Liquid Glass 液态玻璃质感**，打通 **零拷贝 NV12 VideoToolbox → Metal（CAS 锐化）** 硬解渲染管线；横屏 **Dynamic Capsule 灵动胶囊** 支持 **触控板 / 直接触控双模式 + 三指平移**；内置 **EasyTier `no_tun` 免 VPN 跨网直连**（不依赖 `NetworkExtension` 权限），分发 **未签名 `.ipa`**（兼容 AltStore / SideStore / Sideloadly / TrollStore）。
-> - **Android 10+ 原生控制端（前瞻测试版）**：基于 **Kotlin + Jetpack Compose（Material 3 自适应手机与平板）**、NDK **`AMediaCodec` 零拷贝硬解** + **`AAudio` / `Opus`** 低延迟音频；内置 **EasyTier `no_tun` 端口转发**不抢占系统 VPN 槽位，**CI 已签名 APK** 下载即装。
+> - **iOS / iPadOS 16+ 原生控制端**：采用 **SwiftUI + iOS 26/27 原生 Liquid Glass 液态玻璃质感**，打通 **零拷贝 NV12 VideoToolbox → Metal（CAS 锐化）** 硬解渲染管线；支持 **平板触控 / 触控板双模式**、**四边贴合悬浮胶囊 / 应用内灵动岛状态模式** 与 **类 UU 快捷功能键盘面板**；内置 **EasyTier `no_tun` 免 VPN 跨网直连**（不依赖 `NetworkExtension` 权限），分发 **未签名 `.ipa`**（兼容 AltStore / SideStore / Sideloadly / TrollStore）。
+> - **Android 10+ 原生控制端（前瞻测试版）**：基于 **Kotlin + Jetpack Compose（Material 3 自适应手机与平板）**、NDK **`AMediaCodec` 零拷贝硬解** + **`AAudio` / `Opus`** 低延迟音频，搭载统一触控手势引擎（平板触控 / 触控板 + 双指惯性滚动）、四边贴合胶囊与快捷功能键盘面板；内置 **EasyTier `no_tun` 端口转发**不抢占系统 VPN 槽位，**CI 已签名 APK** 下载即装。
 > - **macOS 13+ Universal2 原生版 & Ubuntu 22.04 / 24.04 / 26.04 LTS 自包含 `.deb`**：macOS 原生 `arm64 + x86_64` 双架构（SwiftUI + Metal + VideoToolbox + `launchd` 守护），Ubuntu 无需预装 .NET Runtime，一键部署桌面 GUI 与 `systemd` 守护。
 > - **`v2.2.2` 远控体验更新**。默认保留被控端分辨率和刷新率。Windows 修复防窥遮罩拦截点击，改进键盘焦点、快速拖动和画面解码，新增窗口及全屏「刷新」按钮。建议两端同时更新。
 > - **`v2.2.1` 底层工程硬化**：
@@ -84,11 +84,11 @@
 
 | 平台 | 角色定位 | 最低系统与架构 | 图形渲染与编解码栈 | 跨网组网模式 | 安装包与使用指南 |
 | --- | --- | --- | --- | --- | --- |
-| **Windows** | 控制端 + 被控端 | Windows 10 / 11 (`x64`) | WPF + D3D11VA / DXGI + WASAPI / Opus | `RemoteDeskAgent` (`LocalSystem`) + EasyTier Wintun | [Windows 安装包](https://github.com/zhengbaiyang/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) |
-| **macOS** | 控制端 + 被控端 | macOS 13.0+ (`Universal2: arm64 + x86_64`) | SwiftUI + Metal (`MTKView` CAS) + VideoToolbox + CoreAudio | `launchd` (`com.remotedesk.agent`) + EasyTier `utun` | [Universal2 `.dmg`](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) |
-| **Ubuntu** | 控制端 + 被控端 | Ubuntu 22.04 / 24.04 / 26.04 LTS (`x86_64`) | Avalonia + VA-API / CUDA / FFmpeg + PulseAudio / PipeWire | `systemd` (`remotedesk-agent`) + EasyTier TUN | [`.deb` 安装包](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) |
-| **iOS / iPadOS** | 纯控制端 | iOS / iPadOS 16.0+ (`arm64`) | SwiftUI (Liquid Glass) + Metal 零拷贝 NV12 CAS + VideoToolbox + CoreAudio | 内置 `libeasytier_ffi.a` (`no_tun` 免 VPN 端口映射) | [未签名 `.ipa`](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) |
-| **Android**（测试版） | 纯控制端 | Android 10+ (`API 29+`, `arm64-v8a`) | Jetpack Compose (Material 3) + `SurfaceView` + NDK `AMediaCodec` + `AAudio` | 内置 `libeasytier_ffi.so` (`no_tun` 不占系统 VPN 槽位) | [已签名 `.apk`](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) |
+| **Windows** | 控制端 + 被控端 | Windows 10 / 11 (`x64`) | WPF + D3D11VA / DXGI + WASAPI / Opus | `RemoteDeskAgent` (`LocalSystem`) + EasyTier Wintun | [Windows 安装包](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) |
+| **macOS** | 控制端 + 被控端 | macOS 13.0+ (`Universal2: arm64 + x86_64`) | SwiftUI + Metal (`MTKView` CAS) + VideoToolbox + CoreAudio | `launchd` (`com.remotedesk.agent`) + EasyTier `utun` | [Universal2 `.dmg`](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) |
+| **Ubuntu** | 控制端 + 被控端 | Ubuntu 22.04 / 24.04 / 26.04 LTS (`x86_64`) | Avalonia + VA-API / CUDA / FFmpeg + PulseAudio / PipeWire | `systemd` (`remotedesk-agent`) + EasyTier TUN | [`.deb` 安装包](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) |
+| **iOS / iPadOS** | 纯控制端 | iOS / iPadOS 16.0+ (`arm64`) | SwiftUI (Liquid Glass) + Metal 零拷贝 NV12 CAS + VideoToolbox + CoreAudio | 内置 `libeasytier_ffi.a` (`no_tun` 免 VPN 端口映射) | [未签名 `.ipa`](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) |
+| **Android**（测试版） | 纯控制端 | Android 10+ (`API 29+`, `arm64-v8a`) | Jetpack Compose (Material 3) + `SurfaceView` + NDK `AMediaCodec` + `AAudio` | 内置 `libeasytier_ffi.so` (`no_tun` 不占系统 VPN 槽位) | [已签名 `.apk`](https://github.com/ztmylv/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) |
 
 ---
 
@@ -97,9 +97,9 @@
 | 对比维度 | 传统组合方案（手动 Moonlight + RustDesk） | RemoteDesk 2.2 五端一体化平台 |
 | --- | --- | --- |
 | **控屏内核与集成度** | 仅作为外部启动器，另弹窗打开第三方软件，无移动端统一内核 | **内置原生 `StreamCore` 硬解内核**（Windows D3D11VA / Apple VideoToolbox + Metal / Linux VA-API / Android `AMediaCodec`），连接、解码与键鼠全在主程序内完成 |
-| **交互与多端体验** | Moonlight 默认全屏锁鼠，日常办公易迷失焦点 | **窗口 / 全屏随时切换 + 灵动胶囊（Dynamic Capsule）**：桌面「办公自由 / 游戏锁鼠」双模式，移动端「触控板 / 直接触控 / 三指平移」 |
+| **交互与多端体验** | Moonlight 默认全屏锁鼠，日常办公易迷失焦点 | **窗口 / 全屏随时切换 + 四边贴合悬浮胶囊**：桌面「办公自由 / 游戏锁鼠」双模式，移动端「平板触控 / 触控板」统一手势引擎、iOS 应用内灵动岛模式与类 UU 快捷功能键盘面板 |
 | **组网、VPN 与配对** | 手输 IP/ID/密钥，需开浏览器输 PIN，移动端易与现有 VPN 冲突 | **账号云同步 + 免配置组网**：邀请码隔离防蹭网，桌面守护服务自动托管虚拟网卡，移动端 `no_tun` 免 VPN 跨网，零 PIN 静默配对 |
-| **协同办公与隐私** | 传文件、剪贴板、分辨率与物理防窥割裂分散 | **内网安全通道一体集成**：双向剪贴板、200 MB 流式快传、三端持久化分辨率自动还原与 Windows/macOS 物理防窥黑屏 |
+| **协同办公与隐私** | 传文件、剪贴板、分辨率与物理防窥割裂分散 | **内网安全通道一体集成**：双向剪贴板、200 MB 流式快传、三端持久化分辨率自动还原与 Windows/macOS 物理防窥黑屏（Windows 自动隐藏被控端本地物理鼠标光标） |
 
 ---
 
@@ -111,14 +111,14 @@
 
 ### 2. 桌面与移动端美学体验
 - **桌面端**：Windows 提供柔和浅色与 macOS 石墨深色主题一键切换，支持 Windows 11 通透 **Mica 侧栏**与原生微动效；macOS 原生 **SwiftUI + AppKit + 毛玻璃侧栏**；Ubuntu 提供自包含 **Avalonia** 桌面客户端与无桌面 CLI。默认以可缩放窗口（`1280×760`）打开，随时按 `F11` 切换无边框全屏。
-- **移动端**：iOS / iPadOS 采用 **SwiftUI + iOS 26/27 原生 Liquid Glass 液态玻璃质感** 与 iPad 横屏分栏 / 妙控键鼠适配；Android 采用 **Jetpack Compose（Material 3 自适应手机与平板）**；横屏均内置可自由拖拽吸附的 **Dynamic Capsule 灵动胶囊**，一键切换触控板 / 直接触控、三指平移、系统中文输入法、快捷热键与实时性能 HUD。
+- **移动端**：iOS / iPadOS 采用 **SwiftUI + iOS 26/27 原生 Liquid Glass 液态玻璃质感** 与 iPad 横屏分栏 / 妙控键鼠适配；Android 采用 **Jetpack Compose（Material 3 自适应手机与平板）**；双端搭载统一触控手势引擎（**平板触控 / 触控板** 双模式、双指惯性滚动与捏合缩放平移）、横竖屏 **四边贴合悬浮胶囊**（闲置自动收窄为贴边细手柄，点击展开四边自适应抽屉；iOS 灵动岛机型支持切换 **应用内灵动岛状态模式** 与加固版原生触控垫），以及独立的 **类 UU 快捷功能键盘面板**（常用组合键、粘滞修饰键与功能键区）。
 
 ### 3. 协同办公、分辨率自愈与物理防窥
 - **双向剪贴板**：支持文本（≤ 1 MB）与 PNG 截图（≤ 8 MB，桌面端）双向实时同步，内置 SHA-256 去重与防回环机制。
 - **高速文件快传**：桌面端将文件拖入控屏窗口或点击「传文件」，经账号 HMAC-SHA256 签名通道流式发送至被控端 `Downloads\RemoteDesk`（单文件上限 200 MB，全量 SHA-256 校验与重名自动编号）。
 - **保留被控端显示设置**。默认只调整串流画质，保留被控端的分辨率和刷新率。升级后如需自动匹配，请在画质设置中重新开启，断开时会尝试恢复原设置。
 - **Windows 会话刷新**。窗口和全屏工具栏的「刷新」会释放卡住的按键和鼠标按钮、请求新画面并同步会话状态。新版 Windows 被控端还会返回实际防窥状态。
-- **物理防窥黑屏与远程电源**：Windows（`WDA_EXCLUDEFROMCAPTURE`）与 macOS（`NSWindow.sharingType = .none`）支持被控端物理屏幕全黑防窥而远控画面完全清晰（被控端本地按 `Ctrl+Alt+End` 紧急退出）；支持远程锁屏、二次确认重启与关机。
+- **物理防窥黑屏与远程电源**：Windows（`WDA_EXCLUDEFROMCAPTURE`）与 macOS（`NSWindow.sharingType = .none`）支持被控端物理屏幕全黑防窥而远控画面完全清晰；Windows `v2.2.3` 新增防窥硬件光标抑制守卫，防窥开启时自动隐藏被控端本地物理鼠标光标，解除防窥、被控端本地按 `Ctrl+Alt+End` 紧急退出或异常退出后可靠恢复；支持远程锁屏、二次确认重启与关机。
 
 ### 4. 零配置云同步与跨网组网
 - 配套零依赖 Python 同步后端（[`server/sync/`](server/sync/)，Docker 内存上限仅 128 MB）与 **邀请码注册机制**，为每个账号生成独立隔离的 EasyTier 虚拟子网名称、密钥与固定虚拟 IPv4（`10.126.126.2..254`），中继白名单彻底防蹭网；服务端 TLS 握手独立运行于工作线程并具备超时保护，同时自动过滤纯控制端移动设备。
@@ -137,7 +137,7 @@
     </td>
     <td width="50%" align="center">
       <img src="docs/images/ios-preview.png" alt="RemoteDesk iOS 液态玻璃原生控制端" /><br />
-      <sub><strong>iOS / iPadOS 原生控制端（Liquid Glass 质感）</strong><br />零拷贝 Metal 渲染、横屏灵动胶囊与触控板 / 直接触控双模式</sub>
+      <sub><strong>iOS / iPadOS 原生控制端（Liquid Glass 质感）</strong><br />零拷贝 Metal 渲染、四边贴合胶囊 / 应用内灵动岛模式、平板触控与快捷功能键盘面板</sub>
     </td>
   </tr>
   <tr>
@@ -160,7 +160,7 @@
 flowchart LR
     subgraph Controllers["控制端（桌面 + 移动）"]
         Desktop["桌面控制端 (Windows / macOS / Ubuntu)\nStreamCore 硬解 · 办公/游戏双模式"]
-        Mobile["移动控制端 (iOS 16+ / Android 10+)\nLiquid Glass / Material 3 · no_tun -> 127.0.0.1"]
+        Mobile["移动控制端 (iOS 16+ / Android 10+)\n平板触控 · 四边胶囊/灵动岛 · 快捷键盘 · no_tun"]
     end
 
     Sync["阿里云账号与设备同步服务 (server/sync)\nHTTPS 11020 · 邀请码鉴权 · TLS TOFU"]
@@ -199,11 +199,11 @@ flowchart LR
 
 | 平台 | 最新版本发行文件 | 下载与文档入口 | 说明 |
 | --- | --- | --- | --- |
-| **Windows x64** | `RemoteDesk.Windows-win-Setup.exe` | [直接下载](https://github.com/zhengbaiyang/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) | Velopack 一键安装包，含 `RemoteDeskAgent` 守护与 D3D11VA 硬解内核 |
-| **macOS Universal2** | `RemoteDesk-2.2.3-macos-universal.dmg` | [Releases 下载](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) | 原生 `arm64 + x86_64` 通用镜像（含 `.zip` 与 `.sha256`） |
-| **Ubuntu LTS x64** | `remotedesk_2.2.3_ubuntu24.04_amd64.deb`<br />`remotedesk_2.2.3_ubuntu22.04_amd64.deb` | [Releases 下载](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) | 自包含 `.deb`（兼容 Ubuntu 22.04 / 24.04 / 26.04 LTS） |
-| **iOS / iPadOS arm64** | `RemoteDesk-2.2.3-ios-arm64-unsigned.ipa` | [Releases 下载](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) | 未签名 `.ipa`（支持 AltStore / SideStore / Sideloadly / TrollStore） |
-| **Android arm64**（测试版） | `RemoteDesk-2.2.3-android-arm64-preview.apk` | [Releases 下载](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) | CI 已签名 APK（Android 10+，`arm64-v8a`，支持直接安装或 ADB） |
+| **Windows x64** | `RemoteDesk.Windows-win-Setup.exe` | [直接下载](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) | Velopack 一键安装包，含 `RemoteDeskAgent` 守护、D3D11VA 硬解内核与自动更新源（含 `.sha256`） |
+| **macOS Universal2** | `RemoteDesk-2.2.3-macos-universal.dmg` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) | 原生 `arm64 + x86_64` 通用镜像（含 `.zip` 与 `.sha256`） |
+| **Ubuntu LTS x64** | `remotedesk_2.2.3_ubuntu24.04_amd64.deb`<br />`remotedesk_2.2.3_ubuntu22.04_amd64.deb` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) | 自包含 `.deb`（兼容 Ubuntu 22.04 / 24.04 / 26.04 LTS） |
+| **iOS / iPadOS arm64** | `RemoteDesk-2.2.3-ios-arm64-unsigned.ipa` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) | 未签名 `.ipa`（支持 AltStore / SideStore / Sideloadly / TrollStore） |
+| **Android arm64**（测试版） | `RemoteDesk-2.2.3-android-arm64-preview.apk` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) | CI 已签名 APK（Android 10+，`arm64-v8a`，支持直接安装或 ADB） |
 
 <details>
 <summary>Ubuntu 22.04 / 24.04 / 26.04 LTS 快速安装命令</summary>
@@ -238,7 +238,7 @@ open /Applications/RemoteDesk.app
 <details>
 <summary>iOS / iPadOS 16+ 未签名 .ipa 自签与安装步骤</summary>
 
-1. 从 [GitHub Releases](https://github.com/zhengbaiyang/remote-desk/releases/latest) 下载 `RemoteDesk-2.2.3-ios-arm64-unsigned.ipa`。
+1. 从 [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) 下载 `RemoteDesk-2.2.3-ios-arm64-unsigned.ipa`。
 2. 选择任意安装工具安装至设备（无需付费 Apple 开发者账号）：
    - **AltStore / SideStore**：导入「文件」App 后在 **My Apps → `+`** 选择 `.ipa`（支持 Wi-Fi 自动续签）。
    - **Sideloadly**：USB 连接设备后拖入 `.ipa` 并输入 Apple ID 点击 **Start**。
@@ -277,7 +277,7 @@ adb install -r RemoteDesk-2.2.3-android-arm64-preview.apk
 
 1. **一行命令部署阿里云服务端**（支持 Ubuntu / Alibaba Cloud Linux；从高校学生领 300 元券、选型购买、安全组配置到一键部署与防坑指南，详见 [阿里云自建节点保姆级教程](docs/aliyun-server-guide.md)）：
    ```bash
-   git clone https://github.com/zhengbaiyang/remote-desk.git
+   git clone https://github.com/ztmylv/remote-desk.git
    cd remote-desk
    bash server/deploy.sh
    ```
@@ -311,18 +311,19 @@ adb install -r RemoteDesk-2.2.3-android-arm64-preview.apk
 | 顶部悬浮条「热键 / 电源」 | 发送远程组合键（`Ctrl+Alt+Del`、`Win`、`Win+D`、`Alt+Tab`、`TaskMgr`、`Win+L`）及锁屏 / 重启关机 |
 | 拖放文件至画面 / 「传文件」 | 将本机文件流式发送至被控端 `Downloads\RemoteDesk` 目录（单文件上限 200 MB，SHA-256 校验） |
 
-### 移动端触控手势与灵动胶囊（iOS / Android）
+### 移动端触控手势、悬浮胶囊与快捷键盘（iOS / Android）
 
 | 手势 / 控件 | 触发效果 | 说明 |
 | --- | --- | --- |
-| **触控板 / 直接触控切换** | 切换指针控制模式 | 在灵动胶囊一键切换：触控板相对移动虚拟光标（精细操作推荐）或直接触控绝对坐标 |
-| **单指轻点** | 鼠标左键点击 | 触控板模式下点击虚拟光标位置；直接触控模式下点击落点位置 |
+| **平板触控 / 触控板切换** | 切换指针控制模式 | 在悬浮胶囊或灵动岛抽屉一键切换：「平板触控」采用绝对落点交互；「触控板」相对移动虚拟光标便于精细点选 |
+| **单指轻点** | 鼠标左键点击 | 平板触控模式下点击落点位置；触控板模式下点击虚拟光标位置 |
 | **单指双击并按住拖动** | 左键按住拖拽 | 拖动窗口、框选文本或滑动滚动条 |
 | **双指轻点 / 单指长按** | 鼠标右键点击 | 打开远端上下文菜单 |
-| **双指上下 / 左右滑动** | 鼠标滚轮（垂直 / 水平） | 浏览网页、代码与长文档 |
-| **双指捏合 / 张开** | 画面局部缩放与复位 | 放大查看高分屏小字号界面细节 |
+| **双指上下 / 左右滑动** | 惯性鼠标滚轮（垂直 / 水平） | 内置双指惯性滚动引擎，浏览网页、代码与长文档更顺滑跟手 |
+| **双指捏合 / 张开** | 画面局部缩放与复位 | 放大查看高分屏小字号界面细节，配合视口坐标变换保持精准点击 |
 | **三指平移** | 移动已放大视图视口 | 放大画面后用三指自由平移浏览远端桌面 |
-| **Dynamic Capsule 灵动胶囊** | 悬浮快捷控制台 | 可拖拽吸附侧边；支持横竖屏切换、系统中文输入法键盘、常用组合键条、画质/编码切换、静音、性能 HUD、双向剪贴板与防窥/电源控制 |
+| **四边贴合悬浮胶囊 & iOS 灵动岛** | 悬浮快捷控制台 | 横竖屏支持拖放吸附屏幕四边，闲置自动收窄为低遮挡贴边细手柄，点击展开四边自适应抽屉；iOS 灵动岛机型可切换为应用内灵动岛状态模式（内置加固版原生触控垫防误触） |
+| **类 UU 快捷功能键盘面板** | 远程快捷键与功能键输入 | 提供「常用组合」与「功能键」双页签，内置 `Ctrl / Alt / Shift / Win` 粘滞修饰键、高频组合键及 F1–F12 功能键区，配合系统中文输入法覆盖办公与游戏场景 |
 
 ---
 

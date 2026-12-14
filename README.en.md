@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zhengbaiyang/remote-desk/releases/latest">
+  <a href="https://github.com/ztmylv/remote-desk/releases/latest">
     <img src="https://img.shields.io/badge/Release-v2.2.3-0d9488?style=flat-square&labelColor=203445" alt="Latest Release v2.2.3" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0ea5e9?style=flat-square&labelColor=203445&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
@@ -56,8 +56,8 @@
 >   - **iOS In-App Dynamic Island Mode**: Adds an in-app Dynamic Island status mode on supported iPhones backed by a hardened native touch pad to prevent gesture conflicts and edge misfires.
 >   - **UU-Style Mobile Shortcut & Function Keyboard Panel**: Adds a dedicated panel for frequent shortcuts, modifier combos, and function keys during mobile remote sessions.
 >   - **Windows Privacy-Screen Hardware Cursor Suppression**: Hides the local host hardware cursor while the physical privacy curtain is active and reliably restores it on exit or failure.
-> - **iOS / iPadOS 16+ Native Controller (`arm64`)**: Built in pure **SwiftUI + UIKit + Metal (`MTKView` + CAS sharpening)** with native **iOS 26/27 Liquid Glass** visual materials, a zero-copy **NV12 VideoToolbox -> Metal** hardware decode pipeline, and a landscape **Dynamic Capsule** dock (Trackpad / Direct Touch modes, three-finger pan, and pinch-to-zoom). Embeds **EasyTier `no_tun`** user-space port forwarding so no Apple VPN/NetworkExtension entitlement is needed—distributed as an **unsigned `.ipa`** ready for AltStore, SideStore, Sideloadly, or TrollStore ([iOS Guide (ZH)](docs/ios-support-guide.md)).
-> - **Android 10+ Native Controller (Preview, `arm64-v8a`)**: Built with **Kotlin + Jetpack Compose (Material 3)** adaptive phone/tablet navigation, NDK **`AMediaCodec`** zero-copy hardware decoding, **`AAudio` / `Opus`** low-latency audio, and embedded **EasyTier `no_tun`** that never hijacks your system VPN slot. Ships as a CI-signed **`.apk`** for immediate installation ([Android Guide (ZH)](docs/android-support-guide.md)).
+> - **iOS / iPadOS 16+ Native Controller (`arm64`)**: Built in pure **SwiftUI + UIKit + Metal (`MTKView` + CAS sharpening)** with native **iOS 26/27 Liquid Glass** visual materials, a zero-copy **NV12 VideoToolbox -> Metal** hardware decode pipeline, **Tablet Touch / Trackpad** unified gestures, a **4-edge floating capsule / in-app Dynamic Island mode**, and a **UU-style shortcut & function keyboard panel**. Embeds **EasyTier `no_tun`** user-space port forwarding so no Apple VPN/NetworkExtension entitlement is needed—distributed as an **unsigned `.ipa`** ready for AltStore, SideStore, Sideloadly, or TrollStore ([iOS Guide (ZH)](docs/ios-support-guide.md)).
+> - **Android 10+ Native Controller (Preview, `arm64-v8a`)**: Built with **Kotlin + Jetpack Compose (Material 3)** adaptive phone/tablet navigation, NDK **`AMediaCodec`** zero-copy hardware decoding, **`AAudio` / `Opus`** low-latency audio, unified **Tablet Touch / Trackpad** gestures with inertial two-finger scrolling, a **4-edge floating capsule**, a **shortcut & function keyboard panel**, and embedded **EasyTier `no_tun`** that never hijacks your system VPN slot. Ships as a CI-signed **`.apk`** for immediate installation ([Android Guide (ZH)](docs/android-support-guide.md)).
 > - **macOS 13+ Universal2 & Ubuntu LTS Self-Contained Packages**: Native `arm64` + `x86_64` macOS `.dmg` (VideoToolbox + Metal CAS, zero .NET/Homebrew/Rosetta 2 dependencies) and self-contained `.deb` packages for **Ubuntu 22.04 / 24.04 / 26.04 LTS** with VA-API/CUDA decoding and `systemd` integration.
 > - **`v2.2.2` Remote sessions** preserve the host display mode by default. Windows fixes privacy curtain click-through, improves keyboard focus, dragging and decoding, and adds Refresh to both toolbars. Update both ends for full functionality.
 > - **`v2.2.1` Reliability & Engineering Hardening**:
@@ -95,8 +95,8 @@
 | **Streaming Experience** | External launcher spawning separate pop-up windows | **Built-in native `StreamCore`** across all 5 platforms—hardware decode, audio, and input run directly inside the app |
 | **Input & Focus Modes** | Full-screen mouse grab by default; awkward for everyday desktop work | **Windowed / Fullscreen instant toggle** with Dynamic Capsule bar and **Office Free Pointer / Game Relative Lock** modes |
 | **Networking & Pairing** | Manual IP/key entry, browser PIN prompts, UAC/permission blocks | **Cloud Account Sync + Background Daemons**: invite-code isolation, static virtual IPs (`10.126.126.x`), and zero-PIN silent pairing |
-| **Mobile Ergonomics** | Mobile VPN slot conflicts, forced enterprise certs, clunky touch cursor | **VPN-free `no_tun` port forwarding**, Trackpad + Direct Touch + Three-Finger Pan, and AltStore/APK-friendly packaging |
-| **Productivity & Privacy** | Disconnected clipboard, file transfer, resolution, and privacy tools | **Unified HMAC-SHA256 channel**: bidirectional clipboard, 200 MB file transfer, 3-OS display restore, and Windows/macOS physical privacy screen |
+| **Mobile Ergonomics** | Mobile VPN slot conflicts, forced enterprise certs, clunky touch cursor | **VPN-free `no_tun` port forwarding**, unified **Tablet Touch / Trackpad** gestures with inertial scroll, **4-edge floating capsule** (plus **iOS in-app Dynamic Island mode**), and a **shortcut & function keyboard panel** |
+| **Productivity & Privacy** | Disconnected clipboard, file transfer, resolution, and privacy tools | **Unified HMAC-SHA256 channel**: bidirectional clipboard, 200 MB file transfer, 3-OS display restore, and Windows/macOS physical privacy screen (auto-hides host hardware cursor on Windows) |
 
 ---
 
@@ -109,14 +109,14 @@
 
 ### 2. Desktop & Mobile Craftsmanship
 - **Desktop**: Soft Light and Graphite Dark themes with Windows 11 **Mica** navigation rails, macOS **NSVisualEffectView** translucency, WPF micro-motion transitions, and an auto-hiding fullscreen **Dynamic Capsule** bar.
-- **Mobile**: Native **Liquid Glass** surfaces on iOS/iPadOS, adaptive **Material 3** phone/tablet layouts on Android, landscape **Dynamic Capsule** controls, UTF-8 IME text proxy, virtual hotkey strips, and full external Bluetooth/Magic Keyboard & mouse pass-through.
+- **Mobile**: Native **Liquid Glass** surfaces on iOS/iPadOS and adaptive **Material 3** phone/tablet layouts on Android, sharing a unified touch gesture engine (**Tablet Touch / Trackpad** modes, inertial two-finger scroll, pinch zoom & pan), a **4-edge floating capsule** that slims into a low-profile idle handle and expands an adaptive drawer (with **iOS in-app Dynamic Island mode** & hardened native touch pad on supported iPhones), a **UU-style shortcut & function keyboard panel** (sticky `Ctrl/Alt/Shift/Win` modifiers, combos & F-keys), UTF-8 IME proxy, and external Bluetooth/Magic Keyboard & mouse pass-through.
 
 ### 3. Productivity, Adaptive Display & Physical Privacy
 - **Bidirectional Clipboard**: Real-time sync for text (`<= 1 MB`) and PNG screenshots (`<= 8 MB`) with echo-loop suppression.
 - **High-Speed File Transfer**: Drag-and-drop or pick files up to `200 MB` over the HMAC-SHA256 authenticated channel to the host's `Downloads\RemoteDesk` folder with full SHA-256 verification.
 - **Host display settings** stay unchanged by default. To match the host display to the stream, opt in again after upgrading. RemoteDesk attempts to restore the original mode on disconnect.
 - **Refresh** on the Windows session toolbar releases stuck keys and buttons, requests a new video frame and syncs session state in windowed or fullscreen mode. Updated Windows hosts also report the actual privacy screen state.
-- **Physical Privacy Screen & Remote Power (Windows & macOS Hosts)**: Uses `WDA_EXCLUDEFROMCAPTURE` (Windows) and `NSWindow.sharingType = .none` (macOS) to black out the host's physical monitor while keeping the remote stream crystal clear (local emergency exit via `Ctrl+Alt+End` on Windows or `Ctrl+Alt+End` / `Cmd+Ctrl+Option+Esc` on macOS), plus remote lock, restart, and shutdown with confirmation.
+- **Physical Privacy Screen & Remote Power (Windows & macOS Hosts)**: Uses `WDA_EXCLUDEFROMCAPTURE` (Windows) and `NSWindow.sharingType = .none` (macOS) to black out the host's physical monitor while keeping the remote stream crystal clear; Windows `v2.2.3` also suppresses the local host hardware cursor while the privacy curtain is active and reliably restores it on exit, `Ctrl+Alt+End` emergency release (`Cmd+Ctrl+Option+Esc` on macOS), or crash recovery—plus remote lock, restart, and shutdown with confirmation.
 
 ### 4. Zero-Config Cloud Sync, Mesh Networking & Daemon Services
 - Lightweight zero-dependency Python sync server ([`server/sync/`](server/sync/)) with **invite-code registration**, TOFU TLS certificate pinning, and per-account isolated EasyTier networks (`10.126.126.2..254`).
@@ -135,7 +135,7 @@
     </td>
     <td width="50%" align="center">
       <img src="docs/images/ios-preview.png" alt="RemoteDesk iOS and iPadOS Native Controller (Liquid Glass)" /><br />
-      <sub><strong>iOS &amp; iPadOS Controller (Liquid Glass)</strong><br />Zero-copy VideoToolbox + Metal rendering, Trackpad/Direct Touch, and Dynamic Capsule</sub>
+      <sub><strong>iOS &amp; iPadOS Controller (Liquid Glass)</strong><br />Zero-copy VideoToolbox + Metal rendering, 4-edge capsule / Dynamic Island mode, Tablet Touch &amp; shortcut keyboard</sub>
     </td>
   </tr>
   <tr>
@@ -165,7 +165,7 @@ flowchart LR
     end
 
     subgraph Mobile["Mobile Controllers (iOS 16+ · Android 10+)"]
-        MUI["iOS (Liquid Glass) / Android (Compose M3)<br/>(Dynamic Capsule · Touch Engine)"]
+        MUI["iOS (Liquid Glass) / Android (Compose M3)<br/>(4-Edge Capsule / Dynamic Island · Touch &amp; Key Panel)"]
         MCore["Static / JNI StreamCore<br/>(VideoToolbox Metal · AMediaCodec)"]
         MET["Embedded EasyTier FFI<br/>(no_tun · port_forward -> 127.0.0.1)"]
     end
@@ -198,15 +198,15 @@ For deeper protocol and networking specifications, see [v2.0 Architecture Design
 
 ## Quick Start & Downloads
 
-Download the latest `v2.2.3` binaries from [GitHub Releases](https://github.com/zhengbaiyang/remote-desk/releases/latest):
+Download the latest `v2.2.3` binaries from [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest):
 
 | Platform | Package Filename (`v2.2.3`) | Download & Guide |
 | --- | --- | --- |
-| **Windows 10/11 (`x64`)** | `RemoteDesk.Windows-win-Setup.exe` | [Direct Installer](https://github.com/zhengbaiyang/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) · [All Assets](https://github.com/zhengbaiyang/remote-desk/releases/latest) |
-| **macOS 13+ (`Universal2`)** | `RemoteDesk-2.2.3-macos-universal.dmg` | [GitHub Releases](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [macOS Guide (ZH)](docs/macos-support-guide.md) |
-| **Ubuntu LTS (`amd64`)** | `remotedesk_2.2.3_ubuntu24.04_amd64.deb` / `remotedesk_2.2.3_ubuntu22.04_amd64.deb` | [GitHub Releases](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
-| **iOS / iPadOS 16+ (`arm64`)** | `RemoteDesk-2.2.3-ios-arm64-unsigned.ipa` | [GitHub Releases](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [iOS Guide (ZH)](docs/ios-support-guide.md) |
-| **Android 10+ (`arm64-v8a`, Preview)** | `RemoteDesk-2.2.3-android-arm64-preview.apk` | [GitHub Releases](https://github.com/zhengbaiyang/remote-desk/releases/latest) · [Android Guide (ZH)](docs/android-support-guide.md) |
+| **Windows 10/11 (`x64`)** | `RemoteDesk.Windows-win-Setup.exe` | [Direct Installer](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) · [All Assets](https://github.com/ztmylv/remote-desk/releases/latest) |
+| **macOS 13+ (`Universal2`)** | `RemoteDesk-2.2.3-macos-universal.dmg` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS Guide (ZH)](docs/macos-support-guide.md) |
+| **Ubuntu LTS (`amd64`)** | `remotedesk_2.2.3_ubuntu24.04_amd64.deb` / `remotedesk_2.2.3_ubuntu22.04_amd64.deb` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
+| **iOS / iPadOS 16+ (`arm64`)** | `RemoteDesk-2.2.3-ios-arm64-unsigned.ipa` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS Guide (ZH)](docs/ios-support-guide.md) |
+| **Android 10+ (`arm64-v8a`, Preview)** | `RemoteDesk-2.2.3-android-arm64-preview.apk` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Android Guide (ZH)](docs/android-support-guide.md) |
 
 <details>
 <summary><strong>Platform Install Guides (Ubuntu · macOS · iOS · Android)</strong></summary>
@@ -261,7 +261,7 @@ adb install -r RemoteDesk-2.2.3-android-arm64-preview.apk
 
 1. **Deploy the Sync & Relay Node in One Command** (Ubuntu / Alibaba Cloud Linux; see the full walkthrough in [Aliyun Self-Hosted Node Guide (ZH)](docs/aliyun-server-guide.md)):
    ```bash
-   git clone https://github.com/zhengbaiyang/remote-desk.git
+   git clone https://github.com/ztmylv/remote-desk.git
    cd remote-desk
    bash server/deploy.sh
    ```
@@ -294,18 +294,19 @@ adb install -r RemoteDesk-2.2.3-android-arm64-preview.apk
 | Top **Dynamic Capsule** Bar | Send system hotkeys (`Ctrl+Alt+Del`, `Win`, `Win+D`, `Alt+Tab`, `TaskMgr`, `Win+L`), switch quality/audio, or lock/restart/shutdown |
 | Drag & Drop / **Send File** | Stream files (up to `200 MB`, SHA-256 verified) to the host's `Downloads\RemoteDesk` directory |
 
-### Mobile Touch Gestures (iOS & Android)
+### Mobile Touch Gestures, Floating Capsule & Shortcut Keyboard (iOS & Android)
 
 | Gesture / Control | Action |
 | --- | --- |
-| **Trackpad / Direct Touch** | Switch between relative virtual cursor (**Trackpad**, default) and absolute tap mapping (**Direct Touch**) in the Dynamic Capsule |
-| **Single-Finger Tap** | Left click (at virtual cursor in Trackpad mode, or tap coordinates in Direct Touch mode) |
+| **Tablet Touch / Trackpad** | Switch between tablet-style absolute touch (**Tablet Touch**) and relative virtual cursor (**Trackpad**) from the capsule or Dynamic Island drawer |
+| **Single-Finger Tap** | Left click (at tap coordinates in Tablet Touch mode, or virtual cursor in Trackpad mode) |
 | **Double-Tap & Hold Drag** | Left-button click-and-drag (move windows, select text, drag scrollbars) |
 | **Two-Finger Tap** / **Long Press** | Right click (context menu) |
-| **Two-Finger Scroll** | Vertical and horizontal mouse wheel scrolling |
-| **Pinch Zoom** | Zoom in/out on remote desktop details |
-| **Three-Finger Pan** | Smooth viewport panning while zoomed in (`iOS` & touch viewport) |
-| **Dynamic Capsule** | Floating, edge-snapping dock for touch mode, orientation lock, UTF-8 keyboard, hotkeys, quality/codec/CAS, clipboard, privacy screen, and power actions |
+| **Two-Finger Inertial Scroll** | Smooth vertical and horizontal mouse wheel scrolling powered by the unified inertia engine |
+| **Pinch Zoom** | Zoom in/out on remote desktop details with synchronized viewport coordinate transforms |
+| **Three-Finger Pan** | Smooth viewport panning while zoomed in |
+| **4-Edge Floating Capsule & iOS Dynamic Island** | Docks to any of the 4 screen edges in portrait or landscape, auto-slims into a low-profile idle handle, and expands a 4-edge adaptive drawer; supported iPhones can switch to **in-app Dynamic Island mode** backed by a hardened native touch pad |
+| **UU-Style Shortcut & Function Keyboard Panel** | Dedicated panel with **Common Combos** & **Function Keys** tabs, sticky `Ctrl / Alt / Shift / Win` modifiers, and F1–F12 keys alongside the system UTF-8 IME keyboard |
 
 ---
 
@@ -415,5 +416,5 @@ RemoteDesk is open-source software licensed under the **GNU General Public Licen
 ---
 
 <p align="center">
-  <strong>RemoteDesk 2.2</strong> · Built for Windows, macOS, Ubuntu, iOS &amp; Android · <a href="README.md">中文文档</a>
+  <strong>RemoteDesk 2.2 (v2.2.3)</strong> · Built for Windows, macOS, Ubuntu, iOS &amp; Android · <a href="README.md">中文文档</a>
 </p>
