@@ -186,10 +186,10 @@ public partial class RemoteOverlayWindow : Window
         FsPrivacyBtn.IsEnabled = canTogglePrivacy;
     }
 
-    public void SetPrivacyEnabled(bool enabled)
+    internal void SetPrivacyState(PrivacyScreenState state)
     {
-        FsPrivacyBtn.Content = enabled ? "防窥中" : "防窥";
-        FsPrivacyBtn.Tag = enabled ? "MutedActive" : null;
+        FsPrivacyBtn.Content = state.Label;
+        FsPrivacyBtn.Tag = state.NeedsProbe ? "MutedActive" : null;
     }
 
     internal void UpdateStats(RdStreamStats stats, string linkHint, bool isPoorConnection)

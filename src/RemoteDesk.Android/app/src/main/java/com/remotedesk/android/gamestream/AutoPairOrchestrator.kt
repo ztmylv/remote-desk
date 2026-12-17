@@ -77,15 +77,7 @@ class AutoPairOrchestrator(
             )
         }
 
-        val currentServerInfo = try {
-            gsClient.getServerInfo(targetHost)
-        } catch (_: Exception) {
-            null
-        }
-        if (currentServerInfo?.pairStatus == 1) {
-            return AutoPairResult(status = AutoPairStatus.Succeeded, message = "目标主机已完成配对。")
-        }
-
+        // pairWithPin checks the current HTTPS pairing state on every attempt.
         val agentVersionEmpty = peerInfo.agentVersion.isNullOrEmpty()
 
         for (round in 0 until 2) {

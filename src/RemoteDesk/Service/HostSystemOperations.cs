@@ -17,7 +17,6 @@ namespace RemoteDesk;
 internal sealed class HostSystemOperations : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private static readonly TimeSpan BridgeIoTimeout = TimeSpan.FromSeconds(5);
 
     private readonly bool _isSystemService;
     private readonly SemaphoreSlim _bridgeLaunchLock = new(1, 1);
@@ -331,43 +330,11 @@ internal sealed class HostSystemOperations : IDisposable
             }
         }
 
-        return new SessionBridgeResponse(false, Error: "被控端桌面交互桥接未启动或当前处于锁屏界面。");
+        return new SessionBridgeResponse(false, Error: "暂时无法连接被控端桌面，请稍后重试。");
     }
 
-    private static async Task<SessionBridgeResponse?> SendBridgeDirectOnceAsync(SessionBridgeRequest request, CancellationToken ct)
-    {
-        try
-        {
-            using var pipe = new NamedPipeClientStream(".", AgentIpcConstants.SessionBridgePipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromMilliseconds(900));
-            await pipe.ConnectAsync(cts.Token).ConfigureAwait(false);
-
-            using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            ioCts.CancelAfter(BridgeIoTimeout);
-
-            using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-            using var reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
-
-            await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions)).ConfigureAwait(false);
-            var raw = await reader.ReadToEndAsync(ioCts.Token).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(raw))
-                return new SessionBridgeResponse(false, Error: "交互桥接未返回有效响应。");
-
-            return JsonSerializer.Deserialize<SessionBridgeResponse>(raw, JsonOptions)
-                ?? new SessionBridgeResponse(false, Error: "无法解析交互桥接响应。");
-        }
-        catch (JsonException)
-        {
-            return new SessionBridgeResponse(false, Error: "交互桥接返回了无效的 JSON 数据。");
-        }
-        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or UnauthorizedAccessException)
-        {
-            if (ct.IsCancellationRequested)
-                throw;
-            return null;
-        }
-    }
+    private static Task<SessionBridgeResponse?> SendBridgeDirectOnceAsync(SessionBridgeRequest request, CancellationToken ct) =>
+        SessionBridgePipe.TrySendAsync(AgentIpcConstants.SessionBridgePipeName, request, ct);
 
     private async Task<bool> EnsureInteractiveSessionBridgeAsync(CancellationToken ct)
     {

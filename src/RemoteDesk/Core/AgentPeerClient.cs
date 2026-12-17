@@ -289,16 +289,22 @@ internal sealed class AgentPeerClient : IDisposable
         string targetHost,
         int agentPort,
         string agentAuthKey,
-        CancellationToken ct = default) =>
-        await SendSignedJsonAsync<AgentDisplayStateDto>(
-            HttpMethod.Get,
-            targetHost,
-            agentPort,
-            "/agent/v1/display",
-            null,
-            agentAuthKey,
-            RequestTimeout,
-            ct).ConfigureAwait(false);
+        CancellationToken ct = default)
+    {
+        Task<(bool Ok, AgentDisplayStateDto? Display, string? Error)> ProbeAsync() =>
+            SendSignedJsonAsync<AgentDisplayStateDto>(
+                HttpMethod.Get, targetHost, agentPort, "/agent/v1/display", null, agentAuthKey, RequestTimeout, ct);
+
+        var first = await ProbeAsync().ConfigureAwait(false);
+        // Windows can return an empty fallback while the desktop bridge is starting.
+        // Retry only this read, within the caller's deadline, with a fresh signature.
+        if (!first.Ok || first.Display is not { PrivacyEnabled: null, Supported.Count: 0 })
+            return first;
+
+        try { await Task.Delay(200, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return first; }
+        return await ProbeAsync().ConfigureAwait(false);
+    }
 
     public async Task<AgentDisplayApplyResultDto> ApplyDisplayModeAsync(
         string targetHost,

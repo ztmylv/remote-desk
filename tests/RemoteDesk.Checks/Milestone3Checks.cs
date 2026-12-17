@@ -13,6 +13,49 @@ internal static class Milestone3Checks
 {
     public static IReadOnlyList<(string Name, Action Run)> CreateTests(string tempRoot) =>
     [
+        ("Privacy probe retries an empty bridge fallback once using a fresh signed GET only", () =>
+        {
+            var nonces = new HashSet<string>();
+            var calls = 0;
+            using var handler = new DelegateHttpHandler((req, _) =>
+            {
+                Equal(HttpMethod.Get, req.Method);
+                Equal("/agent/v1/display", req.RequestUri!.AbsolutePath);
+                Equal(true, nonces.Add(req.Headers.GetValues(AgentHmacAuth.HeaderNonce).Single()));
+                var fallback = new AgentDisplayStateDto(new(1920, 1080, 60), [], false);
+                var response = ++calls == 2 ? fallback with { PrivacyEnabled = false } : fallback;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(response)),
+                });
+            });
+            using var client = new AgentPeerClient(handler);
+            var first = client.GetDisplayStateAsync("127.0.0.1", 47999, "test-key").GetAwaiter().GetResult();
+            Equal(false, first.Display?.PrivacyEnabled);
+            Equal(2, calls);
+            var second = client.GetDisplayStateAsync("127.0.0.1", 47999, "test-key").GetAwaiter().GetResult();
+            Equal(null, second.Display?.PrivacyEnabled);
+            Equal(4, calls);
+        }),
+        ("Privacy status keeps the last known value without claiming that a missing probe confirmed it", () =>
+        {
+            var active = new PrivacyScreenState(true);
+            Equal(new PrivacyScreenState(true, true), active.Observe(null));
+            Equal(new PrivacyScreenState(false), active.Observe(null).Observe(false));
+            Equal(active, new PrivacyScreenState(false, true).Observe(true));
+        }),
+        ("Privacy toggle reconciles a lost acknowledgement with the host without guessing lock state", () =>
+        {
+            var lost = new AgentPrivacyResultDto(false, false, "BRIDGE_UNAVAILABLE", "旧端的锁屏推测");
+            Equal("已确认防窥开启", PrivacyScreenState.FailureMessage(true, lost, true));
+            Equal("已确认防窥关闭", PrivacyScreenState.FailureMessage(false, lost, false));
+            Equal("未能开启防窥，当前已关闭", PrivacyScreenState.FailureMessage(true, lost, false));
+            Equal("未能关闭防窥，当前仍开启", PrivacyScreenState.FailureMessage(false, lost, true));
+            Equal("防窥状态未确认，请稍后刷新", PrivacyScreenState.FailureMessage(true, lost, null));
+            Equal("已确认防窥开启", PrivacyScreenState.FailureMessage(true, lost with { Error = "NETWORK_ERROR" }, true));
+            Equal("遮罩无法覆盖", PrivacyScreenState.FailureMessage(true,
+                lost with { Error = "CURTAIN_FAILED", Message = "遮罩无法覆盖" }, false));
+        }),
         ("DisplayResolutionPlanner picks exact, refresh, aspect-matched, and safe fallback modes", () =>
         {
             var current = new DisplayModeInfo(1920, 1080, 60);

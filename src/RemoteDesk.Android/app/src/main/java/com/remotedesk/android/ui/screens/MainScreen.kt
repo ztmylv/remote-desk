@@ -121,6 +121,13 @@ fun MainScreen(
         return
     }
 
+    if (!uiState.isConnectingOrPairing && !uiState.isAuthBusy && uiState.manualPairPin == null &&
+        uiState.securityPinPromptDevice == null && uiState.pendingTlsMismatchPrompt == null &&
+        !uiState.isPresentingDeviceSheet && uiState.pendingDeleteDevice == null && uiState.renamingDeviceItem == null
+    ) {
+        UpdateDialog(viewModel.updates)
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()

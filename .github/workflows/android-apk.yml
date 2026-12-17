@@ -12,17 +12,19 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Override release version (optional, e.g. 2.2.4)'
+        description: 'Override build version (optional, e.g. 2.2.5)'
         required: false
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-android-apk:
     name: Build & Package Android arm64 (.apk)
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
 
     steps:
       - name: Checkout repository
@@ -30,10 +32,12 @@ jobs:
 
       - name: Resolve package version
         id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [[ -n "${{ inputs.version }}" ]]; then
-            ver="${{ inputs.version }}"
+          if [[ -n "$INPUT_VERSION" ]]; then
+            ver="$INPUT_VERSION"
           elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             ver="${GITHUB_REF_NAME#v}"
           else
@@ -42,8 +46,9 @@ jobs:
           fi
           ver="${ver#v}"
           if [[ -z "$ver" ]]; then
-            ver="2.2.4"
+            ver="2.2.5"
           fi
+          [[ "$ver" =~ ^[0-9]+(\.[0-9]+)*([._-][0-9A-Za-z._-]+)?$ ]] || exit 1
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "Resolved Android build version: $ver"
 
@@ -117,6 +122,8 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Build, test, and package Android arm64 APK
+        env:
+          REMOTEDESK_CI_RESIGN: '1'
         run: |
           set -euo pipefail
           bash packaging/android/build_android_apk.sh \
@@ -139,7 +146,62 @@ jobs:
             sha256sum -c SHA256SUMS.txt
           )
 
-      - name: Upload Android arm64 APK artifacts
+      - name: Stage build for isolated signing
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        run: mv dist/android/RemoteDesk-*-android-arm64-preview.apk android-signing.input
+
+      - name: Upload signing input
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-signing-input
+          path: android-signing.input
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-android:
+    needs: build-android-apk
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: android-release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build-android-apk.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-signing-input
+
+      - name: Sign and verify release APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^([1-9][0-9]{0,4})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]]
+          code=$((BASH_REMATCH[1]*10000 + BASH_REMATCH[2]*100 + BASH_REMATCH[3]))
+          : "${KEYSTORE_B64:?Missing release keystore}" "${STORE_PASSWORD:?Missing release password}"
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          key="$(mktemp)"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$key"
+          unset KEYSTORE_B64
+          mkdir -p dist/android
+          apk="RemoteDesk-$VERSION-android-arm64-preview.apk"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias remotedesk --ks-pass env:STORE_PASSWORD \
+            --out "dist/android/$apk" android-signing.input
+          unset STORE_PASSWORD
+          cd dist/android
+          "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/android-certs"
+          grep -Fq 'certificate SHA-256 digest: 5aed4217af656eed40fb12ab56457f95052ecd86b9929777ac68cf1a427fe1ac' "$RUNNER_TEMP/android-certs"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/android-manifest"
+          grep -Fq "package: name='com.remotedesk.android.stable' versionCode='$code' versionName='$VERSION'" "$RUNNER_TEMP/android-manifest"
+          sha256sum "$apk" > "$apk.sha256"
+          cp "$apk.sha256" SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload signed Android arm64 APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: remotedesk-android-arm64
@@ -150,15 +212,16 @@ jobs:
           if-no-files-found: error
 
       - name: Upload assets to GitHub Release (on v* tag)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           files=(
-            "dist/android/RemoteDesk-${{ steps.meta.outputs.version }}-android-arm64-preview.apk"
-            "dist/android/RemoteDesk-${{ steps.meta.outputs.version }}-android-arm64-preview.apk.sha256"
+            "dist/android/RemoteDesk-$VERSION-android-arm64-preview.apk"
+            "dist/android/RemoteDesk-$VERSION-android-arm64-preview.apk.sha256"
           )
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "${files[@]}" --clobber

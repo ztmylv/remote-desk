@@ -43,7 +43,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.remotedesk.android.models.AgentIpcConstants
+import com.remotedesk.android.BuildConfig
+import com.remotedesk.android.update.AppUpdates
+import com.remotedesk.android.update.UpdateState
 import com.remotedesk.android.models.StreamOptions
 import com.remotedesk.android.models.StreamQualityPreset
 import com.remotedesk.android.models.VideoCodecPreference
@@ -111,7 +113,7 @@ fun SettingsScreen(
             DefaultStreamQualityCard(uiState = uiState, viewModel = viewModel, isTablet = isTablet)
             TouchAndSessionCard(uiState = uiState, viewModel = viewModel, isTablet = isTablet)
             DeviceIdentityCard(uiState = uiState, viewModel = viewModel, isTablet = isTablet)
-            AboutCard(uiState = uiState, isTablet = isTablet)
+            AboutCard(uiState = uiState, isTablet = isTablet, updates = viewModel.updates)
             Spacer(Modifier.height(8.dp))
         }
     }
@@ -526,6 +528,7 @@ private fun DeviceIdentityCard(
 private fun AboutCard(
     uiState: MobileAppUiState,
     isTablet: Boolean,
+    updates: AppUpdates,
 ) {
     val palette = LocalMobilePalette.current
     val sectionSize = if (isTablet) 16.5.sp else 15.5.sp
@@ -543,7 +546,16 @@ private fun AboutCard(
                     fontWeight = FontWeight.Bold,
                     color = palette.ink,
                 )
-                RDStatusBadge("v${AgentIpcConstants.AGENT_VERSION}", tone = RDBadgeTone.ACCENT)
+                RDStatusBadge("v${BuildConfig.VERSION_NAME}", tone = RDBadgeTone.ACCENT)
+            }
+
+            ToggleSettingRow("启动时自动检查更新", updates.automatic, updates::setAuto)
+            RDQuietButton(
+                onClick = { updates.checkLatest() },
+                enabled = updates.state == UpdateState.Idle,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (updates.state == UpdateState.Checking) "正在检查更新…" else "检查更新")
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

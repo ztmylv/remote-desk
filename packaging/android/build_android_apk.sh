@@ -71,11 +71,18 @@ if [[ -z "$VERSION" ]]; then
     VERSION="$(head -n 1 <<< "$VER_MATCHES" | tr -d '[:space:]\r')"
   fi
   if [[ -z "$VERSION" ]]; then
-    VERSION="2.2.4"
+    VERSION="2.2.5"
   fi
 fi
 
 VERSION="${VERSION#v}"
+if [[ "${REMOTEDESK_CI_RESIGN:-}" != 1 ]]; then
+  : "${ANDROID_KEYSTORE_PATH:?Set the Android release keystore path}"
+  : "${ANDROID_KEYSTORE_PASSWORD:?Set the Android release keystore password}"
+  : "${ANDROID_KEY_ALIAS:=${ANDROID_KEYSTORE_ALIAS:-}}"
+  : "${ANDROID_KEY_ALIAS:?Set the Android key alias}"
+  [[ -f "$ANDROID_KEYSTORE_PATH" ]] || { echo "Missing Android release keystore" >&2; exit 1; }
+fi
 if [[ -z "$VERSION" || ! "$VERSION" =~ ^[0-9]+(\.[0-9]+)*([._-][0-9A-Za-z._-]+)?$ ]]; then
   echo "Error: invalid version '$VERSION'." >&2
   exit 1

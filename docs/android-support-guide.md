@@ -44,31 +44,36 @@ flowchart LR
 
 ## 二、获取与安装 APK
 
-从 [GitHub Releases](https://github.com/zhengbaiyang/remote-desk/releases/latest)（或 GitHub Actions 构建产物 `remotedesk-android-arm64`）下载：
+从 [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest)（或 GitHub Actions 构建产物 `remotedesk-android-arm64`）下载：
 - `RemoteDesk-<version>-android-arm64-preview.apk`
 - `RemoteDesk-<version>-android-arm64-preview.apk.sha256`
 
 ### 1. 校验文件完整性（可选）
 ```bash
-sha256sum -c RemoteDesk-2.2.4-android-arm64-preview.apk.sha256
+sha256sum -c RemoteDesk-2.2.5-android-arm64-preview.apk.sha256
 # macOS 可使用:
-shasum -a 256 -c RemoteDesk-2.2.4-android-arm64-preview.apk.sha256
+shasum -a 256 -c RemoteDesk-2.2.5-android-arm64-preview.apk.sha256
 ```
 
 ### 2. 手机/平板直接安装
 1. 将 `RemoteDesk-<version>-android-arm64-preview.apk` 传至 Android 设备并点击打开。
 2. 若系统提示「不允许安装未知应用」，前往系统弹窗或 **设置 -> 应用 -> 特殊应用权限 -> 安装未知应用**，为当前文件管理器/浏览器开启权限。
-3. 首次安装时点击 **安装**（CI 发布的 APK 已签名）。如果设备上已有 Android Preview，请先确认下文的覆盖安装条件。
+3. 首次安装时点击 **安装**。已有旧预览版的用户请参考下方迁移说明。
 
 ### 3. 通过 ADB 安装（开发或批量部署）
-
-全新安装时使用：
-
 ```bash
-adb install RemoteDesk-2.2.4-android-arm64-preview.apk
+adb install RemoteDesk-2.2.5-android-arm64-preview.apk
 ```
 
-仅在新 APK 与已安装版本的签名兼容、且版本号符合 Android 升级要求时，才使用 `adb install -r` 覆盖安装。公开发布的 v2.2.2、v2.2.3 和 v2.2.4 Android Preview 使用不同的签名，不能互相覆盖升级。不要为绕过签名错误而卸载旧版；卸载可能丢失本地设备配置、配对信息和偏好设置。
+### 4. 从旧预览版迁移及应用内更新
+
+2.2.2 至 2.2.4 的公开预览版使用不同签名，不能互相覆盖。请勿为解决签名冲突卸载旧应用。仅在签名兼容且版本号符合升级要求时使用 `adb install -r`。
+
+1. 从 2.2.5 起，安装「RemoteDesk 正式版」（`com.remotedesk.android.stable`），与旧包 `com.remotedesk.android` 并存。安装文件名沿用 `android-arm64-preview.apk` 后缀。
+2. 结束旧版的远控连接后，在新应用中登录同一账号，重新配对并按需添加本地主机。旧版的私钥、登录凭据和偏好设置留在旧应用内。
+3. 正式版默认在启动时检查 GitHub Releases 最新正式版本。进入「设置 → 关于 RemoteDesk Android」可关闭自动检查或手动检查。忽略版本仅影响自动提示。连接、配对和远控期间不显示更新弹窗。
+4. 查看版本说明和包大小，点击「立即更新」。首次更新可能需要点击「授权并更新」，在系统设置中允许该应用安装未知应用。返回后开始下载，可随时取消下载。
+5. 应用校验文件大小、SHA-256、包名、版本号及签名后交由系统确认安装。之后同包名、同签名的新版本可以保留数据覆盖升级。校验失败请保留原应用并重新检查更新。
 
 ---
 
@@ -144,14 +149,14 @@ bash packaging/android/build_android_apk.sh
 ```
 
 常用构建参数：
-- `--version <ver>`：指定输出版本号（默认自动读取 `src/RemoteDesk/RemoteDesk.csproj`）
+- `--version <ver>`：指定输出版本号（默认读取 `src/RemoteDesk/RemoteDesk.csproj`）
 - `--skip-deps`：跳过 `native/fetch_deps.sh`（复用已下载的 `third_party/moonlight-common-c` 与 `third_party/opus`）
 - `--skip-easytier`：跳过 `native/build_easytier_android.sh`（直接复用 `src/RemoteDesk.Android/app/src/main/jniLibs/arm64-v8a/libeasytier_ffi.so`）
 - `--skip-tests`：跳过 `testDebugUnitTest` JVM 单元测试
 - `--output-dir <dir>`：指定输出目录（默认 `dist/android`）
 
-### Release 正式签名（可选）
-默认情况下，未配置正式签名环境变量时 `assembleRelease` 会自动回退到 Gradle `debug` keystore 签名，保证产物可直接安装调试。如需使用正式发布证书签名，请设置以下环境变量后再运行打包脚本：
+### Release 正式签名
+本地发布构建需要固定密钥。调试时可执行 `gradle -p src/RemoteDesk.Android :app:assembleDebug`，调试包使用独立的 `.debug` 后缀。正式打包前配置以下环境变量，切勿将凭据写入仓库。
 ```bash
 export ANDROID_KEYSTORE_PATH="/path/to/release.keystore"
 export ANDROID_KEYSTORE_PASSWORD="your_store_password"
@@ -159,6 +164,8 @@ export ANDROID_KEY_ALIAS="your_key_alias"
 export ANDROID_KEY_PASSWORD="your_key_password"   # 可选，默认同 ANDROID_KEYSTORE_PASSWORD
 bash packaging/android/build_android_apk.sh
 ```
+
+GitHub Actions 在独立作业中为 main 推送和版本标签构建签名。签名环境为 `android-release`，使用 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD` 和别名 `remotedesk`。拉取请求不使用发布密钥。签名作业验证证书指纹、包名、版本和校验文件，只有版本标签推送才上传 Release 附件。请将密钥库和密码分别保存在安全的备份位置。
 
 打包脚本会自动执行以下门禁校验：
 1. 运行 `testDebugUnitTest` 验证核心协议与按键/路由单元测试；

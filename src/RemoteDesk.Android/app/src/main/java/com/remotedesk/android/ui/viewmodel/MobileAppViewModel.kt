@@ -1,5 +1,7 @@
 package com.remotedesk.android.ui.viewmodel
 
+import com.remotedesk.android.update.AppUpdates
+
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -291,6 +293,7 @@ data class MobileAppUiState(
 }
 
 class MobileAppViewModel(application: Application) : AndroidViewModel(application) {
+    internal val updates = AppUpdates(application, viewModelScope)
     private val app = application as RemoteDeskApp
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val settingsStore: SettingsStore = app.settingsStore
@@ -1172,7 +1175,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                             )
                             return@launch
                         }
-                        if (info.pairStatus != 1) {
+                        if (info.pairStatus == 0) {
                             _uiState.update { it.copy(connectingStatusMessage = "正在进行零 PIN 安全配对…") }
                             val pairResult = withContext(Dispatchers.IO) {
                                 autoPairOrchestrator.nativeAutoPair(

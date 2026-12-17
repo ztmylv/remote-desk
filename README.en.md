@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/ztmylv/remote-desk/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.2.4-0d9488?style=flat-square&labelColor=203445" alt="Latest Release v2.2.4" />
+    <img src="https://img.shields.io/badge/Release-v2.2.5-0d9488?style=flat-square&labelColor=203445" alt="Latest Release v2.2.5" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0ea5e9?style=flat-square&labelColor=203445&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-334155?style=flat-square&labelColor=203445&logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
@@ -48,8 +48,9 @@
 ## What's New in v2.2
 
 > [!IMPORTANT]
-> **RemoteDesk 2.2 (`v2.2.4`)** expands from a 3-OS desktop suite into a **5-platform native remote desktop ecosystem**, pairing native mobile controllers with deep cross-platform reliability hardening.
+> **RemoteDesk 2.2 (`v2.2.5`)** expands from a 3-OS desktop suite into a **5-platform native remote desktop ecosystem**, pairing native mobile controllers with deep cross-platform reliability hardening.
 >
+> - **`v2.2.5` fixes intermittent Windows privacy status errors and Android pairing and reconnection stalls.** The new Android app supports in-app updates and installs alongside Preview. Sign in and pair again on first use.
 > - **`v2.2.4` Windows privacy and video fixes**. Update the host to check privacy curtain coverage in physical pixels when enabled and when display settings change. Update the controller to exclude decoder padding that could appear as a green strip at the bottom of the stream.
 > - **`v2.2.3` Mobile Controls Overhaul & Privacy Cursor Fix**:
 >   - **Tablet-Style Touch Mode & Unified Mobile Gesture Engine (iOS / Android)**: Rebuilt the cross-platform touch gesture engine, viewport transforms, and inertial two-finger scrolling with a new tablet-style touch mode for smoother tapping, dragging, right-click, and zoom/pan.
@@ -58,7 +59,7 @@
 >   - **UU-Style Mobile Shortcut & Function Keyboard Panel**: Adds a dedicated panel for frequent shortcuts, modifier combos, and function keys during mobile remote sessions.
 >   - **Windows Privacy-Screen Hardware Cursor Suppression**: Hides the local host hardware cursor while the physical privacy curtain is active and reliably restores it on exit or failure.
 > - **iOS / iPadOS 16+ Native Controller (`arm64`)**: Built in pure **SwiftUI + UIKit + Metal (`MTKView` + CAS sharpening)** with native **iOS 26/27 Liquid Glass** visual materials, a zero-copy **NV12 VideoToolbox -> Metal** hardware decode pipeline, **Tablet Touch / Trackpad** unified gestures, a **4-edge floating capsule / in-app Dynamic Island mode**, and a **UU-style shortcut & function keyboard panel**. Embeds **EasyTier `no_tun`** user-space port forwarding so no Apple VPN/NetworkExtension entitlement is needed—distributed as an **unsigned `.ipa`** ready for AltStore, SideStore, Sideloadly, or TrollStore ([iOS Guide (ZH)](docs/ios-support-guide.md)).
-> - **Android 10+ Native Controller (Preview, `arm64-v8a`)**: Built with **Kotlin + Jetpack Compose (Material 3)** adaptive phone/tablet navigation, NDK **`AMediaCodec`** zero-copy hardware decoding, **`AAudio` / `Opus`** low-latency audio, unified **Tablet Touch / Trackpad** gestures with inertial two-finger scrolling, a **4-edge floating capsule**, a **shortcut & function keyboard panel**, and embedded **EasyTier `no_tun`** that never hijacks your system VPN slot. Ships as a CI-signed **`.apk`** for immediate installation ([Android Guide (ZH)](docs/android-support-guide.md)).
+> - **Android 10+ Native Controller (`arm64-v8a`)**: Built with **Kotlin + Jetpack Compose (Material 3)** adaptive phone/tablet navigation, NDK **`AMediaCodec`** zero-copy hardware decoding, **`AAudio` / `Opus`** low-latency audio, unified **Tablet Touch / Trackpad** gestures with inertial two-finger scrolling, a **4-edge floating capsule**, a **shortcut & function keyboard panel**, and embedded **EasyTier `no_tun`** that never hijacks your system VPN slot. Ships as a CI-signed **`.apk`** for immediate installation ([Android Guide (ZH)](docs/android-support-guide.md)).
 > - **macOS 13+ Universal2 & Ubuntu LTS Self-Contained Packages**: Native `arm64` + `x86_64` macOS `.dmg` (VideoToolbox + Metal CAS, zero .NET/Homebrew/Rosetta 2 dependencies) and self-contained `.deb` packages for **Ubuntu 22.04 / 24.04 / 26.04 LTS** with VA-API/CUDA decoding and `systemd` integration.
 > - **`v2.2.2` Remote sessions** preserve the host display mode by default. Windows fixes privacy curtain click-through, improves keyboard focus, dragging and decoding, and adds Refresh to both toolbars. Update both ends for full functionality.
 > - **`v2.2.1` Reliability & Engineering Hardening**:
@@ -85,7 +86,7 @@
 | **macOS** | Host & Client | macOS 13.0+ (`arm64` + `x86_64`) | SwiftUI + AppKit · Metal CAS · VideoToolbox | `launchd` Daemon + EasyTier `utun` | `.dmg` · [macOS Guide (ZH)](docs/macos-support-guide.md) |
 | **Ubuntu** | Host & Client | Ubuntu 22.04 / 24.04 / 26.04 LTS (`amd64`) | Avalonia · VA-API / CUDA / FFmpeg · PulseAudio / PipeWire | `systemd` + Polkit + EasyTier TUN | `.deb` · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
 | **iOS / iPadOS** | Controller | iOS / iPadOS 16.0+ (`arm64`) | SwiftUI (Liquid Glass) · Metal NV12 CAS · VideoToolbox | EasyTier `no_tun` -> `127.0.0.1` (Zero VPN) | Unsigned `.ipa` · [iOS Guide (ZH)](docs/ios-support-guide.md) |
-| **Android** | Controller (Preview) | Android 10+ (API 29, `arm64-v8a`) | Jetpack Compose M3 · `SurfaceView` · `AMediaCodec` + `AAudio` | EasyTier `no_tun` -> `127.0.0.1` (Zero VPN) | Signed `.apk` · [Android Guide (ZH)](docs/android-support-guide.md) |
+| **Android** | Controller | Android 10+ (API 29, `arm64-v8a`) | Jetpack Compose M3 · `SurfaceView` · `AMediaCodec` + `AAudio` | EasyTier `no_tun` -> `127.0.0.1` (Zero VPN) | Signed `.apk` · [Android Guide (ZH)](docs/android-support-guide.md) |
 
 ---
 
@@ -117,9 +118,11 @@
 - **High-Speed File Transfer**: Drag-and-drop or pick files up to `200 MB` over the HMAC-SHA256 authenticated channel to the host's `Downloads\RemoteDesk` folder with full SHA-256 verification.
 - **Host display settings** stay unchanged by default. To match the host display to the stream, opt in again after upgrading. RemoteDesk attempts to restore the original mode on disconnect.
 - **Refresh** on the Windows session toolbar releases stuck keys and buttons, requests a new video frame and syncs session state in windowed or fullscreen mode. Updated Windows hosts also report the actual privacy screen state.
+- **Privacy status pending (v2.2.5)**. If the host cannot confirm the curtain state, click the pending privacy button or **Refresh** to check again without toggling the curtain. Until confirmed, treat the physical display as potentially visible.
 - **Physical Privacy Screen & Remote Power (Windows & macOS Hosts)**: Uses `WDA_EXCLUDEFROMCAPTURE` (Windows) and `NSWindow.sharingType = .none` (macOS) to black out the host's physical monitor while keeping the remote stream crystal clear; Windows `v2.2.3` also suppresses the local host hardware cursor while the privacy curtain is active and reliably restores it on exit, `Ctrl+Alt+End` emergency release (`Cmd+Ctrl+Option+Esc` on macOS), or crash recovery—plus remote lock, restart, and shutdown with confirmation.
 
 ### 4. Zero-Config Cloud Sync, Mesh Networking & Daemon Services
+- **Android pairing fix (v2.2.5)**. Fixed stalls during automatic pairing and reconnection with Sunshine 2026. If the HTTPS check times out, Android prompts you to retry and keeps the existing pairing.
 - Lightweight zero-dependency Python sync server ([`server/sync/`](server/sync/)) with **invite-code registration**, TOFU TLS certificate pinning, and per-account isolated EasyTier networks (`10.126.126.2..254`).
 - System-level background daemons (**`RemoteDeskAgent`** on Windows `LocalSystem`, **`remotedesk-agent.service`** on Ubuntu `systemd`, **`com.remotedesk.agent`** on macOS `launchd`) keep EasyTier and Sunshine running across lock screens and reboots with zero-PIN pairing and optional secondary host security passwords.
 - Unified **Engine Center** automatically fetches and manages **Sunshine** and **EasyTier** binaries with mirror acceleration, offline import, and **Velopack** incremental updates on Windows.
@@ -199,15 +202,15 @@ For deeper protocol and networking specifications, see [v2.0 Architecture Design
 
 ## Quick Start & Downloads
 
-Download the latest `v2.2.4` binaries from [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest):
+Download the latest `v2.2.5` binaries from [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest):
 
-| Platform | Package Filename (`v2.2.4`) | Download & Guide |
+| Platform | Package Filename (`v2.2.5`) | Download & Guide |
 | --- | --- | --- |
 | **Windows 10/11 (`x64`)** | `RemoteDesk.Windows-win-Setup.exe` | [Direct Installer](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) · [All Assets](https://github.com/ztmylv/remote-desk/releases/latest) |
-| **macOS 13+ (`Universal2`)** | `RemoteDesk-2.2.4-macos-universal.dmg` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS Guide (ZH)](docs/macos-support-guide.md) |
-| **Ubuntu LTS (`amd64`)** | `remotedesk_2.2.4_ubuntu24.04_amd64.deb` / `remotedesk_2.2.4_ubuntu22.04_amd64.deb` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
-| **iOS / iPadOS 16+ (`arm64`)** | `RemoteDesk-2.2.4-ios-arm64-unsigned.ipa` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS Guide (ZH)](docs/ios-support-guide.md) |
-| **Android 10+ (`arm64-v8a`, Preview)** | `RemoteDesk-2.2.4-android-arm64-preview.apk` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Android Guide (ZH)](docs/android-support-guide.md) |
+| **macOS 13+ (`Universal2`)** | `RemoteDesk-2.2.5-macos-universal.dmg` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS Guide (ZH)](docs/macos-support-guide.md) |
+| **Ubuntu LTS (`amd64`)** | `remotedesk_2.2.5_ubuntu24.04_amd64.deb` / `remotedesk_2.2.5_ubuntu22.04_amd64.deb` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
+| **iOS / iPadOS 16+ (`arm64`)** | `RemoteDesk-2.2.5-ios-arm64-unsigned.ipa` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS Guide (ZH)](docs/ios-support-guide.md) |
+| **Android 10+ (`arm64-v8a`)** | `RemoteDesk-2.2.5-android-arm64-preview.apk` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Android Guide (ZH)](docs/android-support-guide.md) |
 
 <details>
 <summary><strong>Platform Install Guides (Ubuntu · macOS · iOS · Android)</strong></summary>
@@ -216,20 +219,20 @@ Download the latest `v2.2.4` binaries from [GitHub Releases](https://github.com/
 Self-contained `.deb` package—no pre-installed .NET Runtime required:
 ```bash
 sudo apt-get update
-# For Ubuntu 22.04 LTS, replace with remotedesk_2.2.4_ubuntu22.04_amd64.deb
-sudo apt-get install -y ./remotedesk_2.2.4_ubuntu24.04_amd64.deb
+# For Ubuntu 22.04 LTS, replace with remotedesk_2.2.5_ubuntu22.04_amd64.deb
+sudo apt-get install -y ./remotedesk_2.2.5_ubuntu24.04_amd64.deb
 sudo systemctl enable --now remotedesk-agent.service
 ```
 Or use the repository helper script (auto-installs clipboard tools and enables `systemd`):
 ```bash
-bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.4_ubuntu24.04_amd64.deb --enable-service
+bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.5_ubuntu24.04_amd64.deb --enable-service
 ```
 
 #### macOS 13+ Universal2 (`arm64` + `x86_64`)
-Drag `RemoteDesk.app` from `RemoteDesk-2.2.4-macos-universal.dmg` into `/Applications`, or install with `launchd` daemon setup:
+Drag `RemoteDesk.app` from `RemoteDesk-2.2.5-macos-universal.dmg` into `/Applications`, or install with `launchd` daemon setup:
 ```bash
 # Option 1: Install from .dmg and register launchd background daemons
-bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.4-macos-universal.dmg --enable-service
+bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.5-macos-universal.dmg --enable-service
 
 # Option 2: Clear quarantine attribute if opening an unnotarized build directly
 xattr -dr com.apple.quarantine /Applications/RemoteDesk.app
@@ -237,20 +240,22 @@ open /Applications/RemoteDesk.app
 ```
 
 #### iOS / iPadOS 16+ Unsigned `.ipa` (AltStore · SideStore · Sideloadly · TrollStore)
-1. Download `RemoteDesk-2.2.4-ios-arm64-unsigned.ipa` (optional verify: `shasum -a 256 -c RemoteDesk-2.2.4-ios-arm64-unsigned.ipa.sha256`).
+1. Download `RemoteDesk-2.2.5-ios-arm64-unsigned.ipa` (optional verify: `shasum -a 256 -c RemoteDesk-2.2.5-ios-arm64-unsigned.ipa.sha256`).
 2. Install via your preferred sideloading tool:
    - **AltStore / SideStore**: Import the `.ipa` into the Files app, tap **My Apps -> `+`**, and install (zero `.appex` extensions; consumes only 1 free Apple ID app slot).
    - **Sideloadly**: Drag the `.ipa` into Sideloadly over USB/Wi-Fi, sign with your Apple ID, and click **Start**.
    - **TrollStore**: Share to TrollStore and tap **Install** for permanent installation without 7-day expiry.
 3. For AltStore / SideStore / Sideloadly, trust your certificate in **Settings -> General -> VPN & Device Management**, enable **Settings -> Privacy & Security -> Developer Mode**, and allow **Local Network** access when prompted.
 
-#### Android 10+ Preview `.apk` (`arm64-v8a`)
-For a fresh installation, download `RemoteDesk-2.2.4-android-arm64-preview.apk` and open it on the device, or install it via ADB:
+#### Android 10+ `.apk` (`arm64-v8a`)
+For a fresh installation, open `RemoteDesk-2.2.5-android-arm64-preview.apk` on the device or use ADB.
 ```bash
-adb install RemoteDesk-2.2.4-android-arm64-preview.apk
+adb install RemoteDesk-2.2.5-android-arm64-preview.apk
 ```
 
-Use `adb install -r` only when the new APK's signing certificate is compatible with the installed app and Android accepts its version code for an update. The public v2.2.2, v2.2.3, and v2.2.4 Android Previews use different signing certificates and cannot replace one another in place. Do not uninstall the existing app to work around a signature mismatch; uninstalling may erase local device profiles, pairing information, and preferences.
+**Android 2.2.5 and later releases** use a separate application ID (`com.remotedesk.android.stable`) and a persistent signing key. Keep the old Preview installed and install **RemoteDesk 正式版** alongside it. Sign in and pair again. Local profiles, pairing credentials and preferences stay in the old app. Use `adb install -r` only for compatible signing certificates and version codes. Public Previews 2.2.2 through 2.2.4 used different signing keys and cannot update one another in place.
+
+The new app checks GitHub Releases at startup. Go to **Settings → About RemoteDesk Android** to turn off automatic checks or check manually, including versions you chose to ignore. On the first update, authorize the app to install updates. Confirm installation after download and verification. Update prompts wait until the remote session ends.
 
 </details>
 
@@ -330,7 +335,7 @@ dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 # Run sync server unit tests
 python -m unittest discover -s server/sync -p "test_*.py" -v
 
-# Package Windows x64 installer and Velopack feed (outputs to artifacts/releases/2.2.4)
+# Package Windows x64 installer and Velopack feed (outputs to artifacts/releases/2.2.5)
 .\packaging\build.ps1
 ```
 
@@ -384,7 +389,7 @@ Requires **macOS 15 + Xcode 16+** and `rustup target add aarch64-apple-ios`:
 # Dry-run validate Xcode project generator (works on Windows/Linux/macOS)
 python3 packaging/ios/generate_xcodeproj.py --dry-run
 
-# Build static StreamCore + EasyTier libs and package dist/ios/RemoteDesk-2.2.4-ios-arm64-unsigned.ipa
+# Build static StreamCore + EasyTier libs and package dist/ios/RemoteDesk-2.2.5-ios-arm64-unsigned.ipa
 bash packaging/ios/build_ios_unsigned_ipa.sh
 ```
 
@@ -396,7 +401,8 @@ bash packaging/ios/build_ios_unsigned_ipa.sh
 Requires **JDK 17**, **Android SDK 35 / NDK 27.2.12479018 / CMake 3.22.1**, `protoc`, and `rustup target add aarch64-linux-android`:
 
 ```bash
-# Fetch native deps, compile libeasytier_ffi.so + JNI StreamCore, run unit tests, and package dist/android/RemoteDesk-2.2.4-android-arm64-preview.apk
+# Set ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS for release signing.
+# For local debugging use gradle -p src/RemoteDesk.Android :app:assembleDebug
 bash packaging/android/build_android_apk.sh
 ```
 
@@ -419,5 +425,5 @@ RemoteDesk is open-source software licensed under the **GNU General Public Licen
 ---
 
 <p align="center">
-  <strong>RemoteDesk 2.2 (v2.2.4)</strong> · Built for Windows, macOS, Ubuntu, iOS &amp; Android · <a href="README.md">中文文档</a>
+  <strong>RemoteDesk 2.2 (v2.2.5)</strong> · Built for Windows, macOS, Ubuntu, iOS &amp; Android · <a href="README.md">中文文档</a>
 </p>

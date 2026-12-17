@@ -75,7 +75,7 @@ public partial class RemoteSessionWindow : Window
 
     private bool _autoMatchResolution;
     private bool _clipboardSyncEnabled;
-    private bool _privacyEnabled;
+    private PrivacyScreenState _privacy;
     private bool _sessionReady;
     private bool _privacyBusy;
     private bool _refreshBusy;
@@ -226,7 +226,7 @@ public partial class RemoteSessionWindow : Window
         _overlay.SetMuted(_isMuted);
         _overlay.SetPeerToolsAvailable(_peerContext is not null);
         _overlay.SetClipboardSyncEnabled(_clipboardSyncEnabled);
-        _overlay.SetPrivacyEnabled(_privacyEnabled);
+        _overlay.SetPrivacyState(_privacy);
         UpdateSessionActions();
         _overlay.PreviewKeyDown += OnWindowPreviewKeyDown;
 
@@ -445,9 +445,9 @@ public partial class RemoteSessionWindow : Window
 
         if (_peerClient is not null && _peerContext is not null)
         {
-            if (_privacyEnabled || _privacyBusy)
+            if (_privacy.NeedsProbe || _privacyBusy)
             {
-                _privacyEnabled = false;
+                _privacy = default;
                 UpdatePrivacyUi();
                 try
                 {
@@ -1210,7 +1210,7 @@ public partial class RemoteSessionWindow : Window
         _overlay?.SetSessionActions(ready, PrivacyBtn.IsEnabled);
     }
 
-    private async Task<AgentDisplayStateDto?> SyncRemoteDisplayAsync()
+    private async Task<AgentDisplayStateDto?> SyncRemoteDisplayAsync(bool afterToggleFailure = false)
     {
         if (_peerContext is null || _peerClient is null || !_sessionReady || _isClosing)
             return null;
@@ -1220,18 +1220,24 @@ public partial class RemoteSessionWindow : Window
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var (ok, state, _) = await _peerClient.GetDisplayStateAsync(
             _targetHost, _peerContext.AgentPort, _peerContext.AgentAuthKey, timeout.Token);
-        if (!ok || state is null || _isClosing || !_sessionReady ||
-            session != _activeSession || revision != _privacyRevision)
+        if (_isClosing || !_sessionReady || session != _activeSession || revision != _privacyRevision)
             return null;
 
-        // Older agents omit this field. Never toggle the curtain to discover its state.
-        if (state.PrivacyEnabled is bool enabled && enabled != _privacyEnabled)
+        // A normal display response from a legacy peer may omit the privacy field.
+        // Keep its last explicit acknowledgement. A bridge outage has no modes.
+        if (ok && state is { PrivacyEnabled: null, Supported.Count: > 0 } && !afterToggleFailure)
+            return state;
+
+        var previous = _privacy;
+        var observed = ok ? state?.PrivacyEnabled : null;
+        _privacy = previous.Observe(observed);
+        if (previous != _privacy)
         {
-            _privacyEnabled = enabled;
             UpdatePrivacyUi();
-            if (!enabled) _overlay?.ShowToast("被控端已解除防窥黑屏");
+            if (previous.Enabled && observed == false && !_privacyBusy)
+                _overlay?.ShowToast("被控端已解除防窥黑屏");
         }
-        return state;
+        return ok ? state : null;
     }
 
     private async Task TogglePrivacyAsync()
@@ -1246,20 +1252,46 @@ public partial class RemoteSessionWindow : Window
         VideoHost.FocusVideoSurface();
         try
         {
+            if (_privacy.Unconfirmed)
+            {
+                var probe = await SyncRemoteDisplayAsync();
+                if (_isClosing || !_sessionReady || session != _activeSession) return;
+                // A pending button means "check again", never invert a stale value.
+                // Legacy peers returning real display modes lack the status field.
+                if (probe?.PrivacyEnabled is bool enabled)
+                {
+                    _overlay?.ShowToast(enabled ? "已确认防窥开启" : "已确认防窥关闭");
+                    return;
+                }
+                if (probe is { Supported.Count: > 0 })
+                {
+                    _privacy = new(_privacy.Enabled);
+                    UpdatePrivacyUi();
+                    _overlay?.ShowToast("当前版本不支持查询防窥状态，请在被控端核对");
+                }
+                else
+                    _overlay?.ShowToast("防窥状态未确认，请稍后刷新");
+                return;
+            }
+
+            var requested = !_privacy.Enabled;
             var res = await _peerClient.SetPrivacyScreenAsync(
-                _targetHost, _peerContext.AgentPort, _peerContext.AgentAuthKey, !_privacyEnabled);
+                _targetHost, _peerContext.AgentPort, _peerContext.AgentAuthKey, requested);
             if (_isClosing || !_sessionReady || session != _activeSession) return;
             if (res.Ok)
             {
-                _privacyEnabled = res.Enabled;
+                _privacy = new(res.Enabled);
                 UpdatePrivacyUi();
                 session?.RequestKeyframe();
-                _overlay?.ShowToast(res.Message ?? (_privacyEnabled ? "已开启防窥黑屏" : "已关闭防窥黑屏"));
+                _overlay?.ShowToast(res.Message ?? (_privacy.Enabled ? "已开启防窥黑屏" : "已关闭防窥黑屏"));
             }
             else
             {
-                _overlay?.ShowToast(res.Message ?? "防窥黑屏切换失败");
-                await SyncRemoteDisplayAsync();
+                // The host may have applied the command but lost its reply. Only read back.
+                var state = await SyncRemoteDisplayAsync(afterToggleFailure: true);
+                if (_isClosing || !_sessionReady || session != _activeSession) return;
+                if (state?.PrivacyEnabled == requested) session?.RequestKeyframe();
+                _overlay?.ShowToast(PrivacyScreenState.FailureMessage(requested, res, state?.PrivacyEnabled));
             }
         }
         finally
@@ -1311,9 +1343,9 @@ public partial class RemoteSessionWindow : Window
 
     private void UpdatePrivacyUi()
     {
-        PrivacyBtn.Content = _privacyEnabled ? "防窥中" : "防窥";
-        PrivacyBtn.Tag = _privacyEnabled ? "MutedActive" : null;
-        _overlay?.SetPrivacyEnabled(_privacyEnabled);
+        PrivacyBtn.Content = _privacy.Label;
+        PrivacyBtn.Tag = _privacy.NeedsProbe ? "MutedActive" : null;
+        _overlay?.SetPrivacyState(_privacy);
     }
 
     private void SetConnectingStatus(string title, string detail)
@@ -1884,11 +1916,11 @@ public partial class RemoteSessionWindow : Window
         var peerClient = _peerClient;
         var peerCtx = _peerContext;
         var shouldRestoreDisplay = peerCtx is not null && (_displayOverrideApplied || _displayApplyAttempted);
-        var shouldDisablePrivacy = peerCtx is not null && (_privacyEnabled || _hasConnectedOnce || _peerLockAcquired);
+        var shouldDisablePrivacy = peerCtx is not null && (_privacy.NeedsProbe || _hasConnectedOnce || _peerLockAcquired);
         var releasePeerLock = _peerLockAcquired;
         _displayOverrideApplied = false;
         _displayApplyAttempted = false;
-        _privacyEnabled = false;
+        _privacy = default;
         _peerLockAcquired = false;
         _peerClient = null;
 
@@ -2077,7 +2109,7 @@ public partial class RemoteSessionWindow : Window
         if (_sessionHeartbeatInFlight || _isClosing)
             return;
 
-        if (_privacyEnabled && !_privacyBusy && !_refreshBusy)
+        if (_privacy.NeedsProbe && !_privacyBusy && !_refreshBusy)
             _ = SyncRemoteDisplayAsync();
         _sessionHeartbeatInFlight = true;
         try

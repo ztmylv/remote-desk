@@ -782,7 +782,7 @@ internal static class Program
             var plus = info.IndexOf('+');
             return plus > 0 ? info[..plus] : info;
         }
-        return asm.GetName().Version?.ToString(3) ?? "2.2.4";
+        return asm.GetName().Version?.ToString(3) ?? "2.2.5";
     }
 
     private static void PrintVersion() => Console.WriteLine($"remotedesk-agent {GetVersionString()}");

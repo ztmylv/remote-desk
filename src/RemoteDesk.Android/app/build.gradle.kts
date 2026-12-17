@@ -11,7 +11,7 @@ fun resolveAppVersionName(): String {
     val raw = when {
         !propVer.isNullOrEmpty() -> propVer
         !envVer.isNullOrEmpty() -> envVer
-        else -> "2.2.4"
+        else -> "2.2.5"
     }
     return raw.removePrefix("v")
 }
@@ -24,7 +24,7 @@ fun resolveAppVersionCode(versionName: String): Int {
     val parts = numericPart.split(".").mapNotNull { it.toIntOrNull() }
     val major = parts.getOrElse(0) { 2 }
     val minor = parts.getOrElse(1) { 2 }
-    val patch = parts.getOrElse(2) { 4 }
+    val patch = parts.getOrElse(2) { 5 }
     return (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
 }
 
@@ -37,7 +37,7 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "com.remotedesk.android"
+        applicationId = "com.remotedesk.android.stable"
         minSdk = 29
         targetSdk = 35
         versionCode = resolvedVersionCode
@@ -92,13 +92,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = if (hasCustomReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasCustomReleaseKeystore -> signingConfigs.getByName("release")
+                // A separate CI job replaces this intermediate signature before distribution.
+                System.getenv("REMOTEDESK_CI_RESIGN") == "1" -> signingConfigs.getByName("debug")
+                else -> null
             }
         }
         debug {
+            applicationIdSuffix = ".debug"
             isMinifyEnabled = false
         }
     }

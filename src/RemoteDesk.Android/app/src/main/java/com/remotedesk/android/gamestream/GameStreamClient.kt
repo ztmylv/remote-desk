@@ -6,15 +6,19 @@ import com.remotedesk.android.network.awaitResponse
 import com.remotedesk.android.security.CryptoHexHelpers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import org.xml.sax.InputSource
+import java.io.IOException
 import java.io.StringReader
 import java.net.Proxy
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -74,7 +78,11 @@ class GameStreamClient(
         if (httpTimeoutSeconds != null && httpTimeoutSeconds > 0.0) httpTimeoutSeconds else DEFAULT_HTTP_TIMEOUT_SECONDS
 
     private val plainHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        // Sunshine 2026 can block its HTTPS thread waiting for the peer's TLS shutdown.
+        // Close each GameStream connection as soon as its response body is consumed.
+        (customClient?.newBuilder() ?: OkHttpClient.Builder())
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+            .followSslRedirects(false)
             .proxy(Proxy.NO_PROXY)
             .connectTimeout(DEFAULT_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(DEFAULT_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -83,14 +91,11 @@ class GameStreamClient(
     }
 
     private val mtlsHttpsClient: OkHttpClient by lazy {
-        identity.configureMtlsOkHttpBuilder(
-            OkHttpClient.Builder()
-                .proxy(Proxy.NO_PROXY)
-                .connectTimeout(DEFAULT_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .readTimeout(DEFAULT_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .writeTimeout(DEFAULT_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS),
-        ).build()
+        if (customClient != null) plainHttpClient
+        else identity.configureMtlsOkHttpBuilder(plainHttpClient.newBuilder()).build()
     }
+
+    private class ClientUnauthorized : IOException("Sunshine 未授权此客户端（HTTPS 401）。")
 
     suspend fun getServerInfo(host: String): GameStreamServerInfo {
         val uriHost = DeviceProfile.formatHostForUri(host)
@@ -101,15 +106,17 @@ class GameStreamClient(
                 timeoutSeconds = httpTimeoutSeconds,
             )
             parseServerInfoXml(httpsXml)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
+        } catch (e: SocketTimeoutException) {
+            throw RemoteDeskException.NetworkError("Sunshine HTTPS（$HTTPS_PORT）连接超时，无法确认配对状态，请重试。", e)
+        } catch (_: ClientUnauthorized) {
+            // Only an explicit HTTPS rejection establishes that pairing is needed.
+            // Plain HTTP supplies version information but cannot authenticate this client.
             val httpUuid = randomUuidCompact()
             val httpXml = sendHttpGet(
                 urlString = "http://$uriHost:$HTTP_PORT/serverinfo?uniqueid=${identity.uniqueId}&uuid=$httpUuid",
                 timeoutSeconds = httpTimeoutSeconds,
             )
-            parseServerInfoXml(httpXml)
+            parseServerInfo(parseXmlDoc(httpXml), clientRejected = true)
         }
     }
 
@@ -130,7 +137,6 @@ class GameStreamClient(
         }
 
         val useSha256 = serverInfo.majorVersion >= 7
-        val hashLen = if (useSha256) 32 else 20
 
         // Step 1: Salt + AES-128 key derived from Hash(salt || ASCII(pin))[0..<16]
         val salt = CryptoHexHelpers.randomBytes(16)
@@ -139,43 +145,63 @@ class GameStreamClient(
 
         val certUrl = "http://$uriHost:$HTTP_PORT/pair?uniqueid=${identity.uniqueId}&devicename=roth&updateState=1&phrase=getservercert&salt=${CryptoHexHelpers.toLowerHex(salt)}&clientcert=${identity.clientCertPemHex}"
 
-        val certXml = coroutineScope {
+        // Sunshine 2026 may hold POST /api/pin open until the final HTTPS challenge.
+        return supervisorScope {
             val getCertDeferred = async { sendHttpGet(certUrl, PAIR_TIMEOUT_SECONDS) }
-            val pinDeferred = if (onPinReady != null) {
-                delay(300L)
-                async { onPinReady() }
-            } else {
-                null
-            }
+            // Let Sunshine register the pairing request first. Even a fast certificate
+            // response must never put the PIN callback on the handshake's critical path.
+            val earlyCert = if (onPinReady != null) {
+                withTimeoutOrNull(300L) { getCertDeferred.await() }
+            } else null
+            val activePin = onPinReady?.let { submit -> async { submit() } }
 
             try {
-                val xml = getCertDeferred.await()
-                val doc = parseXmlDoc(xml)
-                if (doc.intValue("paired", 0) != 1) {
-                    pinDeferred?.await()
-                    return@coroutineScope null to "Sunshine 拒绝了证书交换请求（可能配对已被取消）。"
-                }
-                pinDeferred?.await()
-                xml to null
-            } catch (e: Exception) {
-                getCertDeferred.cancel()
-                if (pinDeferred != null) {
-                    try {
-                        pinDeferred.await()
-                    } catch (pinErr: Exception) {
-                        pinDeferred.cancel()
-                        throw pinErr
+                if (earlyCert == null && activePin != null) {
+                    select<Unit> {
+                        activePin.onAwait { } // Propagate rejection while the certificate is pending.
+                        getCertDeferred.onJoin { }
                     }
                 }
-                throw e
+                val certXml = earlyCert ?: try {
+                    getCertDeferred.await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (certErr: Exception) {
+                    // Prefer the agent's specific security PIN error if both requests failed.
+                    if (activePin != null) {
+                        withTimeoutOrNull(2500L) { activePin.await() }
+                    }
+                    throw certErr
+                }
+
+                val certDoc = parseXmlDoc(certXml)
+                if (certDoc.intValue("paired", 0) != 1) {
+                    if (activePin != null) {
+                        withTimeoutOrNull(1000L) { activePin.await() }
+                    }
+                    return@supervisorScope GameStreamPairOutcome(false, "Sunshine 拒绝了证书交换请求（可能配对已被取消）。")
+                }
+
+                val outcome = finishPairing(uriHost, certDoc, aesKey, useSha256)
+                if (outcome.success && activePin != null) {
+                    // A verified mTLS handshake is definitive even if the agent response is late.
+                    withTimeoutOrNull(3000L) { activePin.join() }
+                }
+                outcome
+            } finally {
+                getCertDeferred.cancel()
+                activePin?.cancel()
             }
         }
+    }
 
-        if (certXml.first == null) {
-            return GameStreamPairOutcome(false, certXml.second ?: "配对失败。")
-        }
-
-        val certDoc = parseXmlDoc(certXml.first!!)
+    private suspend fun finishPairing(
+        uriHost: String,
+        certDoc: ParsedXmlDoc,
+        aesKey: ByteArray,
+        useSha256: Boolean,
+    ): GameStreamPairOutcome {
+        val hashLen = if (useSha256) 32 else 20
         val plainCertHex = certDoc.textValue("plaincert")?.trim().orEmpty()
         val plainCertAscii = if (plainCertHex.isNotEmpty()) CryptoHexHelpers.fromHex(plainCertHex) else null
         val serverCertPem = plainCertAscii?.toString(Charsets.UTF_8).orEmpty()
@@ -330,7 +356,7 @@ class GameStreamClient(
     }
 
     private suspend fun sendHttpGet(urlString: String, timeoutSeconds: Double): String {
-        val client = clientWithTimeout(customClient ?: plainHttpClient, timeoutSeconds)
+        val client = clientWithTimeout(plainHttpClient, timeoutSeconds)
         val req = Request.Builder().url(urlString).get().build()
         client.newCall(req).awaitResponse().use { resp ->
             if (!resp.isSuccessful) {
@@ -341,9 +367,10 @@ class GameStreamClient(
     }
 
     private suspend fun sendHttpsGet(urlString: String, timeoutSeconds: Double): String {
-        val client = clientWithTimeout(customClient ?: mtlsHttpsClient, timeoutSeconds)
+        val client = clientWithTimeout(mtlsHttpsClient, timeoutSeconds)
         val req = Request.Builder().url(urlString).get().build()
         client.newCall(req).awaitResponse().use { resp ->
+            if (resp.code == 401) throw ClientUnauthorized()
             if (!resp.isSuccessful) {
                 throw RemoteDeskException.NetworkError("GameStream HTTPS 错误（${resp.code}）。")
             }
@@ -382,10 +409,13 @@ class GameStreamClient(
         private const val DEFAULT_HTTP_TIMEOUT_MS = 8000L
         private const val PAIR_TIMEOUT_SECONDS = 25.0
 
-        fun parseServerInfoXml(xml: String): GameStreamServerInfo {
-            val doc = parseXmlDoc(xml)
+        fun parseServerInfoXml(xml: String): GameStreamServerInfo =
+            parseServerInfo(parseXmlDoc(xml), clientRejected = false)
+
+        private fun parseServerInfo(doc: ParsedXmlDoc, clientRejected: Boolean): GameStreamServerInfo {
             val codeStr = doc.rootAttributes["status_code"]?.trim()
             val code = codeStr?.toIntOrNull()
+            if (!clientRejected && code == 401) throw ClientUnauthorized()
             if (code != null && code != 200) {
                 val statusMsg = doc.rootAttributes["status_message"]?.trim().orEmpty()
                 throw RemoteDeskException.InvalidData(
@@ -400,7 +430,8 @@ class GameStreamClient(
                 hostName = doc.textValue("hostname") ?: "Sunshine-Host",
                 appVersion = appVersion,
                 gfeVersion = doc.textValue("GfeVersion") ?: "3.23.0.74",
-                pairStatus = doc.intValue("PairStatus", 0),
+                pairStatus = if (clientRejected) 0 else doc.intValue("PairStatus", -1).takeIf { it == 0 || it == 1 }
+                    ?: throw RemoteDeskException.InvalidData("Sunshine 未返回有效的配对状态，请重试。"),
                 serverCodecModeSupport = doc.intValue("ServerCodecModeSupport", 1),
                 currentGameId = doc.intValue("currentgame", 0),
                 majorVersion = major,

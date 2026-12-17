@@ -16,6 +16,7 @@ internal static class CurtainBounds
     [STAThread]
     private static void Main()
     {
+        BridgeChecks.RunAsync().GetAwaiter().GetResult();
         // Exercise the actual WPF HWND without showing a curtain or installing input hooks.
         var controller = Assembly.Load("RemoteDesk").GetType("RemoteDesk.PrivacyCurtainController", true);
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;

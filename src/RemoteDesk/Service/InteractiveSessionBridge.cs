@@ -15,15 +15,6 @@ using System.Windows.Threading;
 
 namespace RemoteDesk;
 
-internal sealed record SessionBridgeRequest(
-    string Command,
-    string? PayloadJson = null);
-
-internal sealed record SessionBridgeResponse(
-    bool Ok,
-    string? PayloadJson = null,
-    string? Error = null);
-
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 internal sealed class DisplayModeController
 {
@@ -1029,8 +1020,10 @@ internal sealed class SessionBridgeServer : IDisposable
                     NamedPipeServerStream.MaxAllowedServerInstances,
                     PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous,
-                    inBufferSize: 12 * 1024 * 1024,
-                    outBufferSize: 12 * 1024 * 1024,
+                    // Byte streams carry large clipboard data in chunks. Avoid reserving
+                    // 24 MiB for every concurrent status query, launch probe and toggle.
+                    inBufferSize: 64 * 1024,
+                    outBufferSize: 64 * 1024,
                     security);
 
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
