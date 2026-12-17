@@ -245,10 +245,12 @@ open /Applications/RemoteDesk.app
 3. For AltStore / SideStore / Sideloadly, trust your certificate in **Settings -> General -> VPN & Device Management**, enable **Settings -> Privacy & Security -> Developer Mode**, and allow **Local Network** access when prompted.
 
 #### Android 10+ Preview `.apk` (`arm64-v8a`)
-Download `RemoteDesk-2.2.4-android-arm64-preview.apk` (CI-signed and ready to install directly on-device) or install via ADB:
+For a fresh installation, download `RemoteDesk-2.2.4-android-arm64-preview.apk` and open it on the device, or install it via ADB:
 ```bash
-adb install -r RemoteDesk-2.2.4-android-arm64-preview.apk
+adb install RemoteDesk-2.2.4-android-arm64-preview.apk
 ```
+
+Use `adb install -r` only when the new APK's signing certificate is compatible with the installed app and Android accepts its version code for an update. The public v2.2.2, v2.2.3, and v2.2.4 Android Previews use different signing certificates and cannot replace one another in place. Do not uninstall the existing app to work around a signature mismatch; uninstalling may erase local device profiles, pairing information, and preferences.
 
 </details>
 
