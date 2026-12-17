@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/ztmylv/remote-desk/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.2.3-0d9488?style=flat-square&labelColor=203445" alt="Latest Release v2.2.3" />
+    <img src="https://img.shields.io/badge/Release-v2.2.4-0d9488?style=flat-square&labelColor=203445" alt="Latest Release v2.2.4" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0ea5e9?style=flat-square&labelColor=203445&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-334155?style=flat-square&labelColor=203445&logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
@@ -48,8 +48,9 @@
 ## What's New in v2.2
 
 > [!IMPORTANT]
-> **RemoteDesk 2.2 (`v2.2.3`)** expands from a 3-OS desktop suite into a **5-platform native remote desktop ecosystem**, pairing native mobile controllers with deep cross-platform reliability hardening.
+> **RemoteDesk 2.2 (`v2.2.4`)** expands from a 3-OS desktop suite into a **5-platform native remote desktop ecosystem**, pairing native mobile controllers with deep cross-platform reliability hardening.
 >
+> - **`v2.2.4` Windows privacy and video fixes**. Update the host to check privacy curtain coverage in physical pixels when enabled and when display settings change. Update the controller to exclude decoder padding that could appear as a green strip at the bottom of the stream.
 > - **`v2.2.3` Mobile Controls Overhaul & Privacy Cursor Fix**:
 >   - **Tablet-Style Touch Mode & Unified Mobile Gesture Engine (iOS / Android)**: Rebuilt the cross-platform touch gesture engine, viewport transforms, and inertial two-finger scrolling with a new tablet-style touch mode for smoother tapping, dragging, right-click, and zoom/pan.
 >   - **Edge-Hugging Floating Capsule & 4-Edge Adaptive Drawer**: Supports horizontal/vertical edge docking, auto-slimming into a low-profile idle handle, and 4-edge adaptive drawer expansion.
@@ -198,15 +199,15 @@ For deeper protocol and networking specifications, see [v2.0 Architecture Design
 
 ## Quick Start & Downloads
 
-Download the latest `v2.2.3` binaries from [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest):
+Download the latest `v2.2.4` binaries from [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest):
 
-| Platform | Package Filename (`v2.2.3`) | Download & Guide |
+| Platform | Package Filename (`v2.2.4`) | Download & Guide |
 | --- | --- | --- |
 | **Windows 10/11 (`x64`)** | `RemoteDesk.Windows-win-Setup.exe` | [Direct Installer](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) · [All Assets](https://github.com/ztmylv/remote-desk/releases/latest) |
-| **macOS 13+ (`Universal2`)** | `RemoteDesk-2.2.3-macos-universal.dmg` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS Guide (ZH)](docs/macos-support-guide.md) |
-| **Ubuntu LTS (`amd64`)** | `remotedesk_2.2.3_ubuntu24.04_amd64.deb` / `remotedesk_2.2.3_ubuntu22.04_amd64.deb` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
-| **iOS / iPadOS 16+ (`arm64`)** | `RemoteDesk-2.2.3-ios-arm64-unsigned.ipa` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS Guide (ZH)](docs/ios-support-guide.md) |
-| **Android 10+ (`arm64-v8a`, Preview)** | `RemoteDesk-2.2.3-android-arm64-preview.apk` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Android Guide (ZH)](docs/android-support-guide.md) |
+| **macOS 13+ (`Universal2`)** | `RemoteDesk-2.2.4-macos-universal.dmg` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS Guide (ZH)](docs/macos-support-guide.md) |
+| **Ubuntu LTS (`amd64`)** | `remotedesk_2.2.4_ubuntu24.04_amd64.deb` / `remotedesk_2.2.4_ubuntu22.04_amd64.deb` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
+| **iOS / iPadOS 16+ (`arm64`)** | `RemoteDesk-2.2.4-ios-arm64-unsigned.ipa` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS Guide (ZH)](docs/ios-support-guide.md) |
+| **Android 10+ (`arm64-v8a`, Preview)** | `RemoteDesk-2.2.4-android-arm64-preview.apk` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Android Guide (ZH)](docs/android-support-guide.md) |
 
 <details>
 <summary><strong>Platform Install Guides (Ubuntu · macOS · iOS · Android)</strong></summary>
@@ -215,20 +216,20 @@ Download the latest `v2.2.3` binaries from [GitHub Releases](https://github.com/
 Self-contained `.deb` package—no pre-installed .NET Runtime required:
 ```bash
 sudo apt-get update
-# For Ubuntu 22.04 LTS, replace with remotedesk_2.2.3_ubuntu22.04_amd64.deb
-sudo apt-get install -y ./remotedesk_2.2.3_ubuntu24.04_amd64.deb
+# For Ubuntu 22.04 LTS, replace with remotedesk_2.2.4_ubuntu22.04_amd64.deb
+sudo apt-get install -y ./remotedesk_2.2.4_ubuntu24.04_amd64.deb
 sudo systemctl enable --now remotedesk-agent.service
 ```
 Or use the repository helper script (auto-installs clipboard tools and enables `systemd`):
 ```bash
-bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.3_ubuntu24.04_amd64.deb --enable-service
+bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.4_ubuntu24.04_amd64.deb --enable-service
 ```
 
 #### macOS 13+ Universal2 (`arm64` + `x86_64`)
-Drag `RemoteDesk.app` from `RemoteDesk-2.2.3-macos-universal.dmg` into `/Applications`, or install with `launchd` daemon setup:
+Drag `RemoteDesk.app` from `RemoteDesk-2.2.4-macos-universal.dmg` into `/Applications`, or install with `launchd` daemon setup:
 ```bash
 # Option 1: Install from .dmg and register launchd background daemons
-bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.3-macos-universal.dmg --enable-service
+bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.4-macos-universal.dmg --enable-service
 
 # Option 2: Clear quarantine attribute if opening an unnotarized build directly
 xattr -dr com.apple.quarantine /Applications/RemoteDesk.app
@@ -236,7 +237,7 @@ open /Applications/RemoteDesk.app
 ```
 
 #### iOS / iPadOS 16+ Unsigned `.ipa` (AltStore · SideStore · Sideloadly · TrollStore)
-1. Download `RemoteDesk-2.2.3-ios-arm64-unsigned.ipa` (optional verify: `shasum -a 256 -c RemoteDesk-2.2.3-ios-arm64-unsigned.ipa.sha256`).
+1. Download `RemoteDesk-2.2.4-ios-arm64-unsigned.ipa` (optional verify: `shasum -a 256 -c RemoteDesk-2.2.4-ios-arm64-unsigned.ipa.sha256`).
 2. Install via your preferred sideloading tool:
    - **AltStore / SideStore**: Import the `.ipa` into the Files app, tap **My Apps -> `+`**, and install (zero `.appex` extensions; consumes only 1 free Apple ID app slot).
    - **Sideloadly**: Drag the `.ipa` into Sideloadly over USB/Wi-Fi, sign with your Apple ID, and click **Start**.
@@ -244,9 +245,9 @@ open /Applications/RemoteDesk.app
 3. For AltStore / SideStore / Sideloadly, trust your certificate in **Settings -> General -> VPN & Device Management**, enable **Settings -> Privacy & Security -> Developer Mode**, and allow **Local Network** access when prompted.
 
 #### Android 10+ Preview `.apk` (`arm64-v8a`)
-Download `RemoteDesk-2.2.3-android-arm64-preview.apk` (CI-signed and ready to install directly on-device) or install via ADB:
+Download `RemoteDesk-2.2.4-android-arm64-preview.apk` (CI-signed and ready to install directly on-device) or install via ADB:
 ```bash
-adb install -r RemoteDesk-2.2.3-android-arm64-preview.apk
+adb install -r RemoteDesk-2.2.4-android-arm64-preview.apk
 ```
 
 </details>
@@ -327,7 +328,7 @@ dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 # Run sync server unit tests
 python -m unittest discover -s server/sync -p "test_*.py" -v
 
-# Package Windows x64 installer and Velopack feed (outputs to artifacts/releases/2.2.3)
+# Package Windows x64 installer and Velopack feed (outputs to artifacts/releases/2.2.4)
 .\packaging\build.ps1
 ```
 
@@ -381,7 +382,7 @@ Requires **macOS 15 + Xcode 16+** and `rustup target add aarch64-apple-ios`:
 # Dry-run validate Xcode project generator (works on Windows/Linux/macOS)
 python3 packaging/ios/generate_xcodeproj.py --dry-run
 
-# Build static StreamCore + EasyTier libs and package dist/ios/RemoteDesk-2.2.3-ios-arm64-unsigned.ipa
+# Build static StreamCore + EasyTier libs and package dist/ios/RemoteDesk-2.2.4-ios-arm64-unsigned.ipa
 bash packaging/ios/build_ios_unsigned_ipa.sh
 ```
 
@@ -393,7 +394,7 @@ bash packaging/ios/build_ios_unsigned_ipa.sh
 Requires **JDK 17**, **Android SDK 35 / NDK 27.2.12479018 / CMake 3.22.1**, `protoc`, and `rustup target add aarch64-linux-android`:
 
 ```bash
-# Fetch native deps, compile libeasytier_ffi.so + JNI StreamCore, run unit tests, and package dist/android/RemoteDesk-2.2.3-android-arm64-preview.apk
+# Fetch native deps, compile libeasytier_ffi.so + JNI StreamCore, run unit tests, and package dist/android/RemoteDesk-2.2.4-android-arm64-preview.apk
 bash packaging/android/build_android_apk.sh
 ```
 
@@ -416,5 +417,5 @@ RemoteDesk is open-source software licensed under the **GNU General Public Licen
 ---
 
 <p align="center">
-  <strong>RemoteDesk 2.2 (v2.2.3)</strong> · Built for Windows, macOS, Ubuntu, iOS &amp; Android · <a href="README.md">中文文档</a>
+  <strong>RemoteDesk 2.2 (v2.2.4)</strong> · Built for Windows, macOS, Ubuntu, iOS &amp; Android · <a href="README.md">中文文档</a>
 </p>

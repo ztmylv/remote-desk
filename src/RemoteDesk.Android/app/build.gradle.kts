@@ -11,7 +11,7 @@ fun resolveAppVersionName(): String {
     val raw = when {
         !propVer.isNullOrEmpty() -> propVer
         !envVer.isNullOrEmpty() -> envVer
-        else -> "2.2.3"
+        else -> "2.2.4"
     }
     return raw.removePrefix("v")
 }
@@ -24,7 +24,7 @@ fun resolveAppVersionCode(versionName: String): Int {
     val parts = numericPart.split(".").mapNotNull { it.toIntOrNull() }
     val major = parts.getOrElse(0) { 2 }
     val minor = parts.getOrElse(1) { 2 }
-    val patch = parts.getOrElse(2) { 3 }
+    val patch = parts.getOrElse(2) { 4 }
     return (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
 }
 

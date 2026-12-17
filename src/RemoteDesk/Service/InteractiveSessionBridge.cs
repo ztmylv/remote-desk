@@ -368,6 +368,11 @@ internal sealed class PrivacyCurtainController : IDisposable
     private const int WmNcHitTest = 0x0084;
     private const int WmMouseActivate = 0x0021;
     private const int WmDisplayChange = 0x007E;
+    private const int WmDpiChanged = 0x02E0;
+    private const int SmXVirtualScreen = 76, SmYVirtualScreen = 77;
+    private const int SmCxVirtualScreen = 78, SmCyVirtualScreen = 79;
+    private const uint SwpNoActivate = 0x0010;
+    private static readonly IntPtr HwndTopmost = new(-1);
     private const int WmHotkey = 0x0312;
     private const int EscapeHotkeyId = 0x5244;
     private const uint ModAlt = 0x0001;
@@ -424,8 +429,17 @@ internal sealed class PrivacyCurtainController : IDisposable
         if (!_disposed && IsEnabled)
             _dispatcher.BeginInvoke(() =>
             {
-                if (_curtainWindow is { } win)
+                if (!IsEnabled || _curtainWindow is not { } win)
+                    return;
+                try
+                {
                     SyncVirtualBounds(win);
+                }
+                catch (InvalidOperationException)
+                {
+                    // Never leave a partial curtain reporting that privacy is active.
+                    DisableOnUiThread();
+                }
             });
     }
 
@@ -467,8 +481,8 @@ internal sealed class PrivacyCurtainController : IDisposable
             }
 
             var win = _curtainWindow;
-            SyncVirtualBounds(win);
             var hwnd = new WindowInteropHelper(win).EnsureHandle();
+            SyncVirtualBounds(win);
             // Keep the hit-test hook even when another application owns Ctrl+Alt+End.
             if (_curtainHwndSource is null)
             {
@@ -483,6 +497,7 @@ internal sealed class PrivacyCurtainController : IDisposable
                 win.Show();
                 // WPF may rewrite extended styles when the HWND first becomes visible.
                 ConfigureCurtain(hwnd);
+                SyncVirtualBounds(win);
             }
             // Best-effort hide DWM hardware cursor sprite on the physical display;
             // process-lifetime scoped by Magnification API and never blocks the curtain.
@@ -563,10 +578,17 @@ internal sealed class PrivacyCurtainController : IDisposable
 
     private static void SyncVirtualBounds(Window win)
     {
-        win.Left = SystemParameters.VirtualScreenLeft;
-        win.Top = SystemParameters.VirtualScreenTop;
-        win.Width = SystemParameters.VirtualScreenWidth;
-        win.Height = SystemParameters.VirtualScreenHeight;
+        // The bridge is PerMonitorV2. Keep the virtual desktop and HWND in the same
+        // pixel space, including negative origins on mixed-DPI desktops.
+        var hwnd = new WindowInteropHelper(win).Handle;
+        int x = GetSystemMetrics(SmXVirtualScreen), y = GetSystemMetrics(SmYVirtualScreen);
+        int width = GetSystemMetrics(SmCxVirtualScreen), height = GetSystemMetrics(SmCyVirtualScreen);
+        if (width <= 0 || height <= 0 ||
+            !SetWindowPos(hwnd, HwndTopmost, x, y, width, height, SwpNoActivate) ||
+            !GetWindowRect(hwnd, out var bounds) ||
+            bounds.Left != x || bounds.Top != y || bounds.Right != x + width || bounds.Bottom != y + height ||
+            !GetClientRect(hwnd, out var client) || client.Right != width || client.Bottom != height)
+            throw new InvalidOperationException("防窥遮罩未能完整覆盖虚拟桌面。");
     }
 
     private void InstallEscapeHook()
@@ -633,7 +655,7 @@ internal sealed class PrivacyCurtainController : IDisposable
             handled = true;
             return msg == WmNcHitTest ? (IntPtr)(-1) : (IntPtr)3; // HTTRANSPARENT / MA_NOACTIVATE
         }
-        if (msg == WmDisplayChange)
+        if (msg is WmDisplayChange or WmDpiChanged)
             SyncBounds();
         if (msg == WmHotkey && wParam == (IntPtr)EscapeHotkeyId && IsEnabled)
         {
@@ -681,6 +703,24 @@ internal sealed class PrivacyCurtainController : IDisposable
 
     [DllImport("user32.dll")]
     private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hwnd, out Rect bounds);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr hwnd, out Rect bounds);
 
     [DllImport("user32.dll")]
     private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);

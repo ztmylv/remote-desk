@@ -71,7 +71,7 @@ if [[ -z "$VERSION" ]]; then
     VERSION="$(head -n 1 <<< "$VER_MATCHES" | tr -d '[:space:]\r')"
   fi
   if [[ -z "$VERSION" ]]; then
-    VERSION="2.2.3"
+    VERSION="2.2.4"
   fi
 fi
 

@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/ztmylv/remote-desk/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.2.3-0ea5e9?labelColor=203445&style=flat-square" alt="Latest Release v2.2.3" />
+    <img src="https://img.shields.io/badge/Release-v2.2.4-0ea5e9?labelColor=203445&style=flat-square" alt="Latest Release v2.2.4" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0284c7?labelColor=203445&style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-38bdf8?labelColor=203445&style=flat-square&logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
@@ -52,8 +52,9 @@
 ## v2.2 重磅更新
 
 > [!IMPORTANT]
-> **RemoteDesk 2.2（最新构建 `v2.2.3`）** 正式迈入桌面 + 移动五端原生时代，完整覆盖 **Windows / macOS / Ubuntu / iOS / Android**，并完成多项底层工程硬化：
+> **RemoteDesk 2.2（最新构建 `v2.2.4`）** 正式迈入桌面 + 移动五端原生时代，完整覆盖 **Windows / macOS / Ubuntu / iOS / Android**，并完成多项底层工程硬化：
 >
+> - **`v2.2.4` Windows 防窥与画面修复**。被控端在开启防窥和显示设置变化时按物理像素校验遮罩覆盖范围。控制端只显示解码帧的有效区域，避免画面底部出现绿色填充条。两项修复分别需要更新被控端和控制端。
 > - **`v2.2.3` 移动端操控革新与防窥强化**：
 >   - **平板式触控模式与统一手势引擎（iOS / Android）**：重构移动端统一手势状态机、视口变换与双指惯性滚动，新增平板式触控模式，点击、拖拽、右键与缩放平移更顺滑跟手；
 >   - **四边贴合悬浮胶囊与自适应抽屉**：支持横竖屏贴边悬浮、闲置自动收窄为贴边细手柄与四边自适应抽屉展开，减少画面遮挡；
@@ -195,23 +196,23 @@ flowchart LR
 
 ## 快速上手与全平台下载
 
-### 全平台安装包（`v2.2.3`）
+### 全平台安装包（`v2.2.4`）
 
 | 平台 | 最新版本发行文件 | 下载与文档入口 | 说明 |
 | --- | --- | --- | --- |
 | **Windows x64** | `RemoteDesk.Windows-win-Setup.exe` | [直接下载](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) | Velopack 一键安装包，含 `RemoteDeskAgent` 守护、D3D11VA 硬解内核与自动更新源（含 `.sha256`） |
-| **macOS Universal2** | `RemoteDesk-2.2.3-macos-universal.dmg` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) | 原生 `arm64 + x86_64` 通用镜像（含 `.zip` 与 `.sha256`） |
-| **Ubuntu LTS x64** | `remotedesk_2.2.3_ubuntu24.04_amd64.deb`<br />`remotedesk_2.2.3_ubuntu22.04_amd64.deb` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) | 自包含 `.deb`（兼容 Ubuntu 22.04 / 24.04 / 26.04 LTS） |
-| **iOS / iPadOS arm64** | `RemoteDesk-2.2.3-ios-arm64-unsigned.ipa` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) | 未签名 `.ipa`（支持 AltStore / SideStore / Sideloadly / TrollStore） |
-| **Android arm64**（测试版） | `RemoteDesk-2.2.3-android-arm64-preview.apk` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) | CI 已签名 APK（Android 10+，`arm64-v8a`，支持直接安装或 ADB） |
+| **macOS Universal2** | `RemoteDesk-2.2.4-macos-universal.dmg` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) | 原生 `arm64 + x86_64` 通用镜像（含 `.zip` 与 `.sha256`） |
+| **Ubuntu LTS x64** | `remotedesk_2.2.4_ubuntu24.04_amd64.deb`<br />`remotedesk_2.2.4_ubuntu22.04_amd64.deb` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) | 自包含 `.deb`（兼容 Ubuntu 22.04 / 24.04 / 26.04 LTS） |
+| **iOS / iPadOS arm64** | `RemoteDesk-2.2.4-ios-arm64-unsigned.ipa` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) | 未签名 `.ipa`（支持 AltStore / SideStore / Sideloadly / TrollStore） |
+| **Android arm64**（测试版） | `RemoteDesk-2.2.4-android-arm64-preview.apk` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) | CI 已签名 APK（Android 10+，`arm64-v8a`，支持直接安装或 ADB） |
 
 <details>
 <summary>Ubuntu 22.04 / 24.04 / 26.04 LTS 快速安装命令</summary>
 
 ```bash
 sudo apt-get update
-# Ubuntu 24.04 / 26.04 LTS（Ubuntu 22.04 请替换为 remotedesk_2.2.3_ubuntu22.04_amd64.deb）
-sudo apt-get install -y ./remotedesk_2.2.3_ubuntu24.04_amd64.deb
+# Ubuntu 24.04 / 26.04 LTS（Ubuntu 22.04 请替换为 remotedesk_2.2.4_ubuntu22.04_amd64.deb）
+sudo apt-get install -y ./remotedesk_2.2.4_ubuntu24.04_amd64.deb
 sudo systemctl enable --now remotedesk-agent.service
 ```
 
@@ -224,7 +225,7 @@ sudo systemctl enable --now remotedesk-agent.service
 
 ```bash
 # 方式 1：从已下载的 Universal2 .dmg 一键安装应用、CLI 与 launchd 守护服务
-bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.3-macos-universal.dmg --enable-service
+bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.4-macos-universal.dmg --enable-service
 
 # 方式 2：若直接拖拽到 /Applications 安装未公证版本，首次运行请移除隔离属性
 xattr -dr com.apple.quarantine /Applications/RemoteDesk.app
@@ -238,7 +239,7 @@ open /Applications/RemoteDesk.app
 <details>
 <summary>iOS / iPadOS 16+ 未签名 .ipa 自签与安装步骤</summary>
 
-1. 从 [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) 下载 `RemoteDesk-2.2.3-ios-arm64-unsigned.ipa`。
+1. 从 [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) 下载 `RemoteDesk-2.2.4-ios-arm64-unsigned.ipa`。
 2. 选择任意安装工具安装至设备（无需付费 Apple 开发者账号）：
    - **AltStore / SideStore**：导入「文件」App 后在 **My Apps → `+`** 选择 `.ipa`（支持 Wi-Fi 自动续签）。
    - **Sideloadly**：USB 连接设备后拖入 `.ipa` 并输入 Apple ID 点击 **Start**。
@@ -254,11 +255,11 @@ open /Applications/RemoteDesk.app
 
 ```bash
 # 可选：校验文件完整性
-sha256sum -c RemoteDesk-2.2.3-android-arm64-preview.apk.sha256
+sha256sum -c RemoteDesk-2.2.4-android-arm64-preview.apk.sha256
 
 # 方式 1：直接传至手机/平板点击安装（按提示开启「允许安装未知应用」）
 # 方式 2：通过 ADB 覆盖安装
-adb install -r RemoteDesk-2.2.3-android-arm64-preview.apk
+adb install -r RemoteDesk-2.2.4-android-arm64-preview.apk
 ```
 
 详细说明见 [Android 支持与使用指南](docs/android-support-guide.md)。
@@ -344,7 +345,7 @@ dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 # 运行同步服务端单元测试（需要 Python 3.12+）
 python -m unittest discover -s server/sync -p "test_*.py" -v
 
-# 生成 Windows x64 安装包与 Velopack 更新文件（输出至 artifacts/releases/2.2.3）
+# 生成 Windows x64 安装包与 Velopack 更新文件（输出至 artifacts/releases/2.2.4）
 .\packaging\build.ps1
 ```
 
@@ -378,7 +379,7 @@ bash native/build_streamcore_linux.sh
 # 2. 运行跨平台检查套件
 dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 
-# 3. 打包 Ubuntu amd64 .deb 安装包（输出至 artifacts/releases/2.2.3/）
+# 3. 打包 Ubuntu amd64 .deb 安装包（输出至 artifacts/releases/2.2.4/）
 bash packaging/linux/build-deb.sh
 ```
 
@@ -444,5 +445,5 @@ bash packaging/android/build_android_apk.sh
 | [`Velopack`](https://github.com/velopack/velopack) | Windows 客户端安装包与增量热更新框架 | MIT |
 
 <p align="center">
-  <sub>RemoteDesk 2.2 (v2.2.3) · Built for high-refresh, zero-config cross-platform remote desktop across Windows, macOS, Ubuntu, iOS, and Android.</sub>
+  <sub>RemoteDesk 2.2 (v2.2.4) · Built for high-refresh, zero-config cross-platform remote desktop across Windows, macOS, Ubuntu, iOS, and Android.</sub>
 </p>

@@ -59,7 +59,7 @@ cbuffer Params : register(b0) {
     int hdrMode;      // 0=SDR, 1=HDR10 passthrough, 2=HDR10->SDR tonemap
     float sharpness;  // 0..1
     float is10Bit;    // 1.0 for P010/Y410, 0.0 for NV12/AYUV
-    float2 _pad;
+    float2 texOrigin;
 };
 
 float3 HdrPqToLinear(float3 pq) {
@@ -86,8 +86,8 @@ float3 AcesFilm(float3 x) {
 }
 
 float3 SampleRgb(float2 rawUv) {
-    float2 maxUv = max(texScale - 0.5 * invTexSize, 0.5 * invTexSize);
-    float2 uv = clamp(rawUv, 0.5 * invTexSize, maxUv);
+    float2 maxUv = texOrigin + texScale;
+    float2 uv = clamp(rawUv, texOrigin + 0.5 * invTexSize, maxUv - 0.5 * invTexSize);
 
     float y = 0.0;
     float cb = 0.5;
@@ -95,7 +95,9 @@ float3 SampleRgb(float2 rawUv) {
 
     if (formatMode == 0 || formatMode == 1) {
         y = texY.SampleLevel(samLinear, uv, 0).r;
-        float2 uvSample = texUV.SampleLevel(samLinear, uv, 0).rg;
+        // A 4:2:0 chroma texel spans two luma pixels in each direction.
+        float2 chromaUv = clamp(rawUv, texOrigin + invTexSize, maxUv - invTexSize);
+        float2 uvSample = texUV.SampleLevel(samLinear, chromaUv, 0).rg;
         cb = uvSample.x;
         cr = uvSample.y;
     } else if (formatMode == 2) {
@@ -159,7 +161,7 @@ float3 SampleRgb(float2 rawUv) {
 }
 
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    float2 baseUv = uv * texScale;
+    float2 baseUv = texOrigin + uv * texScale;
     float3 c = SampleRgb(baseUv);
 
     if (sharpness > 0.001) {
@@ -193,8 +195,8 @@ struct ShaderParamsCB {
     int hdrMode;
     float sharpness;
     float is10Bit;
-    float pad0;
-    float pad1;
+    float texOriginX;
+    float texOriginY;
 };
 
 static_assert(sizeof(ShaderParamsCB) == 48, "ShaderParamsCB must be 16-byte aligned");
@@ -205,6 +207,10 @@ struct VideoState {
     int viewportH = 720;
     int streamW = 1920;
     int streamH = 1080;
+    // MF buffers can include alignment padding outside the negotiated picture.
+    int codedW = 1920;
+    int codedH = 1080;
+    RECT visible{0, 0, 1920, 1080};
     int redrawRate = 60;
     int videoFormat = VIDEO_FORMAT_H264;
     bool preferHw = true;
@@ -443,8 +449,8 @@ bool CreateBackBufferAndVp(VideoState& s) {
     if (s.videoDevice && s.videoContext) {
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
         desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-        desc.InputWidth = static_cast<UINT>((std::max)(16, s.streamW));
-        desc.InputHeight = static_cast<UINT>((std::max)(16, s.streamH));
+        desc.InputWidth = static_cast<UINT>((std::max)(16, s.codedW));
+        desc.InputHeight = static_cast<UINT>((std::max)(16, s.codedH));
         desc.OutputWidth = static_cast<UINT>((std::max)(16, s.viewportW));
         desc.OutputHeight = static_cast<UINT>((std::max)(16, s.viewportH));
         desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
@@ -686,6 +692,37 @@ bool TryCreateDecoderMft(VideoState& s, const GUID& subtype, const GUID* enumOut
     return ok;
 }
 
+void UpdateDecoderLayout(VideoState& s) {
+    ComPtr<IMFMediaType> type;
+    UINT32 w = 0, h = 0;
+    if (FAILED(s.decoder->GetOutputCurrentType(0, &type)) ||
+        FAILED(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &w, &h)) ||
+        !w || !h || w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+        return;
+    }
+
+    const bool resized = w != static_cast<UINT32>(s.codedW) || h != static_cast<UINT32>(s.codedH);
+    s.codedW = static_cast<int>(w);
+    s.codedH = static_cast<int>(h);
+    // Some MFTs omit the aperture or repeat the entire padded frame. Moonlight
+    // negotiates the visible size at setup (e.g. 2160 lines in a 2176-line buffer).
+    s.visible = {0, 0, std::min(s.streamW, s.codedW), std::min(s.streamH, s.codedH)};
+    for (const auto& key : {MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_GEOMETRIC_APERTURE}) {
+        MFVideoArea area{};
+        UINT32 size = 0;
+        if (FAILED(type->GetBlob(key, reinterpret_cast<BYTE*>(&area), sizeof(area), &size)) ||
+            size != sizeof(area)) continue;
+        const LONG x = area.OffsetX.value, y = area.OffsetY.value;
+        const LONG width = area.Area.cx, height = area.Area.cy;
+        if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
+            width > s.codedW - x || height > s.codedH - y ||
+            (width == s.codedW && height == s.codedH)) continue;
+        s.visible = {x, y, x + width, y + height};
+        break;
+    }
+    if (resized) CreateBackBufferAndVp(s);
+}
+
 bool InitDecoder(VideoState& s) {
     GUID subtype = FormatToMfSubtype(s.videoFormat);
     auto desiredOutputs = BuildDesiredOutputSubtypes(s.videoFormat);
@@ -858,7 +895,7 @@ bool RenderWithShader(VideoState& s, ID3D11Texture2D* srcTex, const D3D11_TEXTUR
     s.d3dContext->ClearRenderTargetView(rtv, clearColor);
 
     RECT dstRect{};
-    ComputeLetterboxRect(s.viewportW, s.viewportH, s.streamW, s.streamH, dstRect);
+    ComputeLetterboxRect(s.viewportW, s.viewportH, s.visible.right - s.visible.left, s.visible.bottom - s.visible.top, dstRect);
 
     D3D11_VIEWPORT vp{};
     vp.TopLeftX = static_cast<FLOAT>(dstRect.left);
@@ -870,10 +907,12 @@ bool RenderWithShader(VideoState& s, ID3D11Texture2D* srcTex, const D3D11_TEXTUR
     s.d3dContext->RSSetViewports(1, &vp);
 
     ShaderParamsCB cb{};
-    cb.texScaleX = static_cast<float>((std::min)(static_cast<UINT>(s.streamW), srcDesc.Width)) / static_cast<float>((std::max)(1u, srcDesc.Width));
-    cb.texScaleY = static_cast<float>((std::min)(static_cast<UINT>(s.streamH), srcDesc.Height)) / static_cast<float>((std::max)(1u, srcDesc.Height));
     cb.invTexW = 1.0f / static_cast<float>((std::max)(1u, srcDesc.Width));
     cb.invTexH = 1.0f / static_cast<float>((std::max)(1u, srcDesc.Height));
+    cb.texOriginX = s.visible.left * cb.invTexW;
+    cb.texOriginY = s.visible.top * cb.invTexH;
+    cb.texScaleX = (s.visible.right - s.visible.left) * cb.invTexW;
+    cb.texScaleY = (s.visible.bottom - s.visible.top) * cb.invTexH;
     cb.formatMode = formatMode;
     cb.fullRange = s.fullColorRange ? 1 : 0;
     cb.colorSpace = s.hdrActive ? COLORSPACE_REC_2020 : s.activeColorSpace;
@@ -904,7 +943,7 @@ bool RenderWithShader(VideoState& s, ID3D11Texture2D* srcTex, const D3D11_TEXTUR
     return true;
 }
 
-bool RenderWithVideoProcessor(VideoState& s, ID3D11Texture2D* srcTex, const D3D11_TEXTURE2D_DESC& srcDesc, UINT subresourceIdx) {
+bool RenderWithVideoProcessor(VideoState& s, ID3D11Texture2D* srcTex, UINT subresourceIdx) {
     if (!s.swapChain || !s.backBufferRtv || !s.videoDevice || !s.videoContext || !s.videoProcessor || !s.vpEnum) {
         return false;
     }
@@ -976,9 +1015,9 @@ bool RenderWithVideoProcessor(VideoState& s, ID3D11Texture2D* srcTex, const D3D1
     const float clearColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
     s.d3dContext->ClearRenderTargetView(s.backBufferRtv.Get(), clearColor);
 
-    RECT srcRect{ 0, 0, static_cast<LONG>((std::min)(static_cast<UINT>(s.streamW), srcDesc.Width)), static_cast<LONG>((std::min)(static_cast<UINT>(s.streamH), srcDesc.Height)) };
+    const RECT& srcRect = s.visible;
     RECT dstRect{};
-    ComputeLetterboxRect(s.viewportW, s.viewportH, s.streamW, s.streamH, dstRect);
+    ComputeLetterboxRect(s.viewportW, s.viewportH, srcRect.right - srcRect.left, srcRect.bottom - srcRect.top, dstRect);
 
     s.videoContext->VideoProcessorSetStreamSourceRect(s.videoProcessor.Get(), 0, TRUE, &srcRect);
     s.videoContext->VideoProcessorSetStreamDestRect(s.videoProcessor.Get(), 0, TRUE, &dstRect);
@@ -1039,11 +1078,13 @@ bool RenderTextureToSwapChain(VideoState& s, ID3D11Texture2D* srcTex, UINT subre
 
     D3D11_TEXTURE2D_DESC srcDesc{};
     srcTex->GetDesc(&srcDesc);
+    if (s.visible.right > static_cast<LONG>(srcDesc.Width) ||
+        s.visible.bottom > static_cast<LONG>(srcDesc.Height)) return false;
 
     if (RenderWithShader(s, srcTex, srcDesc, subresourceIdx)) {
         return true;
     }
-    return RenderWithVideoProcessor(s, srcTex, srcDesc, subresourceIdx);
+    return RenderWithVideoProcessor(s, srcTex, subresourceIdx);
 }
 
 void GetCpuUploadLayout(const GUID& subtype, UINT texW, UINT texH, DXGI_FORMAT& outFmt, size_t& outTightRow, UINT& outTotalRows) {
@@ -1083,8 +1124,8 @@ bool RenderOutputSample(VideoState& s, IMFSample* sample) {
     }
 
     // CPU buffer upload fallback (software MFT)
-    UINT texW = static_cast<UINT>((std::max)(16, (s.streamW + 1) & ~1));
-    UINT texH = static_cast<UINT>((std::max)(16, (s.streamH + 1) & ~1));
+    UINT texW = static_cast<UINT>((std::max)(16, (s.codedW + 1) & ~1));
+    UINT texH = static_cast<UINT>((std::max)(16, (s.codedH + 1) & ~1));
     DXGI_FORMAT uploadFmt = DXGI_FORMAT_NV12;
     size_t tightRow = 0;
     UINT totalRows = 0;
@@ -1157,7 +1198,7 @@ bool DrainDecoderOutput(VideoState& s) {
             if (FAILED(MFCreateSample(&callerSample))) {
                 break;
             }
-            DWORD fallbackSize = static_cast<DWORD>(s.streamW * s.streamH * 4);
+            DWORD fallbackSize = static_cast<DWORD>(s.codedW * s.codedH * 4);
             ComPtr<IMFMediaBuffer> mb;
             if (FAILED(MFCreateMemoryBuffer(info.cbSize > 0 ? info.cbSize : fallbackSize, &mb))) {
                 break;
@@ -1177,15 +1218,7 @@ bool DrainDecoderOutput(VideoState& s) {
             GUID newSub = s.outputSubtype;
             if (SelectDecoderOutputType(s.decoder.Get(), s.videoFormat, newSub)) {
                 s.outputSubtype = newSub;
-            }
-            ComPtr<IMFMediaType> curOut;
-            if (SUCCEEDED(s.decoder->GetOutputCurrentType(0, &curOut))) {
-                UINT32 w = 0, h = 0;
-                if (SUCCEEDED(MFGetAttributeSize(curOut.Get(), MF_MT_FRAME_SIZE, &w, &h)) && w > 0 && h > 0) {
-                    s.streamW = static_cast<int>(w);
-                    s.streamH = static_cast<int>(h);
-                    CreateBackBufferAndVp(s);
-                }
+                UpdateDecoderLayout(s);
             }
             if (outBuf.pSample && !callerSample) outBuf.pSample->Release();
             continue;
@@ -1337,6 +1370,9 @@ int RdVideoSetup(int videoFormat, int width, int height, int redrawRate, HWND hw
     staged.videoFormat = videoFormat;
     staged.streamW = width;
     staged.streamH = height;
+    staged.codedW = width;
+    staged.codedH = height;
+    staged.visible = {0, 0, width, height};
     staged.redrawRate = redrawRate > 0 ? redrawRate : 60;
     staged.preferHw = (hardwareDecode != 0);
     staged.fullColorRange = (fullColorRange != 0);
@@ -1388,6 +1424,8 @@ int RdVideoSetup(int videoFormat, int width, int height, int redrawRate, HWND hw
         RdVideoCleanupLocked(staged);
         return -3;
     }
+
+    UpdateDecoderLayout(staged);
 
     // 3. Commit staged pipeline into g_video under lock.
     {
@@ -1543,8 +1581,8 @@ void RdVideoGetSnapshot(RdStreamStats* outStats) {
     outStats->decode_time_ms = g_video.lastDecodeMs;
     outStats->bitrate_kbps = g_video.lastBitrateKbps;
     outStats->dropped_frames = g_droppedFrames.load(std::memory_order_relaxed);
-    outStats->video_width = g_video.streamW;
-    outStats->video_height = g_video.streamH;
+    outStats->video_width = g_video.visible.right - g_video.visible.left;
+    outStats->video_height = g_video.visible.bottom - g_video.visible.top;
     outStats->active_codec = FormatToPrefCodec(g_video.videoFormat);
     outStats->hw_accelerated = g_video.hwAccelerated ? 1 : 0;
     outStats->active_bit_depth = (g_video.videoFormat & VIDEO_FORMAT_MASK_10BIT) ? 10 : 8;
