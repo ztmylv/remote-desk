@@ -58,12 +58,17 @@ shasum -a 256 -c RemoteDesk-2.2.4-android-arm64-preview.apk.sha256
 ### 2. 手机/平板直接安装
 1. 将 `RemoteDesk-<version>-android-arm64-preview.apk` 传至 Android 设备并点击打开。
 2. 若系统提示「不允许安装未知应用」，前往系统弹窗或 **设置 -> 应用 -> 特殊应用权限 -> 安装未知应用**，为当前文件管理器/浏览器开启权限。
-3. 点击 **安装** 即可完成（CI 构建的 APK 已签名，可直接安装运行，不会出现 `INSTALL_PARSE_FAILED_NO_CERTIFICATES`）。
+3. 首次安装时点击 **安装**（CI 发布的 APK 已签名）。如果设备上已有 Android Preview，请先确认下文的覆盖安装条件。
 
 ### 3. 通过 ADB 安装（开发或批量部署）
+
+全新安装时使用：
+
 ```bash
-adb install -r RemoteDesk-2.2.4-android-arm64-preview.apk
+adb install RemoteDesk-2.2.4-android-arm64-preview.apk
 ```
+
+仅在新 APK 与已安装版本的签名兼容、且版本号符合 Android 升级要求时，才使用 `adb install -r` 覆盖安装。公开发布的 v2.2.2、v2.2.3 和 v2.2.4 Android Preview 使用不同的签名，不能互相覆盖升级。不要为绕过签名错误而卸载旧版；卸载可能丢失本地设备配置、配对信息和偏好设置。
 
 ---
 
