@@ -7,12 +7,14 @@ import RemoteDeskCore
 public enum MobileSessionSheetKind: Identifiable, Equatable {
     case quality
     case clipboard
+    case privacy
     case help
 
     public var id: String {
         switch self {
         case .quality: return "quality"
         case .clipboard: return "clipboard"
+        case .privacy: return "privacy"
         case .help: return "help"
         }
     }
@@ -67,7 +69,11 @@ public final class MobileRemoteSessionController: ObservableObject {
     @Published public var isHudVisible: Bool
     @Published public var autoMatchResolution: Bool
     @Published public var clipboardSyncEnabled: Bool
-    @Published public var privacyEnabled: Bool = false
+    @Published private(set) var privacyEnabled: Bool?
+    @Published private(set) var privacyBusy = false
+    @Published private(set) var privacyMessage: String?
+    private var privacyWrite: Task<Void, Never>?
+    private var needsPrivacyCleanup = false
 
     @Published public var activeSheet: MobileSessionSheetKind?
     @Published public var pendingPowerAlertAction: (action: String, label: String)?
@@ -199,6 +205,9 @@ public final class MobileRemoteSessionController: ObservableObject {
     public func startOrReconnect(cancelExisting: Bool) {
         connectionGeneration += 1
         let gen = connectionGeneration
+        privacyEnabled = nil
+        privacyBusy = false
+        privacyMessage = nil
         connectTask?.cancel()
         cancelWatchdogs()
         clearStickyModifiers()
@@ -239,7 +248,8 @@ public final class MobileRemoteSessionController: ObservableObject {
         metalView?.session = nil
 
         let restoreNeeded = peerContext != nil && (displayOverrideApplied || displayApplyAttempted || autoMatchResolution)
-        let privacyWasOn = privacyEnabled
+        let disablePrivacy = needsPrivacyCleanup
+        let pendingWrite = privacyWrite
         let hadSync = syncLockAcquired
         let hadPeer = peerLockAcquired
         let cancelRemote = launchedRemoteStream
@@ -248,7 +258,7 @@ public final class MobileRemoteSessionController: ObservableObject {
         displayOverrideApplied = false
         displayApplyAttempted = false
         launchedRemoteStream = false
-        privacyEnabled = false
+        privacyEnabled = nil
 
         let pClient = peerClient
         let pCtx = peerContext
@@ -263,7 +273,8 @@ public final class MobileRemoteSessionController: ObservableObject {
             if cancelRemote, let gClient {
                 await gClient.cancelSession(host: host)
             }
-            if privacyWasOn, let pClient, let pCtx {
+            await pendingWrite?.value
+            if disablePrivacy, let pClient, let pCtx {
                 _ = await pClient.setPrivacyScreen(targetHost: host, agentPort: pCtx.agentPort, agentAuthKey: pCtx.agentAuthKey, enabled: false)
             }
             if restoreNeeded, let pClient, let pCtx {
@@ -599,6 +610,9 @@ public final class MobileRemoteSessionController: ObservableObject {
     private func cleanupAfterConnectFailure(cancelRemoteStream: Bool) async {
         cancelWatchdogs()
         heartbeatTimer?.invalidate()
+        privacyEnabled = nil
+        privacyBusy = false
+        privacyMessage = nil
         let old = activeSession
         activeSession = nil
         metalView?.session = nil
@@ -610,9 +624,10 @@ public final class MobileRemoteSessionController: ObservableObject {
             await gsClient.cancelSession(host: targetHost)
         }
         if let pClient = peerClient, let pCtx = peerContext {
-            if privacyEnabled {
-                privacyEnabled = false
-                _ = await pClient.setPrivacyScreen(targetHost: targetHost, agentPort: pCtx.agentPort, agentAuthKey: pCtx.agentAuthKey, enabled: false)
+            await privacyWrite?.value
+            if needsPrivacyCleanup {
+                let result = await pClient.setPrivacyScreen(targetHost: targetHost, agentPort: pCtx.agentPort, agentAuthKey: pCtx.agentAuthKey, enabled: false)
+                needsPrivacyCleanup = !result.ok || result.enabled
             }
             if displayOverrideApplied || displayApplyAttempted {
                 displayOverrideApplied = false
@@ -646,6 +661,9 @@ public final class MobileRemoteSessionController: ObservableObject {
                 self.connectionHealth = .healthy
                 self.statusDotColor = Color(hex: 0x30D158)
                 self.showStatusCard = false
+                if self.needsPrivacyCleanup || self.activeSheet == .privacy {
+                    self.refreshPrivacy()
+                }
                 self.metalView?.focusHardwareKeyboard()
                 let hint = self.isUsingDynamicIslandMode
                     ? "轻点灵动岛查看延迟，长按展开控制栏"
@@ -876,16 +894,61 @@ public final class MobileRemoteSessionController: ObservableObject {
         onSessionPrefsChanged?(autoMatchResolution, clipboardSyncEnabled)
     }
 
-    public func togglePrivacyScreen() async {
-        guard let pCtx = peerContext, let pClient = peerClient else { return }
-        let target = !privacyEnabled
-        let res = await pClient.setPrivacyScreen(targetHost: targetHost, agentPort: pCtx.agentPort, agentAuthKey: pCtx.agentAuthKey, enabled: target)
-        if res.ok {
-            privacyEnabled = res.enabled
-            showToast(res.enabled ? "已开启远程防窥黑屏" : "已关闭远程防窥黑屏")
-        } else {
-            showToast(res.message ?? "切换防窥黑屏失败")
+    func openPrivacySheet() {
+        activeSheet = .privacy
+        refreshPrivacy()
+    }
+
+    func refreshPrivacy() { updatePrivacy(target: nil) }
+
+    func setPrivacyScreen(_ enabled: Bool) { updatePrivacy(target: enabled) }
+
+    private func updatePrivacy(target: Bool?) {
+        guard let pCtx = peerContext, let pClient = peerClient, let session = activeSession,
+              !isClosing, !showStatusCard, !privacyBusy else { return }
+        let generation = connectionGeneration
+        let previousWrite = privacyWrite
+        if target == true { needsPrivacyCleanup = true }
+        privacyEnabled = nil
+        privacyBusy = true
+        privacyMessage = nil
+        // A submitted write must finish before disconnect sends the final disable.
+        let operation = Task { @MainActor [weak self] in
+            await previousWrite?.value
+            guard let self, !self.isStale(generation), self.activeSession === session else { return }
+            var failure: String?
+            if let target {
+                let result = await pClient.setPrivacyScreen(
+                    targetHost: self.targetHost, agentPort: pCtx.agentPort, agentAuthKey: pCtx.agentAuthKey, enabled: target
+                )
+                guard !self.isStale(generation), self.activeSession === session else { return }
+                if result.ok {
+                    self.privacyEnabled = result.enabled
+                    self.needsPrivacyCleanup = result.enabled
+                    self.privacyBusy = false
+                    return
+                }
+                failure = result.message ?? "切换防窥失败，请刷新状态。"
+            }
+
+            // Refresh and recovery after a lost response are both read-only.
+            let probe = await pClient.getDisplayState(
+                targetHost: self.targetHost, agentPort: pCtx.agentPort, agentAuthKey: pCtx.agentAuthKey
+            )
+            guard !self.isStale(generation), self.activeSession === session else { return }
+            let observed = probe.ok ? probe.display?.privacyEnabled : nil
+            self.privacyEnabled = observed
+            if let observed { self.needsPrivacyCleanup = observed }
+            if let failure, observed != target {
+                self.privacyMessage = failure
+            } else if !probe.ok {
+                self.privacyMessage = probe.error ?? "无法读取防窥状态，请重试。"
+            } else if observed == nil {
+                self.privacyMessage = "电脑未返回防窥状态，请勿假定屏幕已遮挡。"
+            }
+            self.privacyBusy = false
         }
+        if target != nil { privacyWrite = operation }
     }
 
     public func requestPowerAction(_ action: String, label: String) {
@@ -1396,12 +1459,16 @@ public struct RemoteSessionView: View {
                 }
             } else {
                 refreshInterfaceOrientation()
+                if controller.activeSheet == .privacy || controller.privacyEnabled == true {
+                    controller.refreshPrivacy()
+                }
             }
         }
         .onChange(of: isCapsuleExpanded) { expanded in
             resetIslandPressGestureState()
             if expanded {
                 controller.cancelActiveTouchInteraction()
+                if controller.privacyEnabled == true { controller.refreshPrivacy() }
                 hideIslandQuickStatus()
             }
         }
@@ -1424,6 +1491,8 @@ public struct RemoteSessionView: View {
                 IOSQualitySheet(controller: controller)
             case .clipboard:
                 IOSClipboardSheet(controller: controller)
+            case .privacy:
+                IOSPrivacySheet(controller: controller)
             case .help:
                 IOSHelpSheet()
             }
@@ -1970,9 +2039,17 @@ public struct RemoteSessionView: View {
                 }
             }
 
-            // Row 2: Sound, HUD, Clipboard, Privacy, Power, Help
+            // Row 2: Privacy, Sound, HUD, Clipboard, Power, Help
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
+                    Button {
+                        controller.openPrivacySheet()
+                    } label: {
+                        Label(controller.privacyEnabled == true ? "防窥中" : "防窥",
+                              systemImage: controller.privacyEnabled == true ? "eye.slash.fill" : "eye")
+                    }
+                    .buttonStyle(RDSessionControlButtonStyle(tone: controller.privacyEnabled == true ? .warning : .normal))
+
                     Button {
                         controller.toggleMute()
                     } label: {
@@ -1993,14 +2070,6 @@ public struct RemoteSessionView: View {
                         Label("剪贴板", systemImage: "doc.on.clipboard")
                     }
                     .buttonStyle(RDSessionControlButtonStyle(tone: controller.clipboardSyncEnabled && controller.hasPeerChannel ? .active : .normal))
-                    .disabled(!controller.hasPeerChannel)
-
-                    Button {
-                        Task { await controller.togglePrivacyScreen() }
-                    } label: {
-                        Label("防窥", systemImage: controller.privacyEnabled ? "eye.slash.fill" : "eye")
-                    }
-                    .buttonStyle(RDSessionControlButtonStyle(tone: controller.privacyEnabled ? .warning : .normal))
                     .disabled(!controller.hasPeerChannel)
 
                     powerMenuButton(fullWidth: false)
@@ -2106,6 +2175,16 @@ public struct RemoteSessionView: View {
                     }
 
                     sideDrawerButton(
+                        title: controller.privacyEnabled == true ? "防窥中" : "防窥",
+                        systemImage: controller.privacyEnabled == true ? "eye.slash.fill" : "eye",
+                        tone: controller.privacyEnabled == true ? .warning : .normal
+                    ) {
+                        controller.openPrivacySheet()
+                    }
+
+                    powerMenuButton(fullWidth: true)
+
+                    sideDrawerButton(
                         title: "键盘",
                         systemImage: "keyboard",
                         tone: controller.isImeKeyboardActive ? .active : .normal
@@ -2164,17 +2243,6 @@ public struct RemoteSessionView: View {
                     ) {
                         controller.activeSheet = .clipboard
                     }
-
-                    sideDrawerButton(
-                        title: "防窥",
-                        systemImage: controller.privacyEnabled ? "eye.slash.fill" : "eye",
-                        tone: controller.privacyEnabled ? .warning : .normal,
-                        disabled: !controller.hasPeerChannel
-                    ) {
-                        Task { await controller.togglePrivacyScreen() }
-                    }
-
-                    powerMenuButton(fullWidth: true)
 
                     sideDrawerButton(
                         title: "帮助",
@@ -3062,6 +3130,57 @@ private struct IOSQualitySheet: View {
             .font(.subheadline.weight(.medium))
             .rdGlassButton()
             .controlSize(.small)
+    }
+}
+
+// MARK: - Session Privacy Sheet
+
+private struct IOSPrivacySheet: View {
+    @ObservedObject var controller: MobileRemoteSessionController
+    @Environment(\.dismiss) private var dismiss
+
+    private var connected: Bool { controller.activeSession != nil && !controller.showStatusCard }
+
+    private var status: String {
+        guard connected else { return "未连接" }
+        if controller.privacyBusy { return "处理中…" }
+        guard let enabled = controller.privacyEnabled else { return "待确认" }
+        return enabled ? "已开启" : "已关闭"
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if controller.hasPeerChannel {
+                    Section {
+                        LabeledContent("防窥状态", value: status)
+                        if let message = controller.privacyMessage {
+                            Text(message).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Button("刷新") { controller.refreshPrivacy() }
+                    } footer: {
+                        Text("开启后，电脑的物理屏幕会变黑，手机仍可查看和操作桌面。")
+                    }
+                    Section {
+                        Button("开启防窥") { controller.setPrivacyScreen(true) }
+                            .disabled(controller.privacyEnabled == true)
+                        Button("关闭防窥") { controller.setPrivacyScreen(false) }
+                            .disabled(controller.privacyEnabled == false)
+                    }
+                } else {
+                    Text("此连接没有设备控制通道。请从同一账号的同步设备列表发起远控。")
+                }
+            }
+            .disabled(!connected || controller.privacyBusy)
+            .navigationTitle("电脑防窥")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

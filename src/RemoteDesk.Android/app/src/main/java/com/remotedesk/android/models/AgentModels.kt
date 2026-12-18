@@ -103,6 +103,7 @@ data class AgentDisplayStateDto(
     val supported: List<DisplayModeInfo>,
     val overrideActive: Boolean,
     val original: DisplayModeInfo? = null,
+    val privacyEnabled: Boolean? = null,
 )
 
 @Serializable

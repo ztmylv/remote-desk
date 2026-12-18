@@ -423,8 +423,8 @@ int RD_CALL rd_stream_start(const RdStreamConfig* config, const RdStreamCallback
         dr.stop = VideoStopCallback;
         dr.cleanup = VideoCleanupCallback;
         dr.submitDecodeUnit = VideoSubmitDecodeUnitCallback;
-#ifdef _WIN32
-        // Keep MF decode and potentially blocking DXGI Present off the UDP receive thread.
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        // Keep decode, GPU transfers and presentation off the UDP receive thread.
         // Moonlight owns the bounded frame queue and joins VideoDec on stop.
         dr.capabilities = 0;
 #else

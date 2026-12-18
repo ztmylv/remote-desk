@@ -50,9 +50,9 @@ flowchart LR
 
 ### 1. 校验文件完整性（可选）
 ```bash
-sha256sum -c RemoteDesk-2.2.5-android-arm64-preview.apk.sha256
+sha256sum -c RemoteDesk-2.2.6-android-arm64-preview.apk.sha256
 # macOS 可使用:
-shasum -a 256 -c RemoteDesk-2.2.5-android-arm64-preview.apk.sha256
+shasum -a 256 -c RemoteDesk-2.2.6-android-arm64-preview.apk.sha256
 ```
 
 ### 2. 手机/平板直接安装
@@ -62,7 +62,7 @@ shasum -a 256 -c RemoteDesk-2.2.5-android-arm64-preview.apk.sha256
 
 ### 3. 通过 ADB 安装（开发或批量部署）
 ```bash
-adb install RemoteDesk-2.2.5-android-arm64-preview.apk
+adb install RemoteDesk-2.2.6-android-arm64-preview.apk
 ```
 
 ### 4. 从旧预览版迁移及应用内更新
@@ -122,7 +122,9 @@ adb install RemoteDesk-2.2.5-android-arm64-preview.apk
 - **画质 / 帧率 / 编码器切换**：实时调整 `1080p60` / `1080p120` / `2K60` / `省流` / 自定义码率，以及 `Auto` / `H.264` / `HEVC` / `AV1` 编码与锐化强度
 - **音频静音 & HUD 监控**：开关远端声音，开启/关闭实时 FPS、码率、解码耗时与 RTT 延迟浮层
 - **双向剪贴板同步**：一键推送本机剪贴板文本至远端，或拉取远端剪贴板（内置 SHA-256 防回环去重）
-- **物理防窥黑屏 & 远程电源**：一键开关被控端物理防窥黑幕，或发起二次确认的远程锁屏 / 重启 / 关机
+- **电脑防窥**。从同一账号的同步设备列表连接 Windows 或 macOS 电脑后，展开胶囊，点「防窥」→「开启防窥」或「关闭防窥」。开启后电脑的物理屏幕变黑，远控画面仍可操作。手动添加的 Sunshine 连接没有设备控制通道。
+- **确认防窥状态**。电脑本地可按 Windows 的 `Ctrl+Alt+End` 或 macOS 的 `Cmd+Ctrl+Option+Esc` 紧急解除。点面板中的「刷新」只会查询状态。若显示「待确认」，请勿假定屏幕已遮挡，旧版电脑端可能需要更新。
+- **远程电源**。可锁屏、重启或关机，重启和关机需要二次确认。
 - **断开连接**：安全结束当前串流会话并恢复屏幕方向
 
 ### 4. 外接实体键盘与鼠标

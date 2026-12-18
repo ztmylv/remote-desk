@@ -50,7 +50,7 @@ flowchart LR
 
 可选在 macOS / Linux 验证文件完整性：
 ```bash
-shasum -a 256 -c RemoteDesk-2.2.5-ios-arm64-unsigned.ipa.sha256
+shasum -a 256 -c RemoteDesk-2.2.6-ios-arm64-unsigned.ipa.sha256
 ```
 
 ### 方式 1：AltStore（推荐，支持免费 Apple ID + Wi-Fi 自动续签）
@@ -137,7 +137,9 @@ shasum -a 256 -c RemoteDesk-2.2.5-ios-arm64-unsigned.ipa.sha256
 - **画质 / 帧率 / 编码器切换**：实时调整 `1080p60` / `1080p120` / `2K60` / `省流` / 自定义码率，以及 `Auto` / `H.264` / `HEVC` / `AV1` 编码与 Metal CAS 锐化强度
 - **音频静音 & HUD 监控**：开关远端声音，开启/关闭实时 FPS、码率、解码耗时与 RTT 延迟浮层
 - **双向剪贴板同步**：一键推送本机 `UIPasteboard` 文本至远端，或拉取远端剪贴板
-- **物理防窥黑屏 & 远程电源**：一键开关被控端物理防窥黑幕，或发起二次确认的远程锁屏 / 重启 / 关机
+- **电脑防窥**。从同一账号的同步设备列表连接 Windows 或 macOS 电脑后，展开胶囊，点「防窥」→「开启防窥」或「关闭防窥」。开启后电脑的物理屏幕变黑，远控画面仍可操作。手动添加的 Sunshine 连接没有设备控制通道。
+- **确认防窥状态**。电脑本地可按 Windows 的 `Ctrl+Alt+End` 或 macOS 的 `Cmd+Ctrl+Option+Esc` 紧急解除。点面板中的「刷新」只会查询状态。若显示「待确认」，请勿假定屏幕已遮挡，旧版电脑端可能需要更新。
+- **远程电源**。可锁屏、重启或关机，重启和关机需要二次确认。
 - **断开连接**：安全结束当前串流会话并恢复屏幕方向
 
 ### 4. 外接实体键盘与 iPad 妙控键盘 / 鼠标

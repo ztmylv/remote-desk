@@ -18,6 +18,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -28,6 +29,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
 
 class GameStreamClientPairingTest {
     @Rule
@@ -231,6 +236,27 @@ class GameStreamClientPairingTest {
     }
 
     @Test
+    fun serverInfo_tlsAlertDoesNotTriggerHttpOrPairing() = runBlocking {
+        val requests = mutableListOf<String>()
+        val alert = SSLException("Read error: TLSV1_ALERT_INTERNAL_ERROR")
+        val client = serverInfoClient { url ->
+            requests += url.scheme + url.encodedPath
+            throw alert
+        }
+        val failure = runCatching { client.pairWithPin("localhost", "1234") }.exceptionOrNull()
+        assertTrue(failure is RemoteDeskException.NetworkError && failure.message.orEmpty().contains("/serverinfo"))
+        assertTrue(generateSequence(failure) { it.cause }.any { it === alert })
+        assertEquals(listOf("https/serverinfo"), requests)
+    }
+
+    @Test
+    fun localSunshineProbe() = runBlocking {
+        assumeTrue("Requires a local Sunshine host", System.getenv("REMOTEDESK_TEST_LOCAL_SUNSHINE") == "1")
+        val client = GameStreamClient(GameStreamIdentity.loadOrCreate(tempFolder.newFolder()))
+        repeat(6) { assertEquals(0, client.getServerInfo("127.0.0.1").pairStatus) }
+    }
+
+    @Test
     fun serverInfo_httpsRejectionUsesHttpForMetadataOnly() = runBlocking {
         for (status in listOf(200, 401)) {
             val client = serverInfoClient { url ->
@@ -261,7 +287,7 @@ class GameStreamClientPairingTest {
     }
 
     @Test
-    fun serverInfo_closesTlsBeforeNextRequestEvenWhenServerAllowsKeepAlive() = runBlocking {
+    fun https_closesSocketAndPerformsFreshMutualTlsOnEveryRequest() = runBlocking {
         val identity = GameStreamIdentity.loadOrCreate(tempFolder.newFolder())
         val password = CharArray(0)
         val keys = KeyStore.getInstance("PKCS12").apply {
@@ -270,30 +296,46 @@ class GameStreamClientPairingTest {
         }
         val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         managers.init(keys, password)
-        val tls = SSLContext.getInstance("TLS").apply { init(managers.keyManagers, null, null) }
-        tls.serverSocketFactory.createServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        trust.init(keys)
+        val tls = SSLContext.getInstance("TLS").apply { init(managers.keyManagers, trust.trustManagers, null) }
+        (tls.serverSocketFactory.createServerSocket(0, 1, InetAddress.getByName("127.0.0.1")) as SSLServerSocket).use { server ->
+            // TLS 1.2 exposes the same session ID on both connections if the second handshake resumes.
+            server.enabledProtocols = arrayOf("TLSv1.2")
+            server.needClientAuth = true
             server.soTimeout = 5000
-            val http = identity.configureMtlsOkHttpBuilder(OkHttpClient.Builder())
+            val http = OkHttpClient.Builder()
                 .addInterceptor { chain ->
                     val req = chain.request()
                     chain.proceed(req.newBuilder().url(req.url.newBuilder().port(server.localPort).build()).build())
                 }.build()
             val client = GameStreamClient(identity, customClient = http)
-            repeat(2) {
+            val sessions = mutableSetOf<List<Byte>>()
+            suspend fun checkRequest(path: String, body: String, request: suspend () -> Unit) {
                 val closed = async(Dispatchers.IO) {
-                    server.accept().use { socket ->
+                    (server.accept() as SSLSocket).use { socket ->
                         socket.soTimeout = 3000
+                        socket.startHandshake()
+                        assertEquals(identity.certificate, socket.session.peerCertificates.single())
+                        assertTrue("Resumed mTLS session on $path", sessions.add(socket.session.id.toList()))
                         val input = socket.getInputStream().bufferedReader()
+                        assertTrue(input.readLine().startsWith("GET $path?"))
                         while (!input.readLine().isNullOrEmpty()) { /* consume headers */ }
-                        val body = "<root><PairStatus>1</PairStatus></root>"
                         socket.getOutputStream().write(
                             "HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n$body".toByteArray(),
                         )
                         input.read() == -1
                     }
                 }
-                assertEquals(1, client.getServerInfo("127.0.0.1").pairStatus)
+                request()
                 assertTrue(closed.await())
+            }
+
+            checkRequest("/serverinfo", "<root><PairStatus>1</PairStatus></root>") {
+                assertEquals(1, client.getServerInfo("127.0.0.1").pairStatus)
+            }
+            checkRequest("/applist", "<root><App><ID>1</ID><AppTitle>Desktop</AppTitle></App></root>") {
+                assertEquals("Desktop", client.getAppList("127.0.0.1").single().title)
             }
         }
     }

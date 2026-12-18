@@ -1,6 +1,5 @@
 using System.IO;
 using System.IO.Pipes;
-using System.Text;
 using System.Text.Json;
 
 namespace RemoteDesk;
@@ -57,7 +56,8 @@ internal static class AgentIpcClient
         CancellationToken ct = default)
     {
         var payloadJson = JsonSerializer.Serialize(new AgentSubmitLocalPinPayload(pin, clientName), JsonOptions);
-        var resp = await SendAsync(new AgentIpcRequest("submit_local_pin", payloadJson), ct, TimeSpan.FromSeconds(18)).ConfigureAwait(false);
+        // Sunshine can hold POST /api/pin for 20s after the credentials and pending-pairing probes.
+        var resp = await SendAsync(new AgentIpcRequest("submit_local_pin", payloadJson), ct, TimeSpan.FromSeconds(35)).ConfigureAwait(false);
         return resp.Ok
             ? (true, resp.PayloadJson ?? "Sunshine 已完成配对。")
             : (false, resp.Error ?? "本地配对失败。");
@@ -156,23 +156,22 @@ internal static class AgentIpcClient
 
     private static async Task<AgentIpcResponse> SendAsync(AgentIpcRequest request, CancellationToken ct, TimeSpan? readTimeout = null)
     {
+        const string missingReply = "未收到守护服务的完整响应，操作结果待确认。请先刷新状态。";
+        bool connected = false;
         try
         {
             using var pipe = new NamedPipeClientStream(".", AgentIpcConstants.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             connectCts.CancelAfter(ConnectTimeout);
             await pipe.ConnectAsync(connectCts.Token).ConfigureAwait(false);
+            connected = true;
 
             using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             ioCts.CancelAfter(readTimeout ?? ReadTimeout);
 
-            using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-            using var reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
-
-            await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions)).ConfigureAwait(false);
-            var payload = await reader.ReadToEndAsync(ioCts.Token).ConfigureAwait(false);
+            var payload = await JsonLinePipe.ExchangeAsync(pipe, JsonSerializer.Serialize(request, JsonOptions), ioCts.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(payload))
-                return new AgentIpcResponse(false, null, "守护服务未返回有效响应。");
+                return new AgentIpcResponse(false, null, missingReply);
 
             return JsonSerializer.Deserialize<AgentIpcResponse>(payload, JsonOptions)
                 ?? new AgentIpcResponse(false, null, "无法解析守护服务响应。");
@@ -183,7 +182,12 @@ internal static class AgentIpcClient
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return new AgentIpcResponse(false, null, "后台守护服务未运行或连接超时。");
+            return new AgentIpcResponse(false, null, connected ? missingReply : "后台守护服务未运行或连接超时。");
+        }
+        catch (IOException) when (connected)
+        {
+            ct.ThrowIfCancellationRequested();
+            return new AgentIpcResponse(false, null, missingReply);
         }
         catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
         {

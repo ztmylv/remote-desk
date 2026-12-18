@@ -206,7 +206,7 @@ public partial class MainWindow
     private bool isCheckingOrDownloadingUpdate;
 
     private string CurrentAppVersion =>
-        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.2.5";
+        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.2.6";
 
     private void InitializeEngineHub()
     {
@@ -264,13 +264,38 @@ public partial class MainWindow
         ShowStatus("已完成全部引擎状态重新检测。");
     }
 
+    private async Task FinishEngineInstallAsync(EngineCardViewModel card, string message)
+    {
+        card.EndInstall();
+        ClearManualOverrideIfEmptyOrMissing(card.Kind);
+        RefreshAllEngines();
+        if (card.Kind == EngineKind.Sunshine)
+        {
+            if (isSystemdDaemonActive)
+                await PushConfigToDaemonIfRunningAsync();
+            if (!settings.HostModeEnabled)
+                ShowStatus(message + "如需远程连接此电脑，请在「本机被控」开启「允许本机被控」。");
+            else if (ResolveSunshineExecutable() is { } exe)
+                await StartAndCheckSunshineAsync(exe, message);
+            else
+                ShowStatus(message + "未找到 Sunshine 可执行文件，请检查安装路径。", warning: true);
+        }
+        else
+        {
+            await RefreshEasyTierStatusAsync();
+            ShowStatus(message);
+        }
+        await RefreshHostStatusAsync();
+    }
+
     private async void InstallEngineFromGitHubClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: EngineKind kind } || !engineCardMap.TryGetValue(kind, out var card))
+        if (sender is not Button { DataContext: EngineCardViewModel card })
             return;
         if (!card.CanStartInstall)
             return;
 
+        var kind = card.Kind;
         card.BeginInstall("正在连接 GitHub 发布源…");
         ShowStatus($"正在一键安装 {card.DisplayName}，请稍候…");
 
@@ -278,20 +303,7 @@ public partial class MainWindow
         try
         {
             var result = await engineManager.InstallFromGitHubAsync(kind, settings.DownloadMirrorPrefix, progress);
-            card.EndInstall();
-            ClearManualOverrideIfEmptyOrMissing(kind);
-            RefreshAllEngines();
-            if (kind == EngineKind.Sunshine)
-            {
-                if (isSystemdDaemonActive)
-                    await PushConfigToDaemonIfRunningAsync();
-                else if (settings.HostModeEnabled && localHostPeerHost is not null && ResolveSunshineExecutable() is { } ssExe)
-                    await localHostPeerHost.EnsureProvisionedAndStartedAsync(ssExe);
-            }
-            await RefreshHostStatusAsync();
-            if (kind == EngineKind.EasyTier)
-                await RefreshEasyTierStatusAsync();
-            ShowStatus($"{card.DisplayName} 安装完成（{result.InstalledVersion ?? "最新版本"}）。");
+            await FinishEngineInstallAsync(card, $"{card.DisplayName} 安装完成（{result.InstalledVersion ?? "最新版本"}）。");
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or NotSupportedException or TaskCanceledException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
@@ -303,12 +315,13 @@ public partial class MainWindow
 
     private async void ImportEngineLocalClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: EngineKind kind } || !engineCardMap.TryGetValue(kind, out var card))
+        if (sender is not Button { DataContext: EngineCardViewModel card })
             return;
         if (!card.CanStartInstall)
             return;
 
-        var descriptor = EngineCatalog.Get(kind);
+        var kind = card.Kind;
+        var descriptor = card.Descriptor;
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = $"导入 {descriptor.DisplayName} 本地安装包",
@@ -333,20 +346,7 @@ public partial class MainWindow
         try
         {
             await engineManager.InstallFromLocalFileAsync(kind, localPath, progress);
-            card.EndInstall();
-            ClearManualOverrideIfEmptyOrMissing(kind);
-            RefreshAllEngines();
-            if (kind == EngineKind.Sunshine)
-            {
-                if (isSystemdDaemonActive)
-                    await PushConfigToDaemonIfRunningAsync();
-                else if (settings.HostModeEnabled && localHostPeerHost is not null && ResolveSunshineExecutable() is { } ssExe)
-                    await localHostPeerHost.EnsureProvisionedAndStartedAsync(ssExe);
-            }
-            await RefreshHostStatusAsync();
-            if (kind == EngineKind.EasyTier)
-                await RefreshEasyTierStatusAsync();
-            ShowStatus($"已成功导入托管版 {descriptor.DisplayName}。");
+            await FinishEngineInstallAsync(card, $"已成功导入托管版 {descriptor.DisplayName}。");
         }
         catch (Exception error) when (error is IOException or InvalidDataException or NotSupportedException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
@@ -358,10 +358,11 @@ public partial class MainWindow
 
     private async void SelectEnginePathClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: EngineKind kind })
+        if (sender is not Button { DataContext: EngineCardViewModel card })
             return;
 
-        var descriptor = EngineCatalog.Get(kind);
+        var kind = card.Kind;
+        var descriptor = card.Descriptor;
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = $"选择 {descriptor.DisplayName} 可执行文件",
@@ -396,9 +397,10 @@ public partial class MainWindow
 
     private void UninstallEngineClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: EngineKind kind } || !engineCardMap.TryGetValue(kind, out var card))
+        if (sender is not Button { DataContext: EngineCardViewModel card })
             return;
 
+        var kind = card.Kind;
         try
         {
             if (kind == EngineKind.EasyTier && EasyTierManager.IsMeshRunning())
@@ -419,12 +421,12 @@ public partial class MainWindow
 
     private void OpenEngineReleasesClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: EngineKind kind })
+        if (sender is not Button { DataContext: EngineCardViewModel card })
             return;
 
-        var descriptor = EngineCatalog.Get(kind);
-        if (!TryOpenExternalTarget(descriptor.ReleasesPageUrl, out _))
-            ShowStatus($"无法打开浏览器，请手动访问 {descriptor.ReleasesPageUrl}。", warning: true);
+        var url = card.Descriptor.ReleasesPageUrl;
+        if (!TryOpenExternalTarget(url, out _))
+            ShowStatus($"无法打开浏览器，请手动访问 {url}。", warning: true);
     }
 
     private void ClearManualOverrideIfEmptyOrMissing(EngineKind kind)

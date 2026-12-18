@@ -538,12 +538,15 @@ internal static class HostServiceManager
         if (!IsExecutable(sunshineExe))
             throw new FileNotFoundException("找不到 Sunshine 程序。", sunshineExe);
 
-        return new ProcessStartInfo(sunshineExe)
+        var startInfo = new ProcessStartInfo(sunshineExe)
         {
             WorkingDirectory = Path.GetDirectoryName(sunshineExe)!,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+        if (SunshineManager.NeedsAppImageExtraction(sunshineExe))
+            startInfo.Environment["APPIMAGE_EXTRACT_AND_RUN"] = "1";
+        return startInfo;
     }
 
     public static bool StartSunshineHost(string sunshineExe)

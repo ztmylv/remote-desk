@@ -684,7 +684,7 @@ internal sealed class LinuxLocalPeerHost : IDisposable
             SecurityPinRequired: _securityPinRequired,
             SecurityPinSalt: _securityPinSalt,
             SecurityPinHash: _securityPinHash,
-            AgentVersion: typeof(LinuxLocalPeerHost).Assembly.GetName().Version?.ToString(3) ?? "2.2.5");
+            AgentVersion: typeof(LinuxLocalPeerHost).Assembly.GetName().Version?.ToString(3) ?? "2.2.6");
     }
 
     private async Task<(bool Success, string Message, string? ErrorCode)> HandlePairPinAsync(
@@ -1084,6 +1084,49 @@ public partial class MainWindow
         }
     }
 
+    private async Task StartAndCheckSunshineAsync(string sunshineExe, string prefix = "")
+    {
+        ShowStatus(prefix + "正在启动 Sunshine，等待本机 47989 端口…");
+        try
+        {
+            if (isSystemdDaemonActive)
+            {
+                var (ok, _, error) = await LinuxAgentIpcClient.StartSunshineAsync();
+                if (!ok)
+                {
+                    ShowStatus(prefix + (error ?? "守护服务启动 Sunshine 失败。"), warning: true);
+                    return;
+                }
+            }
+            else if (localHostPeerHost is not null)
+            {
+                var (ok, message) = await localHostPeerHost.EnsureProvisionedAndStartedAsync(sunshineExe);
+                if (!ok)
+                {
+                    ShowStatus(prefix + message, warning: true);
+                    return;
+                }
+            }
+            else if (!HostServiceManager.StartSunshineHost(sunshineExe))
+            {
+                ShowStatus(prefix + "Sunshine 进程未能启动。", warning: true);
+                return;
+            }
+
+            var listening = await SunshineManager.WaitForLocalStreamPortAsync(
+                SunshineManager.DefaultStreamPort, TimeSpan.FromSeconds(8));
+            if (settings.HostModeEnabled)
+                ShowStatus(prefix + (listening
+                    ? "Sunshine 已启动，本机 TCP 47989 可连接。"
+                    : "本机 TCP 47989 尚未就绪。请检查 Sunshine 启动日志和桌面会话，或用 apt 安装对应 Ubuntu 版本的 Sunshine。"),
+                    warning: !listening);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or ArgumentException)
+        {
+            ShowStatus(prefix + $"启动 Sunshine 失败：{error.Message}", warning: true);
+        }
+    }
+
     private async void HostModeToggled(object? sender, RoutedEventArgs e)
     {
         if (isSyncingHostToggle)
@@ -1096,21 +1139,12 @@ public partial class MainWindow
             await PushConfigToDaemonIfRunningAsync();
             ReconcileLocalPeerHost();
 
-            if (enabled)
+            if (enabled && settings.HostModeEnabled)
             {
                 var sunshineExe = ResolveSunshineExecutable();
                 if (sunshineExe is not null)
                 {
-                    if (isSystemdDaemonActive)
-                    {
-                        var (ok, _, err) = await LinuxAgentIpcClient.StartSunshineAsync();
-                        ShowStatus(ok ? "已开启本机被控模式，已由守护服务启动 Sunshine。" : (err ?? "启动 Sunshine 失败。"), warning: !ok);
-                    }
-                    else if (localHostPeerHost is not null)
-                    {
-                        var (ok, msg) = await localHostPeerHost.EnsureProvisionedAndStartedAsync(sunshineExe);
-                        ShowStatus(msg, warning: !ok);
-                    }
+                    await StartAndCheckSunshineAsync(sunshineExe);
                 }
                 else
                 {
@@ -1210,25 +1244,10 @@ public partial class MainWindow
                 SaveSettings(settings with { HostModeEnabled = true });
 
             if (isSystemdDaemonActive)
-            {
                 await PushConfigToDaemonIfRunningAsync();
-                var (ok, _, err) = await LinuxAgentIpcClient.StartSunshineAsync();
-                await RefreshHostStatusAsync();
-                ShowStatus(ok ? "守护服务已启动 Sunshine。" : (err ?? "守护服务启动 Sunshine 失败。"), warning: !ok);
-                return;
-            }
-
-            if (localHostPeerHost is not null)
-            {
-                var (ok, msg) = await localHostPeerHost.EnsureProvisionedAndStartedAsync(sunshineExe);
-                await RefreshHostStatusAsync();
-                ShowStatus(msg, warning: !ok);
-                return;
-            }
-
-            var started = HostServiceManager.StartSunshineHost(sunshineExe);
+            if (settings.HostModeEnabled)
+                await StartAndCheckSunshineAsync(sunshineExe);
             await RefreshHostStatusAsync();
-            ShowStatus(started ? "已启动 Sunshine 被控进程。" : "Sunshine 进程未能启动。", warning: !started);
         }
         catch (Exception error) when (error is IOException or Win32Exception or InvalidOperationException)
         {

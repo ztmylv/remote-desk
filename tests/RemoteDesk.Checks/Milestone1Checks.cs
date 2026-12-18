@@ -125,6 +125,16 @@ internal static class Milestone1Checks
             Equal(false, auth.VerifySignature(key, "POST", "/agent/v1/pair", now - 65, "nonce-stale-1234", body, sig, now));
         }),
 
+        ("SunshineManager detects a listening local streaming port and times out after it closes", () =>
+        {
+            using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            Equal(true, SunshineManager.WaitForLocalStreamPortAsync(port, TimeSpan.FromSeconds(2)).GetAwaiter().GetResult());
+            listener.Stop();
+            Equal(false, SunshineManager.WaitForLocalStreamPortAsync(port, TimeSpan.FromMilliseconds(150)).GetAwaiter().GetResult());
+        }),
+
         ("SunshineManager hardens sunshine.conf cleanly and builds safe --creds arguments", () =>
         {
             var dir = Path.Combine(tempRoot, "sunshine-" + Guid.NewGuid().ToString("N"));

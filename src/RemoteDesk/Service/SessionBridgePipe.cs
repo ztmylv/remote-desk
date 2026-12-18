@@ -2,7 +2,6 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,11 +36,7 @@ internal static class SessionBridgePipe
             using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             ioCts.CancelAfter(BridgeIoTimeout);
 
-            using var reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
-
-            var line = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request, JsonOptions) + "\n");
-            await pipe.WriteAsync(line, ioCts.Token).ConfigureAwait(false);
-            var raw = await reader.ReadLineAsync(ioCts.Token).ConfigureAwait(false);
+            var raw = await JsonLinePipe.ExchangeAsync(pipe, JsonSerializer.Serialize(request, JsonOptions), ioCts.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(raw))
                 return new SessionBridgeResponse(false, Error: "交互桥接未返回有效响应。");
 

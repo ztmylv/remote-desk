@@ -73,7 +73,9 @@ cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" -G "${GENERATOR}" \
     -DRD_THIRD_PARTY_DIR="${RESOLVED_THIRD_PARTY_DIR}"
 
 JOBS="$(nproc 2>/dev/null || echo 4)"
-cmake --build "${BUILD_DIR}" --target RemoteDesk.StreamCore streamcore_smoke_test -j "${JOBS}"
+cmake --build "${BUILD_DIR}" --target RemoteDesk.StreamCore streamcore_smoke_test linux_video_decoder_test -j "${JOBS}"
+
+"${BUILD_DIR}/linux_video_decoder_test"
 
 BUILT_SO="${BUILD_DIR}/libRemoteDesk.StreamCore.so"
 if [[ ! -f "${BUILT_SO}" ]]; then

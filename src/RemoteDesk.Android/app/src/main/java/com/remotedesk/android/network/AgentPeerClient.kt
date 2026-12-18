@@ -20,6 +20,7 @@ import com.remotedesk.android.models.AgentSessionReleaseRequestDto
 import com.remotedesk.android.models.DeviceProfile
 import com.remotedesk.android.security.AgentHmacAuth
 import com.remotedesk.android.security.CryptoHexHelpers
+import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -351,16 +352,25 @@ class AgentPeerClient(
         agentPort: Int,
         agentAuthKey: String,
     ): AgentDisplayStateResult {
-        val (ok, data, err) = sendSignedJson<EmptyBody, AgentDisplayStateDto>(
-            method = "GET",
-            targetHost = targetHost,
-            agentPort = agentPort,
-            path = "/agent/v1/display",
-            payload = null,
-            agentAuthKey = agentAuthKey,
-            timeoutSeconds = DEFAULT_REQUEST_TIMEOUT_SECONDS,
-        )
-        return AgentDisplayStateResult(ok = ok, display = data, error = err)
+        suspend fun probe(): AgentDisplayStateResult {
+            val (ok, data, err) = sendSignedJson<EmptyBody, AgentDisplayStateDto>(
+                method = "GET",
+                targetHost = targetHost,
+                agentPort = agentPort,
+                path = "/agent/v1/display",
+                payload = null,
+                agentAuthKey = agentAuthKey,
+                timeoutSeconds = DEFAULT_REQUEST_TIMEOUT_SECONDS,
+            )
+            return AgentDisplayStateResult(ok = ok, display = data, error = err)
+        }
+        val first = probe()
+        // The Windows bridge can return an empty display while starting up.
+        if (first.ok && first.display?.privacyEnabled == null && first.display?.supported?.isEmpty() == true) {
+            delay(200)
+            return probe()
+        }
+        return first
     }
 
     suspend fun applyDisplayMode(

@@ -13,6 +13,7 @@ internal static class BridgeChecks
         // Never connect to the installed service or change the user's curtain.
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var ct = timeout.Token;
+        await CheckPinReplyAsync(ct);
         var name = Guid.NewGuid().ToString("N");
         var query = SessionBridgePipe.TrySendAsync(name, new("display_get"), ct);
         await Task.Delay(1200, ct);
@@ -52,6 +53,34 @@ internal static class BridgeChecks
         if ((await transfer)?.PayloadJson != payload)
             throw new Exception("Multi-buffer bridge response was truncated.");
         Console.WriteLine("PASS bridge startup, response framing and lost privacy acknowledgement");
+    }
+
+    private static async Task CheckPinReplyAsync(CancellationToken ct)
+    {
+        foreach (bool reply in new[] { true, false })
+        {
+            var name = Guid.NewGuid().ToString("N");
+            using var server = CreateServer(name);
+            using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            var receive = ReceiveAsync(server, "submit_local_pin", ct);
+            await client.ConnectAsync(ct);
+            var result = JsonLinePipe.ExchangeAsync(client, "{\"command\":\"submit_local_pin\"}", ct);
+            await receive;
+            if (reply)
+            {
+                await server.WriteAsync("{\"ok\":"u8.ToArray(), ct);
+                await server.WriteAsync("true}\r\n"u8.ToArray(), ct);
+                if (await result.WaitAsync(TimeSpan.FromSeconds(2), ct) != "{\"ok\":true}")
+                    throw new Exception("Expected one complete PIN response without waiting for EOF.");
+            }
+            else
+            {
+                server.Close();
+                if (await result != null)
+                    throw new Exception("A disconnected pipe must not confirm PIN submission.");
+            }
+        }
+        Console.WriteLine("PASS PIN response framing and disconnect");
     }
 
     private static NamedPipeServerStream CreateServer(string name) =>

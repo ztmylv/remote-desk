@@ -25,6 +25,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.SSLException
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.roundToLong
 
@@ -77,22 +78,14 @@ class GameStreamClient(
     private val httpTimeoutSeconds: Double =
         if (httpTimeoutSeconds != null && httpTimeoutSeconds > 0.0) httpTimeoutSeconds else DEFAULT_HTTP_TIMEOUT_SECONDS
 
-    private val plainHttpClient: OkHttpClient by lazy {
+    private val baseClient: OkHttpClient by lazy {
         // Sunshine 2026 can block its HTTPS thread waiting for the peer's TLS shutdown.
         // Close each GameStream connection as soon as its response body is consumed.
         (customClient?.newBuilder() ?: OkHttpClient.Builder())
             .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
             .followSslRedirects(false)
             .proxy(Proxy.NO_PROXY)
-            .connectTimeout(DEFAULT_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(DEFAULT_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .writeTimeout(DEFAULT_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build()
-    }
-
-    private val mtlsHttpsClient: OkHttpClient by lazy {
-        if (customClient != null) plainHttpClient
-        else identity.configureMtlsOkHttpBuilder(plainHttpClient.newBuilder()).build()
     }
 
     private class ClientUnauthorized : IOException("Sunshine 未授权此客户端（HTTPS 401）。")
@@ -356,7 +349,7 @@ class GameStreamClient(
     }
 
     private suspend fun sendHttpGet(urlString: String, timeoutSeconds: Double): String {
-        val client = clientWithTimeout(plainHttpClient, timeoutSeconds)
+        val client = clientBuilderWithTimeout(timeoutSeconds).build()
         val req = Request.Builder().url(urlString).get().build()
         client.newCall(req).awaitResponse().use { resp ->
             if (!resp.isSuccessful) {
@@ -367,25 +360,31 @@ class GameStreamClient(
     }
 
     private suspend fun sendHttpsGet(urlString: String, timeoutSeconds: Double): String {
-        val client = clientWithTimeout(mtlsHttpsClient, timeoutSeconds)
+        // Closing pooled sockets does not clear TLS tickets. Sunshine can reject a
+        // resumed mTLS session, so use a fresh SSLContext with the same client identity.
+        val client = identity.configureMtlsOkHttpBuilder(clientBuilderWithTimeout(timeoutSeconds)).build()
         val req = Request.Builder().url(urlString).get().build()
-        client.newCall(req).awaitResponse().use { resp ->
-            if (resp.code == 401) throw ClientUnauthorized()
-            if (!resp.isSuccessful) {
-                throw RemoteDeskException.NetworkError("GameStream HTTPS 错误（${resp.code}）。")
+        try {
+            client.newCall(req).awaitResponse().use { resp ->
+                if (resp.code == 401) throw ClientUnauthorized()
+                if (!resp.isSuccessful) {
+                    throw RemoteDeskException.NetworkError("GameStream HTTPS 错误（${resp.code}）。")
+                }
+                return resp.body?.string().orEmpty()
             }
-            return resp.body?.string().orEmpty()
+        } catch (e: SSLException) {
+            throw RemoteDeskException.NetworkError(
+                "Sunshine ${req.url.encodedPath} 安全连接失败（TLS），请重试。", e,
+            )
         }
     }
 
-    private fun clientWithTimeout(base: OkHttpClient, timeoutSeconds: Double): OkHttpClient {
+    private fun clientBuilderWithTimeout(timeoutSeconds: Double): OkHttpClient.Builder {
         val ms = (timeoutSeconds * 1000.0).roundToLong().coerceAtLeast(500L)
-        if (ms == DEFAULT_HTTP_TIMEOUT_MS) return base
-        return base.newBuilder()
+        return baseClient.newBuilder()
             .connectTimeout(ms, TimeUnit.MILLISECONDS)
             .readTimeout(ms, TimeUnit.MILLISECONDS)
             .writeTimeout(ms, TimeUnit.MILLISECONDS)
-            .build()
     }
 
     private fun randomUuidCompact(): String =
@@ -406,7 +405,6 @@ class GameStreamClient(
         const val HTTP_PORT = 47989
         const val HTTPS_PORT = 47984
         private const val DEFAULT_HTTP_TIMEOUT_SECONDS = 8.0
-        private const val DEFAULT_HTTP_TIMEOUT_MS = 8000L
         private const val PAIR_TIMEOUT_SECONDS = 25.0
 
         fun parseServerInfoXml(xml: String): GameStreamServerInfo =

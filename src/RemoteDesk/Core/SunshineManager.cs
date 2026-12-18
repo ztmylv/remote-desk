@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -38,6 +39,52 @@ internal static class SunshineManager
     public const int DefaultControlPort = 47990;
     public const int DefaultStreamPort = 47989;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public static async Task<bool> WaitForLocalStreamPortAsync(int port, TimeSpan timeout)
+    {
+        using var deadline = new CancellationTokenSource(timeout);
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    using var client = new TcpClient();
+                    await client.ConnectAsync(IPAddress.Loopback, port, deadline.Token).ConfigureAwait(false);
+                    return true;
+                }
+                catch (SocketException)
+                {
+                    await Task.Delay(250, deadline.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    // EngineManager renames the AppImage to "sunshine". Identify type 2 by its header.
+    public static bool NeedsAppImageExtraction(string executable)
+    {
+        if (!OperatingSystem.IsLinux() ||
+            (File.Exists("/dev/fuse") && (File.Exists("/usr/bin/fusermount") || File.Exists("/usr/bin/fusermount3"))))
+            return false;
+
+        try
+        {
+            using var file = File.OpenRead(executable);
+            Span<byte> header = stackalloc byte[11];
+            return file.ReadAtLeast(header, header.Length, throwOnEndOfStream: false) == header.Length &&
+                header[..4].SequenceEqual("\u007fELF"u8) && header[8..].SequenceEqual("AI\u0002"u8);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // An execute-only system installation can still be launched normally.
+            return false;
+        }
+    }
 
     public static bool IsManagedSunshinePath(string? sunshineExecutable)
     {
@@ -163,6 +210,8 @@ internal static class SunshineManager
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        if (NeedsAppImageExtraction(sunshineExecutable))
+            startInfo.Environment["APPIMAGE_EXTRACT_AND_RUN"] = "1";
         startInfo.ArgumentList.Add("--creds");
         startInfo.ArgumentList.Add(username);
         startInfo.ArgumentList.Add(password);

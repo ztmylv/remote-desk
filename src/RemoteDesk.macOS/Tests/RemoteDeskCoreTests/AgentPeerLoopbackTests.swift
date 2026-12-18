@@ -2,6 +2,14 @@ import XCTest
 @testable import RemoteDeskCore
 
 final class AgentPeerLoopbackTests: XCTestCase {
+    func testLegacyPrivacyStatusStaysUnknown() throws {
+        for field in ["", #","privacyEnabled":null"#] {
+            let json = #"{"current":{"width":1920,"height":1080,"refreshRate":60},"supported":[],"overrideActive":false\#(field)}"#
+            let state = try JSONDecoder().decode(AgentDisplayStateDto.self, from: Data(json.utf8))
+            XCTAssertNil(state.privacyEnabled)
+        }
+    }
+
     private var tempDir: URL!
 
     override func setUpWithError() throws {

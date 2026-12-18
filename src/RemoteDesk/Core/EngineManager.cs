@@ -2,8 +2,11 @@ using System.Diagnostics;
 using System.Formats.Tar;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace RemoteDesk;
@@ -136,6 +139,8 @@ internal sealed class EngineManager
         progress?.Report(new EngineInstallProgress(kind, "正在获取最新发行版信息...", null));
 
         var release = await FetchLatestReleaseAsync(descriptor, ct).ConfigureAwait(false);
+        if (release.PinnedSha256 is not null)
+            progress?.Report(new EngineInstallProgress(kind, $"GitHub API 已限流，改用官方 {release.Version} 并校验 SHA-256。", null));
         var platformLabel = OperatingSystem.IsLinux() ? "Linux x64" : "Windows x64";
         var asset = EngineCatalog.SelectBestAsset(descriptor, release.Assets)
             ?? throw new InvalidOperationException(
@@ -149,6 +154,7 @@ internal sealed class EngineManager
             var effectiveUrl = await DownloadAssetWithFallbackAsync(
                 kind,
                 asset.DownloadUrl,
+                release.PinnedSha256,
                 mirrorPrefix,
                 downloadedFilePath,
                 progress,
@@ -331,6 +337,8 @@ internal sealed class EngineManager
                  string.Equals(extension, ".AppImage", StringComparison.OrdinalIgnoreCase) ||
                  IsElfBinary(packagePath))
         {
+            if (string.Equals(extension, ".AppImage", StringComparison.OrdinalIgnoreCase) && !IsElfBinary(packagePath))
+                throw new InvalidDataException("AppImage 文件无效，请检查下载内容。");
             progress?.Report(new EngineInstallProgress(descriptor.Kind, "正在复制引擎可执行文件...", 85));
             var targetExePath = Path.Combine(contentDir, descriptor.ExecutableName);
             await CopyFileAsync(packagePath, targetExePath, ct).ConfigureAwait(false);
@@ -367,6 +375,34 @@ internal sealed class EngineManager
         return Inspect(descriptor.Kind);
     }
 
+    // Keep each Linux x64 asset and its official release digest together when updating pins.
+    private static ReleaseInfo? RateLimitFallback(EngineKind kind, HttpResponseMessage response)
+    {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            return null;
+
+        var limited = response.StatusCode == HttpStatusCode.TooManyRequests ||
+            (response.StatusCode == HttpStatusCode.Forbidden &&
+             (response.ReasonPhrase?.Contains("rate limit", StringComparison.OrdinalIgnoreCase) == true ||
+              response.Headers.RetryAfter is not null ||
+              (response.Headers.TryGetValues("X-RateLimit-Remaining", out var remaining) && remaining.Contains("0"))));
+        if (!limited)
+            return null;
+
+        return kind switch
+        {
+            EngineKind.Sunshine => new ReleaseInfo("v2026.914.233613",
+                [("Sunshine_2026.914.233613_x86_64.AppImage",
+                  "https://github.com/SunshineStream/Sunshine/releases/download/v2026.914.233613/Sunshine_2026.914.233613_x86_64.AppImage")],
+                "6f80297a853bcf8cda114ff131b5c0a8c9a4d96a2a9c3dee1f04c39c54206846"),
+            EngineKind.EasyTier => new ReleaseInfo("v2.6.4",
+                [("easytier-linux-x86_64-v2.6.4.zip",
+                  "https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-linux-x86_64-v2.6.4.zip")],
+                "61b659eaedba658fa66fe47d17e1426cdd77e5d02fa15fed447bb4357c09dfd6"),
+            _ => null,
+        };
+    }
+
     private async Task<ReleaseInfo> FetchLatestReleaseAsync(EngineDescriptor descriptor, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, descriptor.ReleasesApiUrl);
@@ -376,6 +412,8 @@ internal sealed class EngineManager
         using var response = await _httpClient
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
             .ConfigureAwait(false);
+        if (RateLimitFallback(descriptor.Kind, response) is { } fallback)
+            return fallback;
         response.EnsureSuccessStatusCode();
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -414,6 +452,7 @@ internal sealed class EngineManager
     private async Task<string> DownloadAssetWithFallbackAsync(
         EngineKind kind,
         string directUrl,
+        string? expectedSha256,
         string? mirrorPrefix,
         string destinationFilePath,
         IProgress<EngineInstallProgress>? progress,
@@ -427,7 +466,7 @@ internal sealed class EngineManager
             try
             {
                 progress?.Report(new EngineInstallProgress(kind, "正在通过加速镜像下载...", 0));
-                await DownloadFileAsync(kind, mirroredUrl, destinationFilePath, "正在通过加速镜像下载...", progress, ct)
+                await DownloadFileAsync(kind, mirroredUrl, destinationFilePath, expectedSha256, "正在通过加速镜像下载...", progress, ct)
                     .ConfigureAwait(false);
                 return mirroredUrl;
             }
@@ -439,7 +478,7 @@ internal sealed class EngineManager
         }
 
         progress?.Report(new EngineInstallProgress(kind, "正在从 GitHub 下载...", 0));
-        await DownloadFileAsync(kind, directUrl, destinationFilePath, "正在从 GitHub 下载...", progress, ct)
+        await DownloadFileAsync(kind, directUrl, destinationFilePath, expectedSha256, "正在从 GitHub 下载...", progress, ct)
             .ConfigureAwait(false);
         return directUrl;
     }
@@ -448,6 +487,7 @@ internal sealed class EngineManager
         EngineKind kind,
         string url,
         string destinationFilePath,
+        string? expectedSha256,
         string stageLabel,
         IProgress<EngineInstallProgress>? progress,
         CancellationToken ct)
@@ -470,6 +510,7 @@ internal sealed class EngineManager
             bufferSize: 81920,
             useAsync: true);
 
+        using var hash = expectedSha256 is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = new byte[81920];
         long totalRead = 0;
         double lastReportedPct = -1;
@@ -481,6 +522,7 @@ internal sealed class EngineManager
                 break;
 
             await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), ct).ConfigureAwait(false);
+            hash?.AppendData(buffer, 0, bytesRead);
             totalRead += bytesRead;
 
             if (progress is not null)
@@ -505,6 +547,8 @@ internal sealed class EngineManager
 
         if (totalRead == 0)
             throw new InvalidDataException("下载的文件为空。");
+        if (hash is not null && !string.Equals(Convert.ToHexString(hash.GetHashAndReset()), expectedSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("安装包 SHA-256 校验失败，已中止部署。");
     }
 
     private string CreateStagingDirectory(string engineId)
@@ -1156,7 +1200,8 @@ internal sealed class EngineManager
 
     private sealed record ReleaseInfo(
         string? Version,
-        IReadOnlyList<(string Name, string DownloadUrl)> Assets);
+        IReadOnlyList<(string Name, string DownloadUrl)> Assets,
+        string? PinnedSha256 = null);
 
     private sealed record EngineMetadata(
         string? Version,

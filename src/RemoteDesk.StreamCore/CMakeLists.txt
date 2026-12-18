@@ -212,6 +212,11 @@ elseif(UNIX AND NOT APPLE)
 
     add_executable(streamcore_smoke_test streamcore_smoke_test.cpp)
     target_link_libraries(streamcore_smoke_test PRIVATE dl)
+
+    add_executable(linux_video_decoder_test linux_video_decoder_test.cpp linux_video_decoder.cpp)
+    target_include_directories(linux_video_decoder_test PRIVATE "${ML_DIR}/src")
+    target_link_libraries(linux_video_decoder_test PRIVATE
+        PkgConfig::AVCODEC PkgConfig::AVUTIL PkgConfig::SWSCALE Threads::Threads)
 elseif(APPLE)
     find_package(Threads REQUIRED)
 

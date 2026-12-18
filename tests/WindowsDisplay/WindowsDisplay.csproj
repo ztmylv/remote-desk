@@ -8,5 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/RemoteDesk/RemoteDesk.csproj" />
     <Compile Include="../../src/RemoteDesk/Service/SessionBridgePipe.cs" Link="SessionBridgePipe.cs" />
+    <Compile Include="../../src/RemoteDesk/Service/JsonLinePipe.cs" Link="JsonLinePipe.cs" />
   </ItemGroup>
 </Project>

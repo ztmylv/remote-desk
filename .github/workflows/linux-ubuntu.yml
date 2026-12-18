@@ -51,6 +51,12 @@ jobs:
       - name: Run RemoteDesk checks
         run: dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 
+      - name: Check Linux settings navigation
+        run: dotnet run --project tests/RemoteDesk.Linux.Checks -c Release
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/remotedesk-checks/config
+          XDG_DATA_HOME: ${{ runner.temp }}/remotedesk-checks/data
+
       - name: Build Ubuntu .deb package
         run: |
           distro_tag="${{ matrix.os }}"

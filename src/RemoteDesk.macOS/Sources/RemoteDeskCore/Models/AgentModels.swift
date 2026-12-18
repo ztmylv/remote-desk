@@ -9,7 +9,7 @@ public enum AgentIpcConstants {
     public static let serviceDescription = "自动维护 EasyTier 虚拟网卡与 Sunshine 高刷被控端，支持锁屏与无人值守远控。"
     public static let defaultAgentPort = 47999
     public static let errorSunshineReprovisionedRetry = "SUNSHINE_REPROVISIONED_RETRY"
-    public static let agentVersion = "2.2.5"
+    public static let agentVersion = "2.2.6"
 
     public static func getUserApplicationSupportDirectory() -> URL {
         #if os(macOS)
@@ -533,17 +533,20 @@ public struct AgentDisplayStateDto: Codable, Equatable, Sendable {
     public var current: DisplayModeInfo
     public var supported: [DisplayModeInfo]
     public var overrideActive: Bool
+    public var privacyEnabled: Bool?
     public var original: DisplayModeInfo?
 
     public init(
         current: DisplayModeInfo,
         supported: [DisplayModeInfo],
         overrideActive: Bool,
-        original: DisplayModeInfo? = nil
+        original: DisplayModeInfo? = nil,
+        privacyEnabled: Bool? = nil
     ) {
         self.current = current
         self.supported = supported
         self.overrideActive = overrideActive
+        self.privacyEnabled = privacyEnabled
         self.original = original
     }
 }

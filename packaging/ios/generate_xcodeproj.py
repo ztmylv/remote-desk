@@ -58,7 +58,7 @@ def resolve_default_version(repo_root: Path) -> str:
         match = re.search(r"<Version>\s*([^<\s]+)\s*</Version>", text)
         if match:
             return match.group(1).lstrip("v")
-    return "2.2.5"
+    return "2.2.6"
 
 
 def build_asset_catalog_json() -> tuple[str, str, str]:

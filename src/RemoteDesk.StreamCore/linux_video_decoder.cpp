@@ -17,6 +17,9 @@ extern "C" {
 #include <mutex>
 #include <thread>
 #include <vector>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 namespace {
 
@@ -56,6 +59,7 @@ struct VideoState {
     int latestHeight = 0;
     int latestStride = 0;
     uint64_t latestFrameIndex = 0;
+    int skippedPresentations = 0;
     RdFrameReadyCallback frameCallback = nullptr;
 
     std::atomic<uint64_t> rxFramesInWindow{ 0 };
@@ -257,6 +261,47 @@ bool FallbackToSoftwareDecoder(VideoState& s) {
     return OpenDecoderWithMode(s, false);
 }
 
+#if defined(__x86_64__)
+
+// Process two BGRA pixels at a time, keeping alpha and the border unchanged.
+__attribute__((target("avx2")))
+int SharpenPairs(const uint8_t* prev, const uint8_t* row, const uint8_t* next,
+                        uint8_t* out, int end, float peak) {
+    const auto one = _mm256_set1_ps(1.0f);
+    const auto four = _mm256_set1_ps(4.0f);
+    const auto strength = _mm256_set1_ps(peak);
+    int i = 4;
+    for (; i + 8 <= end; i += 8) {
+        const auto c = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + i));
+        const auto n = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(prev + i));
+        const auto s = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(next + i));
+        const auto w = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + i - 4));
+        const auto e = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + i + 4));
+        const auto lo = _mm_min_epu8(c, _mm_min_epu8(_mm_min_epu8(n, s), _mm_min_epu8(w, e)));
+        const auto hi = _mm_max_epu8(c, _mm_max_epu8(_mm_max_epu8(n, s), _mm_max_epu8(w, e)));
+        // CAS min(lo, 1 - hi) / hi in byte units. A black neighborhood has zero gain.
+        const auto room = _mm_min_epu8(lo, _mm_xor_si128(hi, _mm_set1_epi8(-1)));
+        const auto numerator = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(room));
+        const auto denominator = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(hi));
+        const auto ratio = _mm256_div_ps(numerator, _mm256_max_ps(one, denominator));
+        const auto weight = _mm256_mul_ps(strength, _mm256_sqrt_ps(ratio));
+        const auto zero = _mm_setzero_si128();
+        const auto ns = _mm_add_epi16(_mm_unpacklo_epi8(n, zero), _mm_unpacklo_epi8(s, zero));
+        const auto we = _mm_add_epi16(_mm_unpacklo_epi8(w, zero), _mm_unpacklo_epi8(e, zero));
+        const auto sum = _mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(_mm_add_epi16(ns, we)));
+        const auto center = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(c));
+        const auto value = _mm256_div_ps(_mm256_add_ps(center, _mm256_mul_ps(weight, sum)),
+                                         _mm256_add_ps(one, _mm256_mul_ps(four, weight)));
+        // Saturating packs clamp to [0, 255] after rounding.
+        const auto rounded = _mm256_cvttps_epi32(_mm256_add_ps(value, _mm256_set1_ps(0.5f)));
+        const auto words = _mm_packs_epi32(_mm256_castsi256_si128(rounded), _mm256_extracti128_si256(rounded, 1));
+        const auto bytes = _mm_packus_epi16(words, words);
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(out + i), _mm_blendv_epi8(bytes, c, _mm_set1_epi32(0xff000000)));
+    }
+    return i;
+}
+#endif
+
 void ApplyCpuCasSharpening(const uint8_t* srcBgra, uint8_t* dstBgra, int width, int height, int stride, int percent) {
     const size_t totalBytes = static_cast<size_t>(stride) * static_cast<size_t>(height);
     if (width < 3 || height < 3 || percent <= 0) {
@@ -283,7 +328,13 @@ void ApplyCpuCasSharpening(const uint8_t* srcBgra, uint8_t* dstBgra, int width, 
                     rowCurr + static_cast<size_t>(width - 1) * 4,
                     4);
 
-        for (int x = 1; x < width - 1; ++x) {
+        int firstScalar = 1;
+#if defined(__x86_64__)
+        if (__builtin_cpu_supports("avx2")) {
+            firstScalar = SharpenPairs(rowPrev, rowCurr, rowNext, outRow, (width - 1) * 4, peak) / 4;
+        }
+#endif
+        for (int x = firstScalar; x < width - 1; ++x) {
             const int idx = x * 4;
             for (int ch = 0; ch < 3; ++ch) {
                 const float c = rowCurr[idx + ch] * (1.0f / 255.0f);
@@ -498,6 +549,7 @@ int RdVideoSetup(int videoFormat, int width, int height, int redrawRate, void* /
     g_video.txFramesInWindow.store(0);
     g_video.bytesInWindow.store(0);
     g_video.droppedFrames.store(0);
+    g_video.skippedPresentations = 0;
     g_video.lastRxFps = 0.0;
     g_video.lastTxFps = 0.0;
     g_video.lastDecodeMs = 0.0;
@@ -603,6 +655,16 @@ int RdVideoSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
             if (rcvRet < 0) {
                 return rcvRet;
             }
+
+            // Keep all decoder references, but avoid GPU readback, conversion and CAS
+            // for stale output. Always publish the first frame and at least one in three.
+            if (g_video.latestFrameIndex != 0 && g_video.skippedPresentations < 2 &&
+                LiGetPendingVideoFrames() >= 2) {
+                ++g_video.skippedPresentations;
+                av_frame_unref(g_video.decFrame);
+                continue;
+            }
+            g_video.skippedPresentations = 0;
 
             AVFrame* srcFrame = g_video.decFrame;
             if (g_video.decFrame->hw_frames_ctx != nullptr) {

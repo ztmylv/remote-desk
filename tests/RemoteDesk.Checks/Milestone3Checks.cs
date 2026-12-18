@@ -938,6 +938,25 @@ internal static class Milestone3Checks
             }
         }),
 
+        ("GameStreamClient explains a refused Sunshine port and preserves the socket error", () =>
+        {
+            using var id = GameStreamIdentity.LoadOrCreate(Path.Combine(tempRoot, "gs-refused"));
+            var refused = new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused);
+            using var handler = new DelegateHttpHandler((_, _) => throw new HttpRequestException("test", refused));
+            var client = new GameStreamClient(id, handler);
+            try
+            {
+                client.GetServerInfoAsync("192.168.0.2").GetAwaiter().GetResult();
+                throw new InvalidOperationException("Expected connection refusal.");
+            }
+            catch (HttpRequestException ex)
+            {
+                Equal(true, ex.Message.Contains("192.168.0.2:47989", StringComparison.Ordinal));
+                Equal(true, ex.Message.Contains("Sunshine", StringComparison.Ordinal));
+                Equal(true, ReferenceEquals(refused, ex.GetBaseException()));
+            }
+        }),
+
         ("GameStreamClient.GetServerInfoAsync throws TimeoutException (not OperationCanceledException) when HTTPS and HTTP both time out", () =>
         {
             var idDir = Path.Combine(tempRoot, "gs-timeout-" + Guid.NewGuid().ToString("N"));

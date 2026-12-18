@@ -284,16 +284,25 @@ public final class AgentPeerClient: @unchecked Sendable {
         agentPort: Int,
         agentAuthKey: String
     ) async -> (ok: Bool, display: AgentDisplayStateDto?, error: String?) {
-        await sendSignedJson(
-            method: "GET",
-            targetHost: targetHost,
-            agentPort: agentPort,
-            path: "/agent/v1/display",
-            payload: Optional<EmptyBody>.none,
-            agentAuthKey: agentAuthKey,
-            timeout: Self.defaultRequestTimeout,
-            responseType: AgentDisplayStateDto.self
-        )
+        func probe() async -> (ok: Bool, display: AgentDisplayStateDto?, error: String?) {
+            await sendSignedJson(
+                method: "GET",
+                targetHost: targetHost,
+                agentPort: agentPort,
+                path: "/agent/v1/display",
+                payload: Optional<EmptyBody>.none,
+                agentAuthKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout,
+                responseType: AgentDisplayStateDto.self
+            )
+        }
+        let first = await probe()
+        // The Windows bridge can return an empty display while starting up.
+        guard first.ok, let display = first.display, display.privacyEnabled == nil,
+              display.supported.isEmpty else { return first }
+        do { try await Task.sleep(nanoseconds: 200_000_000) }
+        catch { return first }
+        return await probe()
     }
 
     public func applyDisplayMode(

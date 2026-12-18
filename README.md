@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/ztmylv/remote-desk/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.2.5-0ea5e9?labelColor=203445&style=flat-square" alt="Latest Release v2.2.5" />
+    <img src="https://img.shields.io/badge/Release-v2.2.6-0ea5e9?labelColor=203445&style=flat-square" alt="Latest Release v2.2.6" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0284c7?labelColor=203445&style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-38bdf8?labelColor=203445&style=flat-square&logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
@@ -52,7 +52,13 @@
 ## v2.2 重磅更新
 
 > [!IMPORTANT]
-> **RemoteDesk 2.2（最新构建 `v2.2.5`）** 正式迈入桌面 + 移动五端原生时代，完整覆盖 **Windows / macOS / Ubuntu / iOS / Android**，并完成多项底层工程硬化：
+> **[RemoteDesk v2.2.6](https://github.com/ztmylv/remote-desk/releases/tag/v2.2.6) · Ubuntu、配对与移动端防窥修复**
+>
+> - **Ubuntu** 修复进入「引擎与设置」时闪退的问题。引擎下载遇到 GitHub API 限流时可使用经过校验的备用安装包。视频解码改为独立线程，减少高分辨率下的画面积压。
+> - **Android 与 Windows** 修复部分手机配对时的 TLS 握手错误，以及 Windows 等待 PIN 回执时过早断开管道的问题。建议两端一起更新。
+> - **Android 与 iOS** 展开悬浮胶囊，点「防窥」即可开启、关闭或刷新电脑的防窥状态。支持同账号的 Windows 和 macOS 被控端。
+>
+> **此前版本**
 >
 > - **`v2.2.5` 修复 Windows 防窥状态偶发误报和 Android 自动配对、重连卡住的问题**。Android 新版支持应用内更新，可与旧预览版并存，首次使用需重新登录和配对。
 > - **`v2.2.4` Windows 防窥与画面修复**。被控端在开启防窥和显示设置变化时按物理像素校验遮罩覆盖范围。控制端只显示解码帧的有效区域，避免画面底部出现绿色填充条。两项修复分别需要更新被控端和控制端。
@@ -119,11 +125,13 @@
 - **双向剪贴板**：支持文本（≤ 1 MB）与 PNG 截图（≤ 8 MB，桌面端）双向实时同步，内置 SHA-256 去重与防回环机制。
 - **高速文件快传**：桌面端将文件拖入控屏窗口或点击「传文件」，经账号 HMAC-SHA256 签名通道流式发送至被控端 `Downloads\RemoteDesk`（单文件上限 200 MB，全量 SHA-256 校验与重名自动编号）。
 - **保留被控端显示设置**。默认只调整串流画质，保留被控端的分辨率和刷新率。升级后如需自动匹配，请在画质设置中重新开启，断开时会尝试恢复原设置。
+- **移动端防窥（v2.2.6）**。在 Android 或 iOS 上从同一账号的同步设备列表连接 Windows 或 macOS 电脑，展开悬浮胶囊，点「防窥」即可开启或关闭电脑物理屏幕的遮罩。电脑本地解除后，点「刷新」只会查询状态。旧版被控端可能显示「待确认」，此时请勿假定屏幕已遮挡。
 - **Windows 会话刷新**。窗口和全屏工具栏的「刷新」会释放卡住的按键和鼠标按钮、请求新画面并同步会话状态。新版 Windows 被控端还会返回实际防窥状态。
 - **防窥待确认（v2.2.5）**。当被控端暂时无法确认遮罩状态时，点击「防窥待确认」或「刷新」只会重新查询防窥状态。确认之前，请勿假定物理屏幕已经遮挡。
 - **物理防窥黑屏与远程电源**：Windows（`WDA_EXCLUDEFROMCAPTURE`）与 macOS（`NSWindow.sharingType = .none`）支持被控端物理屏幕全黑防窥而远控画面完全清晰；Windows `v2.2.3` 新增防窥硬件光标抑制守卫，防窥开启时自动隐藏被控端本地物理鼠标光标，解除防窥、被控端本地按 `Ctrl+Alt+End` 紧急退出或异常退出后可靠恢复；支持远程锁屏、二次确认重启与关机。
 
 ### 4. 零配置云同步与跨网组网
+- **Android 与 Windows 配对（v2.2.6）**。Android 使用原有客户端证书为每次 Sunshine HTTPS 请求重新握手，避免恢复 TLS 会话时出现 `TLSV1_ALERT_INTERNAL_ERROR`。Windows 提交 PIN 后会等待更久，收到完整回执即可返回。若提示结果待确认，请先在手机上检查配对状态，避免重复提交 PIN。
 - **Android 配对修复（v2.2.5）**。修复了连接 Sunshine 2026 时自动配对卡住、配对后再次连接无响应的问题。若 HTTPS 探测超时，客户端会提示重试，保留现有配对。
 - 配套零依赖 Python 同步后端（[`server/sync/`](server/sync/)，Docker 内存上限仅 128 MB）与 **邀请码注册机制**，为每个账号生成独立隔离的 EasyTier 虚拟子网名称、密钥与固定虚拟 IPv4（`10.126.126.2..254`），中继白名单彻底防蹭网；服务端 TLS 握手独立运行于工作线程并具备超时保护，同时自动过滤纯控制端移动设备。
 - 桌面端通过轻量系统守护服务（Windows `RemoteDeskAgent` / macOS `launchd` / Ubuntu `systemd`）永久托管 EasyTier 虚拟网卡与 Sunshine 被控进程，支持开机未登录/锁屏在线、远程点击 UAC 与零 PIN 静默配对（可选被控端独立安全密码）。
@@ -199,25 +207,31 @@ flowchart LR
 
 ## 快速上手与全平台下载
 
-### 全平台安装包（`v2.2.5`）
+### 全平台安装包（`v2.2.6`）
 
 | 平台 | 最新版本发行文件 | 下载与文档入口 | 说明 |
 | --- | --- | --- | --- |
 | **Windows x64** | `RemoteDesk.Windows-win-Setup.exe` | [直接下载](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) | Velopack 一键安装包，含 `RemoteDeskAgent` 守护、D3D11VA 硬解内核与自动更新源（含 `.sha256`） |
-| **macOS Universal2** | `RemoteDesk-2.2.5-macos-universal.dmg` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) | 原生 `arm64 + x86_64` 通用镜像（含 `.zip` 与 `.sha256`） |
-| **Ubuntu LTS x64** | `remotedesk_2.2.5_ubuntu24.04_amd64.deb`<br />`remotedesk_2.2.5_ubuntu22.04_amd64.deb` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) | 自包含 `.deb`（兼容 Ubuntu 22.04 / 24.04 / 26.04 LTS） |
-| **iOS / iPadOS arm64** | `RemoteDesk-2.2.5-ios-arm64-unsigned.ipa` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) | 未签名 `.ipa`（支持 AltStore / SideStore / Sideloadly / TrollStore） |
-| **Android arm64** | `RemoteDesk-2.2.5-android-arm64-preview.apk` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) | CI 已签名 APK（Android 10+，`arm64-v8a`，支持直接安装或 ADB） |
+| **macOS Universal2** | `RemoteDesk-2.2.6-macos-universal.dmg` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) | 原生 `arm64 + x86_64` 通用镜像（含 `.zip` 与 `.sha256`） |
+| **Ubuntu LTS x64** | `remotedesk_2.2.6_ubuntu26.04_amd64.deb`<br />`remotedesk_2.2.6_ubuntu24.04_amd64.deb`<br />`remotedesk_2.2.6_ubuntu22.04_amd64.deb` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) | 自包含 `.deb`（兼容 Ubuntu 22.04 / 24.04 / 26.04 LTS） |
+| **iOS / iPadOS arm64** | `RemoteDesk-2.2.6-ios-arm64-unsigned.ipa` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) | 未签名 `.ipa`（支持 AltStore / SideStore / Sideloadly / TrollStore） |
+| **Android arm64** | `RemoteDesk-2.2.6-android-arm64-preview.apk` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) | CI 已签名 APK（Android 10+，`arm64-v8a`，支持直接安装或 ADB） |
 
 <details>
 <summary>Ubuntu 22.04 / 24.04 / 26.04 LTS 快速安装命令</summary>
 
 ```bash
 sudo apt-get update
-# Ubuntu 24.04 / 26.04 LTS（Ubuntu 22.04 请替换为 remotedesk_2.2.5_ubuntu22.04_amd64.deb）
-sudo apt-get install -y ./remotedesk_2.2.5_ubuntu24.04_amd64.deb
+# 以 Ubuntu 24.04 为例。22.04 和 26.04 请使用对应版本的 deb。
+sudo apt-get install -y ./remotedesk_2.2.6_ubuntu24.04_amd64.deb
 sudo systemctl enable --now remotedesk-agent.service
 ```
+
+**Ubuntu 控制端（v2.2.6）** 将视频解码移到独立线程，并在支持 AVX2 的 CPU 上加速锐化。积压时会跳过部分旧画面的显示，仍按顺序解码。仪表盘的 `Decode` 包含显存回读、颜色转换和锐化耗时。如果 RTT 很低但画面滞后，可在会话中把锐化调到 0% 对比。
+
+**Ubuntu 被控端（v2.2.6）**。在「引擎与设置」安装 Sunshine。GitHub API 返回限流错误时，amd64 版会改用指定版本的官方 Sunshine 或 EasyTier 包，并在部署前校验 SHA-256。下载受阻时，可导入本地 AppImage 或 EasyTier ZIP。Ubuntu 22.04 使用 Sunshine 系统包时，用 `sudo apt install ./文件名.deb qt6-qpa-plugins` 安装对应版本的包和 Qt 平台插件，再在「指定可执行文件」选择 `/usr/bin/sunshine`。
+
+在「本机被控」开启「允许本机被控」。如果控制端提示连接被拒绝，在被控端运行 `ss -lnt | grep -E ':(47984|47989)\b'`。若没有输出，先检查 Sunshine 启动提示和桌面会话。若端口已监听，再核对目标 IP 和两台设备之间的防火墙规则。
 
 完整 X11 / Wayland 能力对比与会话桥接说明见 [Ubuntu 支持与使用指南](docs/ubuntu-support-guide.md)。
 
@@ -228,7 +242,7 @@ sudo systemctl enable --now remotedesk-agent.service
 
 ```bash
 # 方式 1：从已下载的 Universal2 .dmg 一键安装应用、CLI 与 launchd 守护服务
-bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.5-macos-universal.dmg --enable-service
+bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.6-macos-universal.dmg --enable-service
 
 # 方式 2：若直接拖拽到 /Applications 安装未公证版本，首次运行请移除隔离属性
 xattr -dr com.apple.quarantine /Applications/RemoteDesk.app
@@ -242,7 +256,7 @@ open /Applications/RemoteDesk.app
 <details>
 <summary>iOS / iPadOS 16+ 未签名 .ipa 自签与安装步骤</summary>
 
-1. 从 [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) 下载 `RemoteDesk-2.2.5-ios-arm64-unsigned.ipa`。
+1. 从 [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) 下载 `RemoteDesk-2.2.6-ios-arm64-unsigned.ipa`。
 2. 选择任意安装工具安装至设备（无需付费 Apple 开发者账号）：
    - **AltStore / SideStore**：导入「文件」App 后在 **My Apps → `+`** 选择 `.ipa`（支持 Wi-Fi 自动续签）。
    - **Sideloadly**：USB 连接设备后拖入 `.ipa` 并输入 Apple ID 点击 **Start**。
@@ -258,11 +272,11 @@ open /Applications/RemoteDesk.app
 
 ```bash
 # 可选：校验文件完整性
-sha256sum -c RemoteDesk-2.2.5-android-arm64-preview.apk.sha256
+sha256sum -c RemoteDesk-2.2.6-android-arm64-preview.apk.sha256
 
 # 方式 1：直接传至手机/平板点击安装（按提示开启「允许安装未知应用」）
 # 方式 2：通过 ADB 全新安装
-adb install RemoteDesk-2.2.5-android-arm64-preview.apk
+adb install RemoteDesk-2.2.6-android-arm64-preview.apk
 ```
 
 **Android 2.2.5 及后续版本**使用独立包名 `com.remotedesk.android.stable` 和固定签名。请保留旧预览版，单独安装「RemoteDesk 正式版」，重新登录并配对。旧版的本地设备、配对凭据和偏好设置保留在旧应用中。仅在签名兼容且版本号符合升级要求时使用 `adb install -r`。2.2.2 至 2.2.4 的公开预览版签名各不相同，不能互相覆盖。
@@ -352,7 +366,7 @@ dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 # 运行同步服务端单元测试（需要 Python 3.12+）
 python -m unittest discover -s server/sync -p "test_*.py" -v
 
-# 生成 Windows x64 安装包与 Velopack 更新文件（输出至 artifacts/releases/2.2.5）
+# 生成 Windows x64 安装包与 Velopack 更新文件（输出至 artifacts/releases/2.2.6）
 .\packaging\build.ps1
 ```
 
@@ -386,7 +400,7 @@ bash native/build_streamcore_linux.sh
 # 2. 运行跨平台检查套件
 dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 
-# 3. 打包 Ubuntu amd64 .deb 安装包（输出至 artifacts/releases/2.2.5/）
+# 3. 打包 Ubuntu amd64 .deb 安装包（输出至 artifacts/releases/2.2.6/）
 bash packaging/linux/build-deb.sh
 ```
 
@@ -452,5 +466,5 @@ bash packaging/android/build_android_apk.sh
 | [`Velopack`](https://github.com/velopack/velopack) | Windows 客户端安装包与增量热更新框架 | MIT |
 
 <p align="center">
-  <sub>RemoteDesk 2.2 (v2.2.5) · Built for high-refresh, zero-config cross-platform remote desktop across Windows, macOS, Ubuntu, iOS, and Android.</sub>
+  <sub>RemoteDesk 2.2 (v2.2.6) · Built for high-refresh, zero-config cross-platform remote desktop across Windows, macOS, Ubuntu, iOS, and Android.</sub>
 </p>

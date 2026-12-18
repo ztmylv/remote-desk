@@ -154,10 +154,15 @@ final class AgentRuntimeIntegrationTests: XCTestCase {
         XCTAssertTrue(privOn.ok)
         XCTAssertTrue(privOn.enabled)
         XCTAssertTrue(hostOps.isPrivacyCurtainEnabled)
+        let onState = await peer.getDisplayState(targetHost: "127.0.0.1", agentPort: boundPort, agentAuthKey: authKey)
+        XCTAssertEqual(onState.display?.privacyEnabled, true)
 
         let privOff = await peer.setPrivacyScreen(targetHost: "127.0.0.1", agentPort: boundPort, agentAuthKey: authKey, enabled: false)
         XCTAssertTrue(privOff.ok)
         XCTAssertFalse(privOff.enabled)
+        let offState = await peer.getDisplayState(targetHost: "127.0.0.1", agentPort: boundPort, agentAuthKey: authKey)
+        XCTAssertEqual(offState.display?.privacyEnabled, false)
+        XCTAssertFalse(hostOps.isPrivacyCurtainEnabled)
 
         // Safe mocked power lock via PeerServer
         let powerLock = await peer.executePowerAction(targetHost: "127.0.0.1", agentPort: boundPort, agentAuthKey: authKey, action: "lock")
@@ -237,6 +242,8 @@ final class AgentRuntimeIntegrationTests: XCTestCase {
         let privRes = await daemonHostOps.setPrivacyScreen(enabled: true)
         XCTAssertTrue(privRes.ok)
         XCTAssertTrue(userHostOps.isPrivacyCurtainEnabled)
+        let bridgedPrivacy = await daemonHostOps.getDisplayState()
+        XCTAssertEqual(bridgedPrivacy.privacyEnabled, true)
 
         // Power lock forwarded to user session
         let lockRes = await daemonHostOps.executePowerAction("lock")

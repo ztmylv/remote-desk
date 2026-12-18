@@ -161,6 +161,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -178,6 +179,7 @@ import kotlin.math.roundToInt
 enum class SessionSheetKind {
     QUALITY,
     CLIPBOARD,
+    PRIVACY,
     HELP,
 }
 
@@ -201,7 +203,9 @@ data class RemoteSessionUiState(
     val isHudVisible: Boolean,
     val autoMatchResolution: Boolean,
     val clipboardSyncEnabled: Boolean,
-    val privacyEnabled: Boolean = false,
+    val privacyEnabled: Boolean? = null,
+    val privacyBusy: Boolean = false,
+    val privacyMessage: String? = null,
     val activeSheet: SessionSheetKind? = null,
     val pendingPowerAction: PendingPowerAction? = null,
     val statusDotColor: Color = Color(0xFFFF9F0A),
@@ -288,6 +292,8 @@ class RemoteSessionController(
     private var firstFrameWatchdogJob: Job? = null
     private var heartbeatJob: Job? = null
     private var clipboardJob: Job? = null
+    private var privacyWrite: Job? = null
+    private var needsPrivacyCleanup = false
     private var toastJob: Job? = null
 
     private var isClosing = false
@@ -334,6 +340,7 @@ class RemoteSessionController(
     fun startOrReconnect(cancelExisting: Boolean) {
         connectionGeneration += 1
         val gen = connectionGeneration
+        _uiState.update { it.copy(privacyEnabled = null, privacyBusy = false, privacyMessage = null) }
         connectJob?.cancel()
         cancelWatchdogs()
         firstFrameReceived = false
@@ -383,7 +390,8 @@ class RemoteSessionController(
         val host = launch.targetHost
         val sid = sessionId
         val restoreNeeded = pCtx != null && (displayOverrideApplied || displayApplyAttempted || _uiState.value.autoMatchResolution)
-        val privacyWasOn = _uiState.value.privacyEnabled
+        val disablePrivacy = needsPrivacyCleanup
+        val pendingWrite = privacyWrite
         val hadSync = syncLockAcquired
         val hadPeer = peerLockAcquired
         val cancelRemote = launchedRemoteStream
@@ -399,7 +407,8 @@ class RemoteSessionController(
             if (cancelRemote && gClient != null) {
                 gClient.cancelSession(host)
             }
-            if (privacyWasOn && pClient != null && pCtx != null) {
+            pendingWrite?.join()
+            if (disablePrivacy && pClient != null && pCtx != null) {
                 pClient.setPrivacyScreen(host, pCtx.agentPort, pCtx.agentAuthKey, false)
             }
             if (restoreNeeded && pClient != null && pCtx != null) {
@@ -644,6 +653,9 @@ class RemoteSessionController(
                     _uiState.update {
                         it.copy(statusDotColor = Color(0xFF30D158), showStatusCard = false)
                     }
+                    if (needsPrivacyCleanup || _uiState.value.activeSheet == SessionSheetKind.PRIVACY) {
+                        refreshPrivacy()
+                    }
                     hostView?.requestFocus()
                     showToast("已连接 · ${_uiState.value.touchMode.displayName}模式 · 拖动悬浮胶囊可切换控制")
                 }
@@ -750,7 +762,9 @@ class RemoteSessionController(
         heartbeatJob?.cancel()
         resetStickyModifiers()
         val old = _uiState.value.activeSession
-        _uiState.update { it.copy(activeSession = null) }
+        _uiState.update {
+            it.copy(activeSession = null, privacyEnabled = null, privacyBusy = false, privacyMessage = null)
+        }
         hostView?.session = null
         if (old != null) {
             withContext(Dispatchers.IO) { old.stop() }
@@ -762,11 +776,12 @@ class RemoteSessionController(
         val pCtx = launch.peerContext
         val pClient = peerClient
         if (pCtx != null && pClient != null) {
-            if (_uiState.value.privacyEnabled) {
-                _uiState.update { it.copy(privacyEnabled = false) }
-                withContext(Dispatchers.IO) {
+            privacyWrite?.join()
+            if (needsPrivacyCleanup) {
+                val result = withContext(Dispatchers.IO) {
                     pClient.setPrivacyScreen(launch.targetHost, pCtx.agentPort, pCtx.agentAuthKey, false)
                 }
+                needsPrivacyCleanup = !result.ok || result.enabled
             }
             if (displayOverrideApplied || displayApplyAttempted) {
                 displayOverrideApplied = false
@@ -941,6 +956,7 @@ class RemoteSessionController(
             _uiState.update { it.copy(draftOptions = it.currentOptions, activeSheet = kind) }
         } else {
             _uiState.update { it.copy(activeSheet = kind) }
+            if (kind == SessionSheetKind.PRIVACY) refreshPrivacy()
         }
     }
 
@@ -999,21 +1015,54 @@ class RemoteSessionController(
         onSessionPrefsChanged(enabled, _uiState.value.clipboardSyncEnabled)
     }
 
-    fun togglePrivacyScreen() {
+    fun refreshPrivacy() = updatePrivacy(null)
+
+    fun setPrivacyScreen(enabled: Boolean) = updatePrivacy(enabled)
+
+    private fun updatePrivacy(target: Boolean?) {
         val pCtx = launch.peerContext ?: return
         val pClient = peerClient ?: return
-        val target = !_uiState.value.privacyEnabled
-        scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                pClient.setPrivacyScreen(launch.targetHost, pCtx.agentPort, pCtx.agentAuthKey, target)
+        val state = _uiState.value
+        val session = state.activeSession ?: return
+        if (isClosing || state.showStatusCard || state.privacyBusy) return
+        val generation = connectionGeneration
+        val previousWrite = privacyWrite
+        if (target == true) needsPrivacyCleanup = true
+        _uiState.update { it.copy(privacyEnabled = null, privacyBusy = true, privacyMessage = null) }
+        val job = scope.launch {
+            previousWrite?.join()
+            fun current() = !isStale(generation) && _uiState.value.activeSession === session
+            if (!current()) return@launch
+
+            // Let a submitted write finish before disconnect sends the final disable.
+            val result = target?.let { enabled ->
+                withContext(NonCancellable + Dispatchers.IO) {
+                    pClient.setPrivacyScreen(launch.targetHost, pCtx.agentPort, pCtx.agentAuthKey, enabled)
+                }
             }
-            if (res.ok) {
-                _uiState.update { it.copy(privacyEnabled = res.enabled) }
-                showToast(if (res.enabled) "已开启远程防窥黑屏" else "已关闭远程防窥黑屏")
+            if (!current()) return@launch
+            var message: String? = null
+            val enabled = if (result?.ok == true) {
+                result.enabled
             } else {
-                showToast(res.message ?: "切换防窥黑屏失败")
+                // Refresh and recovery after a lost response are both read-only.
+                val probe = withContext(Dispatchers.IO) {
+                    pClient.getDisplayState(launch.targetHost, pCtx.agentPort, pCtx.agentAuthKey)
+                }
+                if (!current()) return@launch
+                val observed = if (probe.ok) probe.display?.privacyEnabled else null
+                message = when {
+                    result != null && observed != target -> result.message ?: "切换防窥失败，请刷新状态。"
+                    !probe.ok -> probe.error ?: "无法读取防窥状态，请重试。"
+                    observed == null -> "电脑未返回防窥状态，请勿假定屏幕已遮挡。"
+                    else -> null
+                }
+                observed
             }
+            if (enabled != null) needsPrivacyCleanup = enabled
+            _uiState.update { it.copy(privacyEnabled = enabled, privacyBusy = false, privacyMessage = message) }
         }
+        if (target != null) privacyWrite = job
     }
 
     fun requestPowerAction(action: String, label: String) {
@@ -1406,6 +1455,7 @@ fun RemoteSessionScreen(
     fun setCapsuleExpanded(expanded: Boolean) {
         if (expanded) {
             controller.cancelActiveTouchInteraction()
+            if (state.privacyEnabled == true) controller.refreshPrivacy()
             isCapsuleIdle = false
             isCapsuleExpanded = true
         } else {
@@ -1428,6 +1478,11 @@ fun RemoteSessionScreen(
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 controller.cancelActiveTouchInteraction()
                 controller.resetStickyModifiers()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                val current = controller.uiState.value
+                if (current.activeSheet == SessionSheetKind.PRIVACY || current.privacyEnabled == true) {
+                    controller.refreshPrivacy()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1651,6 +1706,15 @@ fun RemoteSessionScreen(
                     onApplyReconnect = { controller.applyDraftQualityAndReconnect() },
                     onClose = { controller.closeSheet() },
                 )
+            }
+        }
+        SessionSheetKind.PRIVACY -> {
+            ModalBottomSheet(
+                onDismissRequest = { controller.closeSheet() },
+                containerColor = Color(0xFF1C1C1E),
+                contentColor = Color(0xFFF5F5F7),
+            ) {
+                PrivacySheetContent(state, controller)
             }
         }
         SessionSheetKind.CLIPBOARD -> {
@@ -2478,13 +2542,25 @@ private fun ExpandedHorizontalActionRows(
         }
     }
 
-    // Row 2: Sound, HUD, Clipboard, Privacy, Power, Help, Disconnect
+    // Row 2: Privacy, Sound, HUD, Clipboard, Power, Help, Disconnect
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        RDCapsuleButton(
+            onClick = { controller.openSheet(SessionSheetKind.PRIVACY) },
+            tone = if (state.privacyEnabled == true) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
+        ) {
+            Icon(
+                imageVector = if (state.privacyEnabled == true) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(if (state.privacyEnabled == true) "防窥中" else "防窥", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
         RDCapsuleButton(
             onClick = { controller.toggleMute() },
             tone = if (state.isMuted) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
@@ -2512,19 +2588,6 @@ private fun ExpandedHorizontalActionRows(
         ) {
             Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
             Text("剪贴板", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        }
-
-        RDCapsuleButton(
-            onClick = { controller.togglePrivacyScreen() },
-            enabled = controller.hasPeerChannel,
-            tone = if (state.privacyEnabled) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
-        ) {
-            Icon(
-                imageVector = if (state.privacyEnabled) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-            )
-            Text("防窥", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
 
         Box {
@@ -2613,7 +2676,44 @@ private fun ExpandedSideDrawerGrid(
             }
         }
 
-        // Row 2: Keyboard | Hotkeys
+        // Row 2: Privacy | Power
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RDCapsuleButton(
+                onClick = { controller.openSheet(SessionSheetKind.PRIVACY) },
+                tone = if (state.privacyEnabled == true) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = if (state.privacyEnabled == true) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(if (state.privacyEnabled == true) "防窥中" else "防窥", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                RDCapsuleButton(
+                    onClick = { onPowerMenuExpandedChange(true) },
+                    enabled = controller.hasPeerChannel,
+                    contentPadding = drawerButtonPadding,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Text("电源", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                PowerDropdownMenu(
+                    expanded = powerMenuExpanded,
+                    onDismissRequest = { onPowerMenuExpandedChange(false) },
+                    controller = controller,
+                )
+            }
+        }
+
+        // Row 3: Keyboard | Hotkeys
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2647,7 +2747,7 @@ private fun ExpandedSideDrawerGrid(
             }
         }
 
-        // Row 3: Quality | Sound/Mute
+        // Row 4: Quality | Sound/Mute
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2682,7 +2782,7 @@ private fun ExpandedSideDrawerGrid(
             }
         }
 
-        // Row 4: HUD | Clipboard
+        // Row 5: HUD | Clipboard
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2706,44 +2806,6 @@ private fun ExpandedSideDrawerGrid(
             ) {
                 Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
                 Text("剪贴板", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            }
-        }
-
-        // Row 5: Privacy | Power
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            RDCapsuleButton(
-                onClick = { controller.togglePrivacyScreen() },
-                enabled = controller.hasPeerChannel,
-                tone = if (state.privacyEnabled) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
-                contentPadding = drawerButtonPadding,
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = if (state.privacyEnabled) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text("防窥", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            }
-
-            Box(modifier = Modifier.weight(1f)) {
-                RDCapsuleButton(
-                    onClick = { onPowerMenuExpandedChange(true) },
-                    enabled = controller.hasPeerChannel,
-                    contentPadding = drawerButtonPadding,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Text("电源", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
-                PowerDropdownMenu(
-                    expanded = powerMenuExpanded,
-                    onDismissRequest = { onPowerMenuExpandedChange(false) },
-                    controller = controller,
-                )
             }
         }
 
@@ -3899,6 +3961,47 @@ private fun SheetToggleRow(title: String, checked: Boolean, onCheckedChange: (Bo
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF0A84FF)),
         )
+    }
+}
+
+@Composable
+private fun PrivacySheetContent(state: RemoteSessionUiState, controller: RemoteSessionController) {
+    val connected = state.activeSession != null && !state.showStatusCard
+    val ready = connected && !state.privacyBusy
+    val status = when {
+        !connected -> "未连接"
+        state.privacyBusy -> "处理中…"
+        state.privacyEnabled == true -> "已开启"
+        state.privacyEnabled == false -> "已关闭"
+        else -> "待确认"
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("电脑防窥", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        if (!controller.hasPeerChannel) {
+            Text("此连接没有设备控制通道。请从同一账号的同步设备列表发起远控。")
+            return@Column
+        }
+        Text("开启后，电脑的物理屏幕会变黑，手机仍可查看和操作桌面。", fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("防窥状态 · $status", modifier = Modifier.weight(1f))
+            TextButton(onClick = controller::refreshPrivacy, enabled = ready) { Text("刷新") }
+        }
+        state.privacyMessage?.let { Text(it, color = Color(0xFFFFB340), fontSize = 14.sp) }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (target in listOf(true, false)) {
+                RDCapsuleButton(
+                    onClick = { controller.setPrivacyScreen(target) },
+                    enabled = ready && state.privacyEnabled != target,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                ) {
+                    Text(if (target) "开启防窥" else "关闭防窥", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                }
+            }
+        }
     }
 }
 

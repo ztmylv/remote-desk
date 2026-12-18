@@ -372,7 +372,9 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
                     _sunshineConsecutiveRestarts = 0;
                     _lastSunshineStartUtc = DateTimeOffset.MinValue;
                     _sunshineCredsVerified = false;
-                    EnsureSunshineRunning();
+                    var result = ProvisionSunshineAndStartInternal(forceReprovision: false);
+                    if (!result.Ok)
+                        return new AgentIpcResponse(false, null, result.Error ?? "启动 Sunshine 失败。");
                 }
                 finally
                 {
@@ -983,6 +985,8 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
         if (!string.IsNullOrEmpty(user.SessionId))
             si.ArgumentList.Add($"XDG_SESSION_ID={user.SessionId}");
 
+        if (SunshineManager.NeedsAppImageExtraction(executablePath))
+            si.ArgumentList.Add("APPIMAGE_EXTRACT_AND_RUN=1");
         si.ArgumentList.Add(executablePath);
         foreach (var arg in arguments)
             si.ArgumentList.Add(arg);

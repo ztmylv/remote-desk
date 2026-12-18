@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -66,6 +67,13 @@ internal sealed class GameStreamClient
                     _httpTimeout,
                     ct).ConfigureAwait(false);
                 return ParseServerInfoXml(httpXml);
+            }
+            catch (HttpRequestException error) when (!ct.IsCancellationRequested &&
+                error.GetBaseException() is SocketException { SocketErrorCode: SocketError.ConnectionRefused })
+            {
+                throw new HttpRequestException(error.HttpRequestError,
+                    $"目标 {validatedHost}:{HttpPort} 拒绝连接。请在被控端「本机被控」确认已允许被控并启动 Sunshine，再核对目标地址及防火墙 TCP {HttpsPort}/{HttpPort} 设置。",
+                    error, error.StatusCode);
             }
             catch (TimeoutException timeoutEx) when (!ct.IsCancellationRequested)
             {

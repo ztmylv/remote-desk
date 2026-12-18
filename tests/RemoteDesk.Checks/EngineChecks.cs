@@ -155,6 +155,12 @@ internal static class EngineChecks
                 .GetAwaiter().GetResult();
             Equal(EngineInstallState.ManagedInstalled, upgraded.State);
             Equal("MZ-SUNSHINE-V2", File.ReadAllText(upgraded.ExecutablePath!));
+
+            var invalidImage = Path.Combine(root, "error.AppImage");
+            File.WriteAllText(invalidImage, "<html>Rate limit exceeded</html>");
+            Throws<InvalidDataException>(() =>
+                manager.InstallFromLocalFileAsync(EngineKind.Sunshine, invalidImage).GetAwaiter().GetResult());
+            Equal("MZ-SUNSHINE-V2", File.ReadAllText(upgraded.ExecutablePath!));
         }),
 
         ("EngineManager rejects Zip Slip path traversal archives", () =>
@@ -247,6 +253,54 @@ internal static class EngineChecks
                 .GetAwaiter().GetResult();
             Equal(EngineInstallState.ManagedInstalled, managedStatus.State);
             Equal(easyTierExeName, Path.GetFileName(managedStatus.ExecutablePath));
+        }),
+
+        ("EngineManager uses verified Linux x64 assets only on GitHub API rate limits", () =>
+        {
+            foreach (var kind in new[] { EngineKind.Sunshine, EngineKind.EasyTier })
+            {
+                var requests = new List<string>();
+                using var client = new HttpClient(new StubHttpMessageHandler(request =>
+                {
+                    requests.Add(request.RequestUri!.AbsoluteUri);
+                    return requests.Count switch
+                    {
+                        1 => new HttpResponseMessage(HttpStatusCode.Forbidden),
+                        2 when kind == EngineKind.Sunshine => new HttpResponseMessage(HttpStatusCode.Forbidden)
+                            { ReasonPhrase = "rate limit exceeded" },
+                        2 => new HttpResponseMessage(HttpStatusCode.TooManyRequests),
+                        _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("wrong asset") },
+                    };
+                }));
+                var manager = new EngineManager(Path.Combine(tempRoot, $"rate-limit-{kind}"), client);
+                void Install() => manager.InstallFromGitHubAsync(kind, "https://mirror.example.test").GetAwaiter().GetResult();
+                Throws<HttpRequestException>(Install);
+                Equal(1, requests.Count);
+                if (OperatingSystem.IsLinux() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
+                    System.Runtime.InteropServices.Architecture.X64)
+                {
+                    try
+                    {
+                        Install();
+                        throw new InvalidOperationException("Corrupt download was installed.");
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        Equal(true, ex.Message.Contains("SHA-256", StringComparison.Ordinal));
+                    }
+                    Equal(4, requests.Count);
+                    Equal("https://mirror.example.test/" + requests[3], requests[2]);
+                    Equal(true, requests[3].StartsWith(kind == EngineKind.Sunshine
+                        ? "https://github.com/SunshineStream/Sunshine/releases/download/"
+                        : "https://github.com/EasyTier/EasyTier/releases/download/", StringComparison.Ordinal));
+                }
+                else
+                {
+                    Throws<HttpRequestException>(Install);
+                    Equal(2, requests.Count);
+                }
+                Equal(EngineInstallState.NotInstalled, manager.Inspect(kind).State);
+            }
         }),
 
         ("EngineManager.InstallFromGitHubAsync uses User-Agent, mirror fallback, and writes engine-meta.json", () =>

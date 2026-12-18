@@ -827,12 +827,15 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
             return bridged
         }
 
+        // Only the interactive session owns the curtain. A daemon fallback cannot confirm it.
+        let privacyEnabled = isSystemService ? nil : privacyCurtain.isEnabled
         guard let snapshot = displayBackend.queryCurrentAndSupportedModes() else {
             return AgentDisplayStateDto(
                 current: DisplayModeInfo(width: 1920, height: 1080, refreshRate: 60),
                 supported: [],
                 overrideActive: false,
-                original: nil
+                original: nil,
+                privacyEnabled: privacyEnabled
             )
         }
 
@@ -844,7 +847,8 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
             current: snapshot.current,
             supported: snapshot.supported,
             overrideActive: active,
-            original: orig
+            original: orig,
+            privacyEnabled: privacyEnabled
         )
     }
 
