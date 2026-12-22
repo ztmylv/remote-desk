@@ -495,6 +495,105 @@ internal static class EasyTierChecks
             }
         }),
 
+        ("EasyTierRouteMode defaults to AutoDirect, round-trips JSON safely, and maps exact flags for standard/elevated start", () =>
+        {
+            // Default is AutoDirect.
+            var defaultCfg = new EasyTierConfig();
+            Equal(EasyTierRouteMode.AutoDirect, defaultCfg.RouteMode);
+
+            // JSON roundtrip for all 3 modes.
+            var modesAndJson = new[]
+            {
+                (EasyTierRouteMode.AutoDirect, "\"autoDirect\""),
+                (EasyTierRouteMode.LatencyFirst, "\"latencyFirst\""),
+                (EasyTierRouteMode.ForceRelay, "\"forceRelay\""),
+            };
+            foreach (var (mode, expectedJson) in modesAndJson)
+            {
+                var serialized = JsonSerializer.Serialize(mode);
+                Equal(expectedJson, serialized);
+                Equal(mode, JsonSerializer.Deserialize<EasyTierRouteMode>(serialized));
+            }
+
+            // Missing, null, unknown string, snake_case, case-insensitive, and integer inputs.
+            var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+            var missing = JsonSerializer.Deserialize<EasyTierConfig>("""{"enabled":false,"networkName":"n","networkSecret":"s"}""", jsonOptions);
+            Equal(EasyTierRouteMode.AutoDirect, missing!.RouteMode);
+
+            var nullMode = JsonSerializer.Deserialize<EasyTierConfig>("""{"enabled":false,"routeMode":null}""", jsonOptions);
+            Equal(EasyTierRouteMode.AutoDirect, nullMode!.RouteMode);
+
+            var unknownMode = JsonSerializer.Deserialize<EasyTierConfig>("""{"enabled":false,"routeMode":"quantumMesh"}""", jsonOptions);
+            Equal(EasyTierRouteMode.AutoDirect, unknownMode!.RouteMode);
+
+            var validLatency = JsonSerializer.Deserialize<EasyTierConfig>("""{"enabled":false,"routeMode":"latencyFirst"}""", jsonOptions);
+            Equal(EasyTierRouteMode.LatencyFirst, validLatency!.RouteMode);
+
+            var validForceRelay = JsonSerializer.Deserialize<EasyTierConfig>("""{"enabled":false,"routeMode":"forceRelay"}""", jsonOptions);
+            Equal(EasyTierRouteMode.ForceRelay, validForceRelay!.RouteMode);
+
+            Equal(EasyTierRouteMode.AutoDirect, JsonSerializer.Deserialize<EasyTierRouteMode>("\"auto_direct\""));
+            Equal(EasyTierRouteMode.LatencyFirst, JsonSerializer.Deserialize<EasyTierRouteMode>("\"latency_first\""));
+            Equal(EasyTierRouteMode.ForceRelay, JsonSerializer.Deserialize<EasyTierRouteMode>("\"force_relay\""));
+            Equal(EasyTierRouteMode.LatencyFirst, JsonSerializer.Deserialize<EasyTierRouteMode>("\"LATENCYFIRST\""));
+            Equal(EasyTierRouteMode.ForceRelay, JsonSerializer.Deserialize<EasyTierRouteMode>("\"FORCERELAY\""));
+            Equal(EasyTierRouteMode.AutoDirect, JsonSerializer.Deserialize<EasyTierRouteMode>("0"));
+            Equal(EasyTierRouteMode.LatencyFirst, JsonSerializer.Deserialize<EasyTierRouteMode>("1"));
+            Equal(EasyTierRouteMode.ForceRelay, JsonSerializer.Deserialize<EasyTierRouteMode>("2"));
+            Equal(EasyTierRouteMode.AutoDirect, JsonSerializer.Deserialize<EasyTierRouteMode>("99"));
+            Equal(EasyTierRouteMode.AutoDirect, JsonSerializer.Deserialize<EasyTierRouteMode>("{}"));
+
+            // SettingsStore roundtrip preserves RouteMode.
+            var settingsPath = Path.Combine(tempRoot, "settings-routemode-" + Guid.NewGuid().ToString("N"), "settings.json");
+            var store = new SettingsStore(settingsPath);
+            var latencyCfg = new EasyTierConfig
+            {
+                Enabled = true,
+                NetworkName = "route-net",
+                NetworkSecret = "route-secret",
+                PeerUrl = "tcp://1.2.3.4:11010",
+                RouteMode = EasyTierRouteMode.LatencyFirst,
+            };
+            store.Save(new AppSettings { EasyTier = latencyCfg });
+            Equal(EasyTierRouteMode.LatencyFirst, new SettingsStore(settingsPath).Load().EasyTier?.RouteMode);
+
+            store.Save(new AppSettings { EasyTier = latencyCfg with { RouteMode = EasyTierRouteMode.ForceRelay } });
+            Equal(EasyTierRouteMode.ForceRelay, new SettingsStore(settingsPath).Load().EasyTier?.RouteMode);
+
+            // CreateCoreStartInfo and CreateElevatedCoreStartInfo emit exact flags for all 3 modes.
+            var root = Path.Combine(tempRoot, "easytier-routemode-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            var coreExe = Path.Combine(root, OperatingSystem.IsLinux() ? "easytier-core" : "easytier-core.exe");
+            File.WriteAllBytes(coreExe, []);
+
+            var cases = new[]
+            {
+                (Mode: EasyTierRouteMode.AutoDirect, ExpectLatencyFirst: false, ExpectDisableP2p: false),
+                (Mode: EasyTierRouteMode.LatencyFirst, ExpectLatencyFirst: true, ExpectDisableP2p: false),
+                (Mode: EasyTierRouteMode.ForceRelay, ExpectLatencyFirst: false, ExpectDisableP2p: true),
+            };
+            foreach (var c in cases)
+            {
+                var cfg = latencyCfg with { RouteMode = c.Mode };
+
+                var standard = EasyTierManager.CreateCoreStartInfo(coreExe, cfg);
+                Equal(c.ExpectLatencyFirst, standard.ArgumentList.Contains("--latency-first"));
+                Equal(c.ExpectDisableP2p, standard.ArgumentList.Contains("--disable-p2p"));
+
+                var elevated = EasyTierManager.CreateElevatedCoreStartInfo(coreExe, cfg);
+                if (OperatingSystem.IsLinux())
+                {
+                    Equal(c.ExpectLatencyFirst, elevated.ArgumentList.Contains("--latency-first"));
+                    Equal(c.ExpectDisableP2p, elevated.ArgumentList.Contains("--disable-p2p"));
+                }
+                else
+                {
+                    Equal(c.ExpectLatencyFirst, elevated.Arguments.Contains("--latency-first", StringComparison.Ordinal));
+                    Equal(c.ExpectDisableP2p, elevated.Arguments.Contains("--disable-p2p", StringComparison.Ordinal));
+                }
+            }
+        }),
+
         ("TargetHostResolver.BuildCandidates orders VirtualIpv4 vs LanIpv4 and filters loopback/APIPA", () =>
         {
             var device = new SyncedDeviceInfo(

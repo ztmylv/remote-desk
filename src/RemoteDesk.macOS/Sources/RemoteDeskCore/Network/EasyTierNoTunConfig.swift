@@ -52,6 +52,7 @@ public struct EasyTierNoTunConfig: Codable, Equatable, Sendable {
     public var portForwards: [EasyTierPortForwardRule]
     public var enableEncryption: Bool
     public var latencyFirst: Bool
+    public var disableP2p: Bool
     public var listeners: [String]
 
     public init(
@@ -65,6 +66,7 @@ public struct EasyTierNoTunConfig: Codable, Equatable, Sendable {
         portForwards: [EasyTierPortForwardRule] = [],
         enableEncryption: Bool = true,
         latencyFirst: Bool = true,
+        disableP2p: Bool = false,
         listeners: [String] = []
     ) {
         self.instanceName = instanceName
@@ -77,6 +79,7 @@ public struct EasyTierNoTunConfig: Codable, Equatable, Sendable {
         self.portForwards = portForwards
         self.enableEncryption = enableEncryption
         self.latencyFirst = latencyFirst
+        self.disableP2p = disableP2p
         self.listeners = listeners
     }
 
@@ -127,6 +130,7 @@ public struct EasyTierNoTunConfig: Codable, Equatable, Sendable {
             portForwards: portForwards,
             enableEncryption: enableEncryption,
             latencyFirst: latencyFirst,
+            disableP2p: disableP2p,
             listeners: listeners
         )
     }
@@ -182,6 +186,7 @@ public struct EasyTierNoTunConfig: Codable, Equatable, Sendable {
         lines.append("no_tun = true")
         lines.append("enable_encryption = \(enableEncryption ? "true" : "false")")
         lines.append("latency_first = \(latencyFirst ? "true" : "false")")
+        lines.append("disable_p2p = \(disableP2p ? "true" : "false")")
         lines.append("")
         return lines.joined(separator: "\n")
     }
@@ -412,6 +417,7 @@ public enum EasyTierNoTunConfigBuilder {
         instanceName: String = defaultInstanceName,
         enableEncryption: Bool = true,
         latencyFirst: Bool = true,
+        disableP2p: Bool = false,
         listeners: [String] = defaultListeners
     ) throws -> EasyTierNoTunConfig {
         let rules: [EasyTierPortForwardRule]
@@ -438,6 +444,7 @@ public enum EasyTierNoTunConfigBuilder {
             portForwards: rules,
             enableEncryption: enableEncryption,
             latencyFirst: latencyFirst,
+            disableP2p: disableP2p,
             listeners: listeners
         )
         return try config.validated()
@@ -452,7 +459,8 @@ public enum EasyTierNoTunConfigBuilder {
         extraRtspPort: Int? = nil,
         hostname: String? = nil,
         instanceName: String = defaultInstanceName,
-        enableEncryption: Bool = true
+        enableEncryption: Bool = true,
+        routeMode: EasyTierRouteMode = .autoDirect
     ) throws -> EasyTierNoTunConfig {
         try build(
             networkName: meshConfig.networkName,
@@ -465,7 +473,9 @@ public enum EasyTierNoTunConfigBuilder {
             extraRtspPort: extraRtspPort,
             hostname: hostname,
             instanceName: instanceName,
-            enableEncryption: enableEncryption
+            enableEncryption: enableEncryption,
+            latencyFirst: routeMode.usesLatencyFirst,
+            disableP2p: routeMode.disablesP2p
         )
     }
 
@@ -491,7 +501,9 @@ public enum EasyTierNoTunConfigBuilder {
             extraRtspPort: extraRtspPort,
             hostname: hostname,
             instanceName: instanceName,
-            enableEncryption: enableEncryption
+            enableEncryption: enableEncryption,
+            latencyFirst: easyTierConfig.routeMode.usesLatencyFirst,
+            disableP2p: easyTierConfig.routeMode.disablesP2p
         )
     }
 

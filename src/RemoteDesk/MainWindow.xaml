@@ -1833,6 +1833,91 @@
                                             Style="{StaticResource InlineLinkButton}" VerticalAlignment="Center" Margin="2,0,0,6" />
                                 </WrapPanel>
 
+                                <!-- Route Mode Selector -->
+                                <StackPanel Margin="0,0,0,12">
+                                    <TextBlock Text="选路模式" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Muted}" Margin="0,0,0,6" />
+                                    <Border Background="{DynamicResource SurfaceSubtle}"
+                                            BorderBrush="{DynamicResource CardBorder}"
+                                            BorderThickness="1" CornerRadius="10" Padding="3"
+                                            HorizontalAlignment="Left">
+                                        <Border.Resources>
+                                            <Style TargetType="RadioButton">
+                                                <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+                                                <Setter Property="Background" Value="Transparent" />
+                                                <Setter Property="BorderBrush" Value="Transparent" />
+                                                <Setter Property="BorderThickness" Value="1" />
+                                                <Setter Property="FontSize" Value="12" />
+                                                <Setter Property="FontWeight" Value="Medium" />
+                                                <Setter Property="Padding" Value="12,6" />
+                                                <Setter Property="Cursor" Value="Hand" />
+                                                <Setter Property="VerticalContentAlignment" Value="Center" />
+                                                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                                                <Setter Property="SnapsToDevicePixels" Value="True" />
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="RadioButton">
+                                                            <Border x:Name="SegmentBd"
+                                                                    Background="{TemplateBinding Background}"
+                                                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                                                    CornerRadius="7"
+                                                                    Padding="{TemplateBinding Padding}"
+                                                                    SnapsToDevicePixels="True">
+                                                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                                                                  RecognizesAccessKey="True" />
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                    <Setter TargetName="SegmentBd" Property="Background" Value="{DynamicResource Hover}" />
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+                                                                </Trigger>
+                                                                <Trigger Property="IsChecked" Value="True">
+                                                                    <Setter TargetName="SegmentBd" Property="Background" Value="{DynamicResource SegmentThumb}" />
+                                                                    <Setter TargetName="SegmentBd" Property="BorderBrush" Value="{DynamicResource AccentBorder}" />
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+                                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                                </Trigger>
+                                                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                                                    <Setter TargetName="SegmentBd" Property="BorderBrush" Value="{DynamicResource Focus}" />
+                                                                </Trigger>
+                                                                <Trigger Property="IsEnabled" Value="False">
+                                                                    <Setter TargetName="SegmentBd" Property="Opacity" Value="0.5" />
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </Border.Resources>
+                                        <WrapPanel Orientation="Horizontal">
+                                            <RadioButton x:Name="EasyTierRouteModeAutoDirect"
+                                                         GroupName="EasyTierRouteMode"
+                                                         Content="自动直连优先"
+                                                         IsChecked="True"
+                                                         Checked="EasyTierRouteModeChanged"
+                                                         AutomationProperties.AutomationId="EasyTierRouteModeAutoDirect" />
+                                            <RadioButton x:Name="EasyTierRouteModeLatencyFirst"
+                                                         GroupName="EasyTierRouteMode"
+                                                         Content="低延迟优先（自动切中转）"
+                                                         Margin="2,0,0,0"
+                                                         Checked="EasyTierRouteModeChanged"
+                                                         AutomationProperties.AutomationId="EasyTierRouteModeLatencyFirst" />
+                                            <RadioButton x:Name="EasyTierRouteModeForceRelay"
+                                                         GroupName="EasyTierRouteMode"
+                                                         Content="强制中转"
+                                                         Margin="2,0,0,0"
+                                                         Checked="EasyTierRouteModeChanged"
+                                                         AutomationProperties.AutomationId="EasyTierRouteModeForceRelay" />
+                                        </WrapPanel>
+                                    </Border>
+                                    <TextBlock x:Name="EasyTierRouteModeHintText"
+                                               Text="优先 P2P 直连，直连不通时回退中转"
+                                               FontSize="11.5" Foreground="{DynamicResource Muted}"
+                                               TextWrapping="Wrap" Margin="2,6,0,0" />
+                                </StackPanel>
+
                                 <Border Height="1" Background="{DynamicResource Line}" Margin="0,0,0,10" />
 
                                 <!-- Editable EasyTier Configuration Form (Manual / Advanced Mode) -->

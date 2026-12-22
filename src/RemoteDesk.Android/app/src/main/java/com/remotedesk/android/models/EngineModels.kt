@@ -1,9 +1,16 @@
 package com.remotedesk.android.models
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -16,6 +23,81 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.net.URI
 
+@Serializable(with = EasyTierRouteModeSerializer::class)
+enum class EasyTierRouteMode(
+    val wireValue: String,
+    val displayName: String,
+    val shortDescription: String,
+    val usesLatencyFirst: Boolean,
+    val disablesP2p: Boolean,
+) {
+    @SerialName("autoDirect")
+    AUTO_DIRECT(
+        wireValue = "autoDirect",
+        displayName = "自动直连优先",
+        shortDescription = "优先 P2P 直连，直连不通时回退中转",
+        usesLatencyFirst = false,
+        disablesP2p = false,
+    ),
+
+    @SerialName("latencyFirst")
+    LATENCY_FIRST(
+        wireValue = "latencyFirst",
+        displayName = "低延迟优先（自动切中转）",
+        shortDescription = "实时测速选路，直连延迟高时自动切中转（建议被控端也开启以保证双向对称选路）",
+        usesLatencyFirst = true,
+        disablesP2p = false,
+    ),
+
+    @SerialName("forceRelay")
+    FORCE_RELAY(
+        wireValue = "forceRelay",
+        displayName = "强制中转",
+        shortDescription = "禁用 P2P 直连，全程通过中转服务器转发（建议被控端也开启以保证双向对称选路）",
+        usesLatencyFirst = false,
+        disablesP2p = true,
+    ),
+    ;
+
+    companion object {
+        fun fromWireValue(raw: String?): EasyTierRouteMode =
+            entries.firstOrNull { it.wireValue == raw } ?: AUTO_DIRECT
+
+        fun fromFlags(latencyFirst: Boolean, disableP2p: Boolean): EasyTierRouteMode = when {
+            disableP2p -> FORCE_RELAY
+            latencyFirst -> LATENCY_FIRST
+            else -> AUTO_DIRECT
+        }
+    }
+}
+
+object EasyTierRouteModeSerializer : KSerializer<EasyTierRouteMode> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("EasyTierRouteMode", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: EasyTierRouteMode) {
+        encoder.encodeString(value.wireValue)
+    }
+
+    override fun deserialize(decoder: Decoder): EasyTierRouteMode {
+        val raw = if (decoder is JsonDecoder) {
+            val element = decoder.decodeJsonElement()
+            if (element is JsonPrimitive && element.isString) {
+                element.content
+            } else {
+                null
+            }
+        } else {
+            try {
+                decoder.decodeString()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return EasyTierRouteMode.fromWireValue(raw)
+    }
+}
+
 @Serializable
 data class EasyTierConfig(
     val enabled: Boolean = false,
@@ -27,6 +109,7 @@ data class EasyTierConfig(
     val fallbackPeerUrl: String? = null,
     val enableRelayFallback: Boolean = true,
     val autoStartWithApp: Boolean = false,
+    val routeMode: EasyTierRouteMode = EasyTierRouteMode.AUTO_DIRECT,
 ) {
     fun getEffectivePeerUrls(): List<String> {
         val urls = mutableListOf<String>()

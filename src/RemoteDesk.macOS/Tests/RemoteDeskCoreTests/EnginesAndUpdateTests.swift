@@ -90,6 +90,38 @@ final class EnginesAndUpdateTests: XCTestCase {
         XCTAssertTrue(args.contains("ws://1.2.3.4:11011"))
         XCTAssertTrue(args.contains("My-MacBook-Pro"))
         XCTAssertTrue(args.contains("127.0.0.1:15888"))
+        XCTAssertFalse(args.contains("--latency-first"))
+        XCTAssertFalse(args.contains("--disable-p2p"))
+
+        var latencyCfg = cfg
+        latencyCfg.routeMode = .latencyFirst
+        let latencyArgs = try EasyTierManager.buildCoreArguments(config: latencyCfg, hostName: "My MacBook Pro!")
+        XCTAssertTrue(latencyArgs.contains("--latency-first"))
+        XCTAssertFalse(latencyArgs.contains("--disable-p2p"))
+
+        var relayCfg = cfg
+        relayCfg.routeMode = .forceRelay
+        let relayArgs = try EasyTierManager.buildCoreArguments(config: relayCfg, hostName: "My MacBook Pro!")
+        XCTAssertFalse(relayArgs.contains("--latency-first"))
+        XCTAssertTrue(relayArgs.contains("--disable-p2p"))
+
+        // EasyTierRouteMode JSON decoding & backwards-compatible defaulting
+        let decoder = JSONDecoder()
+        let missingModeJson = #"{"enabled":true,"networkName":"rd_net","networkSecret":"sec123","peerUrl":"tcp://1.2.3.4:11010"}"#
+        let decodedMissing = try decoder.decode(EasyTierConfig.self, from: Data(missingModeJson.utf8))
+        XCTAssertEqual(decodedMissing.routeMode, .autoDirect)
+
+        let unknownModeJson = #"{"enabled":true,"networkName":"rd_net","networkSecret":"sec123","peerUrl":"tcp://1.2.3.4:11010","routeMode":"futureMode"}"#
+        let decodedUnknown = try decoder.decode(EasyTierConfig.self, from: Data(unknownModeJson.utf8))
+        XCTAssertEqual(decodedUnknown.routeMode, .autoDirect)
+
+        for mode in EasyTierRouteMode.allCases {
+            var encodedCfg = cfg
+            encodedCfg.routeMode = mode
+            let data = try JSONEncoder().encode(encodedCfg)
+            let decoded = try decoder.decode(EasyTierConfig.self, from: data)
+            XCTAssertEqual(decoded.routeMode, mode)
+        }
 
         // Reject shell injection & invalid IPv4
         XCTAssertThrowsError(try EasyTierConfig.validateNetworkToken("abc;rm",))

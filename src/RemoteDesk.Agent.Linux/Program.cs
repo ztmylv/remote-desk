@@ -313,6 +313,7 @@ internal static class Program
                 AutoSyncEnabled = true,
             };
 
+            var existingRouteMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect;
             var updatedEasyTier = new EasyTierConfig
             {
                 Enabled = true,
@@ -324,6 +325,7 @@ internal static class Program
                 VirtualIpv4 = string.IsNullOrWhiteSpace(assignedIp) ? null : $"{assignedIp}/24",
                 EnableRelayFallback = true,
                 AutoStartWithApp = true,
+                RouteMode = existingRouteMode,
             };
 
             var updatedSettings = settings with
@@ -782,7 +784,7 @@ internal static class Program
             var plus = info.IndexOf('+');
             return plus > 0 ? info[..plus] : info;
         }
-        return asm.GetName().Version?.ToString(3) ?? "2.2.6";
+        return asm.GetName().Version?.ToString(3) ?? "2.2.7";
     }
 
     private static void PrintVersion() => Console.WriteLine($"remotedesk-agent {GetVersionString()}");

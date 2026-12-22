@@ -1078,7 +1078,7 @@ public final class AgentRuntime: @unchecked Sendable {
 
         do {
             let validated = try EasyTierConfig.validate(etCfg)
-            let fingerprint = "\(coreExe)|\(validated.networkName)|\(validated.networkSecret)|\(validated.peerUrl)|\(validated.fallbackPeerUrl ?? "")|\(validated.autoAssignIpv4)|\(validated.virtualIpv4 ?? "")"
+            let fingerprint = "\(coreExe)|\(validated.networkName)|\(validated.networkSecret)|\(validated.peerUrl)|\(validated.fallbackPeerUrl ?? "")|\(validated.autoAssignIpv4)|\(validated.virtualIpv4 ?? "")|\(validated.routeMode.rawValue)"
 
             let prevFingerprint = stateLock.withLock { lastAppliedEasyTierFingerprint }
 
@@ -1089,7 +1089,7 @@ public final class AgentRuntime: @unchecked Sendable {
 
             if !EasyTierManager.isMeshRunning() {
                 _ = try EasyTierManager.startMesh(coreExecutable: coreExe, config: validated)
-                log("Started EasyTier mesh (\(validated.networkName), staticIp=\(validated.virtualIpv4 ?? "dhcp")).")
+                log("Started EasyTier mesh (\(validated.networkName), staticIp=\(validated.virtualIpv4 ?? "dhcp"), routeMode=\(validated.routeMode.rawValue)).")
             }
 
             stateLock.withLock {

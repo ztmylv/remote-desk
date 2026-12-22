@@ -272,6 +272,7 @@ public final class MobileAppViewModel: ObservableObject {
     @Published public var manualEasyTierSecret: String = ""
     @Published public var manualEasyTierVirtualIpv4: String = ""
     @Published public var manualEasyTierAutoAssign: Bool = true
+    @Published public var easyTierRouteMode: EasyTierRouteMode = .autoDirect
     @Published public var easyTierFeedback: String?
     @Published public var localNetworkInfo: LocalNetworkInfo = LocalNetworkInfo(hostName: UIDevice.current.name, ipv4Addresses: [], ipv6Addresses: [])
     @Published public var localHostRenameInput: String = ""
@@ -279,6 +280,7 @@ public final class MobileAppViewModel: ObservableObject {
     private var activeTunnelTargetIp: String?
     private var activeTunnelSunshinePort: Int = 47989
     private var activeTunnelAgentPort: Int = AgentIpcConstants.defaultAgentPort
+    private var activeTunnelRouteMode: EasyTierRouteMode?
     private var lastRouteFailureReason: String?
     private var heartbeatTimer: Timer?
     private var isBootstrappingInitialState: Bool = false
@@ -1305,6 +1307,7 @@ public final class MobileAppViewModel: ObservableObject {
                 autoSyncEnabled: true
             )
 
+            let existingRouteMode = settings.easyTier?.routeMode ?? easyTierRouteMode
             settings.easyTier = EasyTierConfig(
                 enabled: true,
                 networkName: authResult.meshConfig.networkName,
@@ -1314,7 +1317,8 @@ public final class MobileAppViewModel: ObservableObject {
                 peerUrl: authResult.meshConfig.peerUrl,
                 fallbackPeerUrl: authResult.meshConfig.fallbackWsUrl,
                 enableRelayFallback: true,
-                autoStartWithApp: true
+                autoStartWithApp: true,
+                routeMode: existingRouteMode
             )
             syncPasswordInput = ""
             syncInviteCodeInput = ""
@@ -1547,11 +1551,13 @@ public final class MobileAppViewModel: ObservableObject {
             let targetIp = rawTargetIp.map {
                 EasyTierPeerHelpers.stripCidrSuffix($0).trimmingCharacters(in: .whitespacesAndNewlines)
             }.flatMap { $0.isEmpty ? nil : $0 }
+            let currentRouteMode = easyTierRouteMode
             let noTunCfg = try buildNoTunConfig(
                 from: config,
                 targetVirtualIp: targetIp,
                 sunshinePort: activeTunnelSunshinePort,
-                agentPort: activeTunnelAgentPort
+                agentPort: activeTunnelAgentPort,
+                routeMode: currentRouteMode
             )
             // Offload Rust FFI startup (Tokio runtime + UDP sockets) off @MainActor so the UI
             // remains responsive and iOS can present Local Network permission prompts cleanly.
@@ -1560,6 +1566,7 @@ public final class MobileAppViewModel: ObservableObject {
                 try bridge.startOrHotPatch(config: noTunCfg)
             }.value
             activeTunnelTargetIp = targetIp
+            activeTunnelRouteMode = currentRouteMode
             easyTierRunning = true
             easyTierDetailMessage = "EasyTier no-tun 隧道运行中（无需 VPN 权限）"
             try? await Task.sleep(nanoseconds: 350_000_000)
@@ -1581,10 +1588,60 @@ public final class MobileAppViewModel: ObservableObject {
         }.value
         easyTierRunning = false
         activeTunnelTargetIp = nil
+        activeTunnelRouteMode = nil
         easyTierPeerRows = []
         easyTierDetailMessage = "EasyTier no-tun 隧道已停止"
         if !silent {
             showBanner("已停止 EasyTier 虚拟组网。", tone: .neutral)
+        }
+    }
+
+    public func setEasyTierRouteMode(_ mode: EasyTierRouteMode) async {
+        guard easyTierRouteMode != mode || settings.easyTier?.routeMode != mode else { return }
+        easyTierRouteMode = mode
+        var updated = settings.easyTier ?? EasyTierConfig()
+        updated.routeMode = mode
+        settings.easyTier = updated
+        persistSettingsQuietly()
+
+        guard easyTierRunning else {
+            easyTierFeedback = "路由模式已切换为「\(mode.displayName)」，下次启动隧道时生效。"
+            return
+        }
+
+        guard !updated.networkName.isEmpty, !updated.networkSecret.isEmpty else {
+            return
+        }
+
+        let bridge = easyTierBridge
+        let available = await Task.detached(priority: .utility) { bridge.isAvailable }.value
+        guard available else { return }
+
+        do {
+            let rawTargetIp = activeTunnelTargetIp ?? remoteSyncedDevices.first(where: { $0.isOnline && !$0.virtualIpv4.isEmpty })?.virtualIpv4
+            let targetIp = rawTargetIp.map {
+                EasyTierPeerHelpers.stripCidrSuffix($0).trimmingCharacters(in: .whitespacesAndNewlines)
+            }.flatMap { $0.isEmpty ? nil : $0 }
+            let noTunCfg = try buildNoTunConfig(
+                from: updated,
+                targetVirtualIp: targetIp,
+                sunshinePort: activeTunnelSunshinePort,
+                agentPort: activeTunnelAgentPort,
+                routeMode: mode
+            )
+            try await Task.detached(priority: .utility) {
+                try bridge.startOrHotPatch(config: noTunCfg)
+            }.value
+            activeTunnelTargetIp = targetIp
+            activeTunnelRouteMode = mode
+            easyTierRunning = true
+            easyTierDetailMessage = "EasyTier no-tun 隧道运行中（\(mode.displayName)）"
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            await refreshEasyTierStatus()
+            showBanner("已切换路由模式为「\(mode.displayName)」并重启隧道。", tone: .ready)
+        } catch {
+            easyTierDetailMessage = "切换路由模式失败：\(error.localizedDescription)"
+            showBanner(easyTierDetailMessage, tone: .danger)
         }
     }
 
@@ -1598,7 +1655,8 @@ public final class MobileAppViewModel: ObservableObject {
             peerUrl: manualEasyTierPeerUrl.trimmingCharacters(in: .whitespacesAndNewlines),
             fallbackPeerUrl: settings.easyTier?.fallbackPeerUrl,
             enableRelayFallback: true,
-            autoStartWithApp: true
+            autoStartWithApp: true,
+            routeMode: easyTierRouteMode
         )
         do {
             let validated = try EasyTierConfig.validate(draft)
@@ -1666,10 +1724,12 @@ public final class MobileAppViewModel: ObservableObject {
             return (false, "尚未配置 EasyTier 组网参数，请先登录同步账号或手动填写组网信息。")
         }
 
+        let currentRouteMode = easyTierRouteMode
         let needsReconfigure = !easyTierRunning ||
             activeTunnelTargetIp?.caseInsensitiveCompare(cleanTargetIp) != .orderedSame ||
             activeTunnelSunshinePort != sunshinePort ||
-            activeTunnelAgentPort != agentPort
+            activeTunnelAgentPort != agentPort ||
+            activeTunnelRouteMode != currentRouteMode
 
         if needsReconfigure {
             do {
@@ -1683,7 +1743,8 @@ public final class MobileAppViewModel: ObservableObject {
                             agentPort: agentPort,
                             meshConfig: mesh,
                             assignedVirtualIp: assignedIp,
-                            hostname: displayName
+                            hostname: displayName,
+                            routeMode: currentRouteMode
                         )
                     }.value
                 } else {
@@ -1691,7 +1752,8 @@ public final class MobileAppViewModel: ObservableObject {
                         from: config,
                         targetVirtualIp: cleanTargetIp,
                         sunshinePort: sunshinePort,
-                        agentPort: agentPort
+                        agentPort: agentPort,
+                        routeMode: currentRouteMode
                     )
                     try await Task.detached(priority: .utility) {
                         try bridge.startOrHotPatch(config: noTunCfg)
@@ -1700,6 +1762,7 @@ public final class MobileAppViewModel: ObservableObject {
                 activeTunnelTargetIp = cleanTargetIp
                 activeTunnelSunshinePort = sunshinePort
                 activeTunnelAgentPort = agentPort
+                activeTunnelRouteMode = currentRouteMode
                 easyTierRunning = true
             } catch {
                 return (false, "EasyTier no-tun 端口转发配置失败：\(error.localizedDescription)")
@@ -1758,11 +1821,13 @@ public final class MobileAppViewModel: ObservableObject {
         from config: EasyTierConfig,
         targetVirtualIp: String?,
         sunshinePort: Int,
-        agentPort: Int
+        agentPort: Int,
+        routeMode: EasyTierRouteMode? = nil
     ) throws -> EasyTierNoTunConfig {
         let assignedOrStatic = config.autoAssignIpv4
             ? settings.account?.assignedVirtualIpv4
             : (config.virtualIpv4 ?? settings.account?.assignedVirtualIpv4)
+        let effectiveRouteMode = routeMode ?? easyTierRouteMode
 
         return try EasyTierNoTunConfigBuilder.build(
             networkName: config.networkName,
@@ -1772,7 +1837,9 @@ public final class MobileAppViewModel: ObservableObject {
             targetVirtualIp: targetVirtualIp,
             sunshinePort: sunshinePort,
             agentPort: agentPort,
-            hostname: localDisplayName
+            hostname: localDisplayName,
+            latencyFirst: effectiveRouteMode.usesLatencyFirst,
+            disableP2p: effectiveRouteMode.disablesP2p
         )
     }
 
@@ -1843,6 +1910,7 @@ public final class MobileAppViewModel: ObservableObject {
         manualEasyTierSecret = et.networkSecret
         manualEasyTierVirtualIpv4 = et.virtualIpv4 ?? ""
         manualEasyTierAutoAssign = et.autoAssignIpv4
+        easyTierRouteMode = et.routeMode
     }
 
     // MARK: - Helpers

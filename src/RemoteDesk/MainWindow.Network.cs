@@ -104,6 +104,10 @@ public partial class MainWindow
             EasyTierVirtualIpv4Input.Text = cfg.VirtualIpv4 ?? "";
             EasyTierAutoAssignToggle.IsChecked = cfg.AutoAssignIpv4;
             EasyTierAutoStartToggle.IsChecked = cfg.AutoStartWithApp;
+            EasyTierRouteModeAutoDirect.IsChecked = cfg.RouteMode == EasyTierRouteMode.AutoDirect;
+            EasyTierRouteModeLatencyFirst.IsChecked = cfg.RouteMode == EasyTierRouteMode.LatencyFirst;
+            EasyTierRouteModeForceRelay.IsChecked = cfg.RouteMode == EasyTierRouteMode.ForceRelay;
+            UpdateEasyTierRouteModeHint(cfg.RouteMode);
 
             UpdateEasyTierVirtualIpFieldVisibility();
             UpdateEasyTierPlaceholders();
@@ -256,6 +260,156 @@ public partial class MainWindow
             return;
 
         UpdateEasyTierVirtualIpFieldVisibility();
+    }
+
+    private async void EasyTierRouteModeChanged(object sender, RoutedEventArgs e)
+    {
+        if (isSyncingEasyTierForm || !IsLoaded || EasyTierRouteModeHintText is null)
+            return;
+
+        var selectedMode = GetSelectedEasyTierRouteMode();
+        UpdateEasyTierRouteModeHint(selectedMode);
+
+        try
+        {
+            var updated = (settings.EasyTier ?? new EasyTierConfig { Enabled = false }) with
+            {
+                RouteMode = selectedMode,
+            };
+
+            SaveSettings(settings with { EasyTier = updated });
+
+            if (OperatingSystem.IsWindows())
+            {
+                var (_, svcRunning) = WindowsServiceInstaller.GetServiceStatus();
+                if (svcRunning)
+                {
+                    var pushed = await PushConfigToDaemonIfRunningAsync();
+                    if (pushed)
+                    {
+                        var message = $"已切换选路模式为「{selectedMode.GetDisplayLabel()}」，后台守护服务正在重连应用…";
+                        ShowEasyTierConfigFeedback(message, warning: false);
+                        ShowStatus(message);
+                    }
+                    else
+                    {
+                        const string err = "已保存选路模式，但推送到后台守护服务失败，请稍后手动重启组网。";
+                        ShowEasyTierConfigFeedback(err, warning: true);
+                        ShowStatus(err, warning: true);
+                    }
+
+                    await Task.Delay(500);
+                    await RefreshEasyTierStatusAsync();
+                    return;
+                }
+            }
+
+            if (EasyTierManager.IsMeshRunning())
+            {
+                var coreExe = ResolveEasyTierExecutable();
+                if (coreExe is null)
+                {
+                    const string err = "已保存选路模式，但未找到 EasyTier 核心程序，无法自动重启组网。";
+                    ShowEasyTierConfigFeedback(err, warning: true);
+                    ShowStatus(err, warning: true);
+                    return;
+                }
+
+                if (!updated.Enabled)
+                {
+                    var message = $"已切换选路模式为「{selectedMode.GetDisplayLabel()}」（当前组网未启用配置），请手动停止并重新启动组网。";
+                    ShowEasyTierConfigFeedback(message, warning: true);
+                    ShowStatus(message, warning: true);
+                    return;
+                }
+
+                EasyTierConfig validated;
+                try
+                {
+                    validated = EasyTierConfig.Validate(updated);
+                }
+                catch (ArgumentException error)
+                {
+                    var message = $"已保存选路模式，但当前组网参数无效无法重启：{error.Message}";
+                    ShowEasyTierConfigFeedback(message, warning: true);
+                    ShowStatus(message, warning: true);
+                    return;
+                }
+
+                if (!EasyTierManager.StopMesh())
+                {
+                    const string err = "已保存选路模式，但未能停止当前 EasyTier 进程（可能需要管理员权限或启用守护服务后重启）。";
+                    ShowEasyTierConfigFeedback(err, warning: true);
+                    ShowStatus(err, warning: true);
+                    await RefreshEasyTierStatusAsync();
+                    return;
+                }
+
+                await Task.Delay(250);
+
+                bool started;
+                if (EasyTierManager.IsCurrentProcessElevated())
+                {
+                    started = EasyTierManager.StartMesh(coreExe, validated);
+                }
+                else
+                {
+                    try
+                    {
+                        started = EasyTierManager.StartMeshElevated(coreExe, validated);
+                    }
+                    catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+                    {
+                        const string cancelMsg = "已保存选路模式，但已取消管理员授权，EasyTier 未能重启。建议启用后台守护服务实现免 UAC。";
+                        ShowEasyTierConfigFeedback(cancelMsg, warning: true);
+                        ShowStatus(cancelMsg, warning: true);
+                        await RefreshEasyTierStatusAsync();
+                        return;
+                    }
+                }
+
+                if (!started)
+                {
+                    const string failMsg = "已保存选路模式，但重启 EasyTier 进程失败，请手动启动组网。";
+                    ShowEasyTierConfigFeedback(failMsg, warning: true);
+                    ShowStatus(failMsg, warning: true);
+                    await RefreshEasyTierStatusAsync();
+                    return;
+                }
+
+                var okMsg = $"已切换选路模式为「{selectedMode.GetDisplayLabel()}」并重启 EasyTier 组网…";
+                ShowEasyTierConfigFeedback(okMsg, warning: false);
+                ShowStatus(okMsg);
+                await Task.Delay(500);
+                await RefreshEasyTierStatusAsync();
+                return;
+            }
+
+            var savedMsg = $"已切换选路模式为「{selectedMode.GetDisplayLabel()}」，将在下次启动组网时生效。";
+            ShowEasyTierConfigFeedback(savedMsg, warning: false);
+            ShowStatus(savedMsg);
+        }
+        catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        {
+            var errMsg = $"切换选路模式失败：{error.Message}";
+            ShowEasyTierConfigFeedback(errMsg, warning: true);
+            ShowStatus(errMsg, warning: true);
+        }
+    }
+
+    private EasyTierRouteMode GetSelectedEasyTierRouteMode()
+    {
+        if (EasyTierRouteModeLatencyFirst?.IsChecked == true)
+            return EasyTierRouteMode.LatencyFirst;
+        if (EasyTierRouteModeForceRelay?.IsChecked == true)
+            return EasyTierRouteMode.ForceRelay;
+        return EasyTierRouteMode.AutoDirect;
+    }
+
+    private void UpdateEasyTierRouteModeHint(EasyTierRouteMode mode)
+    {
+        if (EasyTierRouteModeHintText is not null)
+            EasyTierRouteModeHintText.Text = mode.GetHint();
     }
 
     private void SaveEasyTierConfigClicked(object sender, RoutedEventArgs e)
@@ -616,6 +770,7 @@ public partial class MainWindow
             VirtualIpv4 = autoAssign || string.IsNullOrEmpty(rawVirtualIp) ? null : rawVirtualIp,
             EnableRelayFallback = settings.EasyTier?.EnableRelayFallback ?? true,
             AutoStartWithApp = EasyTierAutoStartToggle.IsChecked == true,
+            RouteMode = GetSelectedEasyTierRouteMode(),
         };
 
         try

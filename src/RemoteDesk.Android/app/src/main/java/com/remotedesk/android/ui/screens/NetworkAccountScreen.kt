@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.remotedesk.android.models.AccountSettings
+import com.remotedesk.android.models.EasyTierRouteMode
 import com.remotedesk.android.ui.theme.LocalMobilePalette
 import com.remotedesk.android.ui.theme.RDBadgeTone
 import com.remotedesk.android.ui.theme.RDCard
@@ -507,6 +508,52 @@ private fun EasyTierNoTunCard(
                     Spacer(Modifier.width(4.dp))
                     Text("刷新节点", fontSize = 13.5.sp)
                 }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "选路策略：${uiState.easyTierRouteMode.displayName}",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.ink,
+                )
+                val routeOptions = listOf(
+                    EasyTierRouteMode.AUTO_DIRECT to "自动直连",
+                    EasyTierRouteMode.LATENCY_FIRST to "低延迟优先",
+                    EasyTierRouteMode.FORCE_RELAY to "强制中转",
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    routeOptions.forEachIndexed { idx, (mode, label) ->
+                        SegmentedButton(
+                            selected = uiState.easyTierRouteMode == mode,
+                            onClick = { viewModel.setEasyTierRouteMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = routeOptions.size),
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = palette.accentSoft,
+                                activeContentColor = palette.accent,
+                                inactiveContainerColor = palette.quiet,
+                                inactiveContentColor = palette.muted,
+                            ),
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = uiState.easyTierRouteMode.shortDescription,
+                    fontSize = 11.5.sp,
+                    color = palette.muted,
+                    lineHeight = 16.sp,
+                )
             }
 
             Row(

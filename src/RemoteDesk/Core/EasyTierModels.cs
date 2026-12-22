@@ -1,6 +1,97 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace RemoteDesk;
+
+[JsonConverter(typeof(EasyTierRouteModeJsonConverter))]
+internal enum EasyTierRouteMode
+{
+    AutoDirect = 0,
+    LatencyFirst = 1,
+    ForceRelay = 2,
+}
+
+internal static class EasyTierRouteModeExtensions
+{
+    public static string ToJsonValue(this EasyTierRouteMode mode) => mode switch
+    {
+        EasyTierRouteMode.LatencyFirst => "latencyFirst",
+        EasyTierRouteMode.ForceRelay => "forceRelay",
+        _ => "autoDirect",
+    };
+
+    public static string GetDisplayLabel(this EasyTierRouteMode mode) => mode switch
+    {
+        EasyTierRouteMode.LatencyFirst => "低延迟优先（自动切中转）",
+        EasyTierRouteMode.ForceRelay => "强制中转",
+        _ => "自动直连优先",
+    };
+
+    public static string GetHint(this EasyTierRouteMode mode) => mode switch
+    {
+        EasyTierRouteMode.LatencyFirst => "实时测速选路，直连延迟高时自动切中转（建议被控端也开启以保证双向对称选路）",
+        EasyTierRouteMode.ForceRelay => "禁用 P2P 直连，全程通过中转服务器转发（建议被控端也开启以保证双向对称选路）",
+        _ => "优先 P2P 直连，直连不通时回退中转",
+    };
+}
+
+internal sealed class EasyTierRouteModeJsonConverter : JsonConverter<EasyTierRouteMode>
+{
+    public override bool HandleNull => true;
+
+    public override EasyTierRouteMode Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.String:
+            {
+                var raw = reader.GetString()?.Trim();
+                if (string.IsNullOrEmpty(raw))
+                    return EasyTierRouteMode.AutoDirect;
+
+                if (string.Equals(raw, "latencyFirst", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(raw, "latency_first", StringComparison.OrdinalIgnoreCase))
+                {
+                    return EasyTierRouteMode.LatencyFirst;
+                }
+
+                if (string.Equals(raw, "forceRelay", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(raw, "force_relay", StringComparison.OrdinalIgnoreCase))
+                {
+                    return EasyTierRouteMode.ForceRelay;
+                }
+
+                if (string.Equals(raw, "autoDirect", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(raw, "auto_direct", StringComparison.OrdinalIgnoreCase))
+                {
+                    return EasyTierRouteMode.AutoDirect;
+                }
+
+                return EasyTierRouteMode.AutoDirect;
+            }
+            case JsonTokenType.Number:
+                if (reader.TryGetInt32(out var value))
+                {
+                    return value switch
+                    {
+                        (int)EasyTierRouteMode.LatencyFirst => EasyTierRouteMode.LatencyFirst,
+                        (int)EasyTierRouteMode.ForceRelay => EasyTierRouteMode.ForceRelay,
+                        _ => EasyTierRouteMode.AutoDirect,
+                    };
+                }
+                return EasyTierRouteMode.AutoDirect;
+            case JsonTokenType.StartObject:
+            case JsonTokenType.StartArray:
+                reader.Skip();
+                return EasyTierRouteMode.AutoDirect;
+            default:
+                return EasyTierRouteMode.AutoDirect;
+        }
+    }
+
+    public override void Write(Utf8JsonWriter writer, EasyTierRouteMode value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value.ToJsonValue());
+}
 
 internal sealed record EasyTierConfig
 {
@@ -47,6 +138,8 @@ internal sealed record EasyTierConfig
     public bool EnableRelayFallback { get; init; } = true;
 
     public bool AutoStartWithApp { get; init; }
+
+    public EasyTierRouteMode RouteMode { get; init; } = EasyTierRouteMode.AutoDirect;
 
     public IReadOnlyList<string> GetEffectivePeerUrls()
     {

@@ -287,6 +287,7 @@ public partial class MainWindow
                 VirtualIpv4 = null,
                 EnableRelayFallback = true,
                 AutoStartWithApp = true,
+                RouteMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect,
             };
 
             SaveSettings(settings with
@@ -460,6 +461,7 @@ public partial class MainWindow
                 VirtualIpv4 = string.IsNullOrWhiteSpace(assignedIp) ? null : $"{assignedIp}/24",
                 EnableRelayFallback = true,
                 AutoStartWithApp = true,
+                RouteMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect,
             };
 
             var adoptedLocalName = settings.LocalDeviceName;

@@ -264,6 +264,7 @@ public partial class MainWindow
                 VirtualIpv4 = null,
                 EnableRelayFallback = true,
                 AutoStartWithApp = true,
+                RouteMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect,
             };
 
             SaveSettings(settings with
@@ -424,6 +425,7 @@ public partial class MainWindow
                 VirtualIpv4 = string.IsNullOrWhiteSpace(assignedIp) ? null : $"{assignedIp}/24",
                 EnableRelayFallback = true,
                 AutoStartWithApp = true,
+                RouteMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect,
             };
 
             var adoptedLocalName = settings.LocalDeviceName;
@@ -650,10 +652,107 @@ public partial class MainWindow
             EasyTierAutoAssignToggle.IsChecked = cfg.AutoAssignIpv4;
             EasyTierAutoStartToggle.IsChecked = cfg.AutoStartWithApp;
             EasyTierVirtualIpv4Input.IsEnabled = !cfg.AutoAssignIpv4;
+
+            var routeMode = cfg.RouteMode;
+            EasyTierRouteModeAutoDirect.IsChecked = routeMode == EasyTierRouteMode.AutoDirect;
+            EasyTierRouteModeLatencyFirst.IsChecked = routeMode == EasyTierRouteMode.LatencyFirst;
+            EasyTierRouteModeForceRelay.IsChecked = routeMode == EasyTierRouteMode.ForceRelay;
+            EasyTierRouteModeHintText.Text = GetEasyTierRouteModeHint(routeMode);
         }
         finally
         {
             isSyncingEasyTierForm = false;
+        }
+    }
+
+    private EasyTierRouteMode GetSelectedEasyTierRouteMode()
+    {
+        if (EasyTierRouteModeForceRelay.IsChecked == true)
+            return EasyTierRouteMode.ForceRelay;
+        if (EasyTierRouteModeLatencyFirst.IsChecked == true)
+            return EasyTierRouteMode.LatencyFirst;
+        return EasyTierRouteMode.AutoDirect;
+    }
+
+    private static string GetEasyTierRouteModeLabel(EasyTierRouteMode mode) => mode switch
+    {
+        EasyTierRouteMode.LatencyFirst => "低延迟优先（自动切中转）",
+        EasyTierRouteMode.ForceRelay => "强制中转",
+        _ => "自动直连优先",
+    };
+
+    private static string GetEasyTierRouteModeHint(EasyTierRouteMode mode) => mode switch
+    {
+        EasyTierRouteMode.LatencyFirst => "实时测速选路，直连延迟高时自动切中转（建议被控端也开启以保证双向对称选路）",
+        EasyTierRouteMode.ForceRelay => "禁用 P2P 直连，全程通过中转服务器转发（建议被控端也开启以保证双向对称选路）",
+        _ => "优先 P2P 直连，直连不通时回退中转",
+    };
+
+    private async void EasyTierRouteModeChanged(object? sender, RoutedEventArgs e)
+    {
+        if (isSyncingEasyTierForm || EasyTierRouteModeHintText is null || sender is not RadioButton { IsChecked: true })
+            return;
+
+        var mode = GetSelectedEasyTierRouteMode();
+        var modeLabel = GetEasyTierRouteModeLabel(mode);
+        EasyTierRouteModeHintText.Text = GetEasyTierRouteModeHint(mode);
+
+        try
+        {
+            var previousMode = settings.EasyTier?.RouteMode;
+            var updatedCfg = (settings.EasyTier ?? new EasyTierConfig { Enabled = false }) with
+            {
+                RouteMode = mode,
+            };
+            SaveSettings(settings with { EasyTier = updatedCfg });
+
+            if (previousMode == mode)
+                return;
+
+            var agentStatus = await LinuxAgentIpcClient.TryGetStatusAsync();
+            if (agentStatus is { ServiceRunning: true })
+            {
+                var pushed = await PushConfigToDaemonIfRunningAsync();
+                await Task.Delay(400);
+                await RefreshEasyTierStatusAsync();
+                ShowStatus(
+                    pushed
+                        ? $"已切换连接路径模式为「{modeLabel}」，守护服务正在应用。"
+                        : $"已保存连接路径模式「{modeLabel}」，但同步到守护服务失败。",
+                    warning: !pushed);
+                return;
+            }
+
+            if (EasyTierManager.IsMeshRunning())
+            {
+                var coreExe = ResolveEasyTierExecutable();
+                if (coreExe is null)
+                {
+                    ShowStatus($"已保存连接路径模式「{modeLabel}」，但未找到 EasyTier 可执行文件，请手动重启组网。", warning: true);
+                    return;
+                }
+
+                var validated = EasyTierConfig.Validate(updatedCfg);
+                EasyTierManager.StopMesh();
+                await Task.Delay(250);
+                var started = EasyTierManager.IsCurrentProcessElevated()
+                    ? EasyTierManager.StartMesh(coreExe, validated)
+                    : EasyTierManager.StartMeshElevated(coreExe, validated);
+                await Task.Delay(400);
+                await RefreshEasyTierStatusAsync();
+                ShowStatus(
+                    started
+                        ? $"已切换连接路径模式为「{modeLabel}」并重启 EasyTier 组网。"
+                        : $"已保存连接路径模式「{modeLabel}」，但重启 EasyTier 失败，请检查引擎或提权授权。",
+                    warning: !started);
+                return;
+            }
+
+            ShowStatus($"已保存连接路径模式：{modeLabel}，将在下次启动组网时生效。");
+        }
+        catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        {
+            ShowStatus($"切换连接路径模式失败：{error.Message}", warning: true);
         }
     }
 
@@ -676,6 +775,7 @@ public partial class MainWindow
             VirtualIpv4 = (EasyTierVirtualIpv4Input.Text ?? "").Trim(),
             EnableRelayFallback = true,
             AutoStartWithApp = EasyTierAutoStartToggle.IsChecked ?? true,
+            RouteMode = GetSelectedEasyTierRouteMode(),
         };
 
         try

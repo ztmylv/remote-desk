@@ -165,6 +165,7 @@ public final class EasyTierFfiBridge: @unchecked Sendable {
             && existing.peerUrls == next.peerUrls
             && existing.enableEncryption == next.enableEncryption
             && existing.latencyFirst == next.latencyFirst
+            && existing.disableP2p == next.disableP2p
             && existing.listeners == next.listeners
     }
 
@@ -354,11 +355,20 @@ public final class EasyTierFfiBridge: @unchecked Sendable {
         extraRtspPort: Int? = nil,
         meshConfig: AccountMeshConfig? = nil,
         assignedVirtualIp: String? = nil,
-        hostname: String? = nil
+        hostname: String? = nil,
+        routeMode: EasyTierRouteMode? = nil
     ) throws {
         lock.lock()
         let existing = _activeConfig
         lock.unlock()
+
+        let inferredRouteMode: EasyTierRouteMode = {
+            if let existing {
+                if existing.disableP2p { return .forceRelay }
+                if existing.latencyFirst { return .latencyFirst }
+            }
+            return .autoDirect
+        }()
 
         let nextConfig: EasyTierNoTunConfig
         if let meshConfig {
@@ -370,7 +380,8 @@ public final class EasyTierFfiBridge: @unchecked Sendable {
                 agentPort: agentPort,
                 extraRtspPort: extraRtspPort,
                 hostname: hostname ?? existing?.hostname,
-                instanceName: existing?.instanceName ?? EasyTierNoTunConfigBuilder.defaultInstanceName
+                instanceName: existing?.instanceName ?? EasyTierNoTunConfigBuilder.defaultInstanceName,
+                routeMode: routeMode ?? inferredRouteMode
             )
         } else if var updated = existing {
             if let assignedVirtualIp {
@@ -379,6 +390,10 @@ public final class EasyTierFfiBridge: @unchecked Sendable {
             }
             if let hostname {
                 updated.hostname = EasyTierPeerHelpers.sanitizeHostname(hostname)
+            }
+            if let routeMode {
+                updated.latencyFirst = routeMode.usesLatencyFirst
+                updated.disableP2p = routeMode.disablesP2p
             }
             if let rawTarget = targetVirtualIp?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTarget.isEmpty {
                 updated.portForwards = try EasyTierNoTunConfigBuilder.defaultPortForwards(

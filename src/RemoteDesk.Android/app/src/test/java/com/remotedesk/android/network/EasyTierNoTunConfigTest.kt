@@ -1,9 +1,15 @@
 package com.remotedesk.android.network
 
 import com.remotedesk.android.models.AccountMeshConfig
+import com.remotedesk.android.models.EasyTierConfig
+import com.remotedesk.android.models.EasyTierRouteMode
 import com.remotedesk.android.models.RemoteDeskException
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,6 +78,109 @@ class EasyTierNoTunConfigTest {
             networkName = "bad;name",
             networkSecret = "secret",
             peerUrls = listOf("tcp://1.2.3.4:11010"),
+        )
+    }
+
+    @Test
+    fun emitsRouteModeFlagsForAllModes() {
+        val autoDirect = EasyTierNoTunConfigBuilder.build(
+            meshConfig = sampleMesh,
+            routeMode = EasyTierRouteMode.AUTO_DIRECT,
+        )
+        val autoToml = autoDirect.toToml()
+        assertTrue(autoToml.contains("latency_first = false"))
+        assertTrue(autoToml.contains("disable_p2p = false"))
+
+        val latencyFirst = EasyTierNoTunConfigBuilder.build(
+            meshConfig = sampleMesh,
+            routeMode = EasyTierRouteMode.LATENCY_FIRST,
+        )
+        val latencyToml = latencyFirst.toToml()
+        assertTrue(latencyToml.contains("latency_first = true"))
+        assertTrue(latencyToml.contains("disable_p2p = false"))
+
+        val forceRelay = EasyTierNoTunConfigBuilder.build(
+            meshConfig = sampleMesh,
+            routeMode = EasyTierRouteMode.FORCE_RELAY,
+        )
+        val relayToml = forceRelay.toToml()
+        assertTrue(relayToml.contains("latency_first = false"))
+        assertTrue(relayToml.contains("disable_p2p = true"))
+
+        val fromEasyTierCfg = EasyTierNoTunConfigBuilder.build(
+            easyTierConfig = EasyTierConfig(
+                enabled = true,
+                networkName = "rd_net_01",
+                networkSecret = "rd_secret_01",
+                peerUrl = "tcp://203.0.113.10:11010",
+                routeMode = EasyTierRouteMode.FORCE_RELAY,
+            ),
+        )
+        assertFalse(fromEasyTierCfg.latencyFirst)
+        assertTrue(fromEasyTierCfg.disableP2p)
+        assertTrue(fromEasyTierCfg.toToml().contains("disable_p2p = true"))
+    }
+
+    @Test
+    fun configEqualityDetectsRouteModeChanges() {
+        val autoDirect = EasyTierNoTunConfigBuilder.build(
+            meshConfig = sampleMesh,
+            routeMode = EasyTierRouteMode.AUTO_DIRECT,
+        )
+        val latencyFirst = EasyTierNoTunConfigBuilder.build(
+            meshConfig = sampleMesh,
+            routeMode = EasyTierRouteMode.LATENCY_FIRST,
+        )
+        val forceRelay = EasyTierNoTunConfigBuilder.build(
+            meshConfig = sampleMesh,
+            routeMode = EasyTierRouteMode.FORCE_RELAY,
+        )
+        assertNotEquals(autoDirect, latencyFirst)
+        assertNotEquals(autoDirect, forceRelay)
+        assertNotEquals(latencyFirst, forceRelay)
+    }
+
+    @Test
+    fun easyTierConfigRouteModeJsonRoundTripAndDefaults() {
+        val settingsJson = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+            prettyPrint = true
+        }
+
+        for ((mode, wire) in listOf(
+            EasyTierRouteMode.AUTO_DIRECT to "autoDirect",
+            EasyTierRouteMode.LATENCY_FIRST to "latencyFirst",
+            EasyTierRouteMode.FORCE_RELAY to "forceRelay",
+        )) {
+            val encoded = settingsJson.encodeToString(EasyTierConfig(routeMode = mode))
+            assertTrue(encoded.contains(""""routeMode": "$wire""""))
+            val decoded = settingsJson.decodeFromString<EasyTierConfig>(encoded)
+            assertEquals(mode, decoded.routeMode)
+        }
+
+        val missingJson = """{"enabled":true,"networkName":"net","networkSecret":"sec"}"""
+        assertEquals(
+            EasyTierRouteMode.AUTO_DIRECT,
+            settingsJson.decodeFromString<EasyTierConfig>(missingJson).routeMode,
+        )
+
+        val nullJson = """{"enabled":true,"networkName":"net","networkSecret":"sec","routeMode":null}"""
+        assertEquals(
+            EasyTierRouteMode.AUTO_DIRECT,
+            settingsJson.decodeFromString<EasyTierConfig>(nullJson).routeMode,
+        )
+
+        val unknownJson = """{"enabled":true,"networkName":"net","networkSecret":"sec","routeMode":"quantumRelay"}"""
+        assertEquals(
+            EasyTierRouteMode.AUTO_DIRECT,
+            settingsJson.decodeFromString<EasyTierConfig>(unknownJson).routeMode,
+        )
+
+        val nonStringJson = """{"enabled":true,"networkName":"net","networkSecret":"sec","routeMode":123}"""
+        assertEquals(
+            EasyTierRouteMode.AUTO_DIRECT,
+            settingsJson.decodeFromString<EasyTierConfig>(nonStringJson).routeMode,
         )
     }
 }

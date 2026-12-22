@@ -716,7 +716,7 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
         try
         {
             var validated = EasyTierConfig.Validate(etCfg);
-            var fingerprint = $"{coreExe}|{validated.NetworkName}|{validated.NetworkSecret}|{validated.PeerUrl}|{validated.FallbackPeerUrl ?? ""}|{validated.AutoAssignIpv4}|{validated.VirtualIpv4}";
+            var fingerprint = $"{coreExe}|{validated.NetworkName}|{validated.NetworkSecret}|{validated.PeerUrl}|{validated.FallbackPeerUrl ?? ""}|{validated.AutoAssignIpv4}|{validated.VirtualIpv4}|{validated.RouteMode}";
 
             if (forceRestart || (!string.Equals(fingerprint, _lastAppliedEasyTierFingerprint, StringComparison.Ordinal) && EasyTierManager.IsMeshRunning()))
             {
@@ -728,7 +728,7 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
             {
                 if (EasyTierManager.StartMesh(coreExe, validated))
                 {
-                    Log($"Started EasyTier mesh ({validated.NetworkName}, staticIp={validated.VirtualIpv4 ?? "dhcp"}, fallback={validated.FallbackPeerUrl ?? "none"}).");
+                    Log($"Started EasyTier mesh ({validated.NetworkName}, staticIp={validated.VirtualIpv4 ?? "dhcp"}, fallback={validated.FallbackPeerUrl ?? "none"}, routeMode={validated.RouteMode}).");
                 }
                 else
                 {

@@ -4,6 +4,7 @@ import com.remotedesk.android.models.AccountMeshConfig
 import com.remotedesk.android.models.DeviceProfile
 import com.remotedesk.android.models.EasyTierConfig
 import com.remotedesk.android.models.EasyTierPeerHelpers
+import com.remotedesk.android.models.EasyTierRouteMode
 import com.remotedesk.android.models.RemoteDeskException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -63,6 +64,8 @@ data class EasyTierNoTunConfig(
     val peerUrls: List<String> = emptyList(),
     val portForwards: List<EasyTierPortForwardRule> = emptyList(),
     val enableEncryption: Boolean = true,
+    val latencyFirst: Boolean = false,
+    val disableP2p: Boolean = false,
     val listeners: List<String> = emptyList(),
 ) {
     fun validated(): EasyTierNoTunConfig {
@@ -157,6 +160,8 @@ data class EasyTierNoTunConfig(
         lines.add("[flags]")
         lines.add("no_tun = true")
         lines.add("enable_encryption = ${if (enableEncryption) "true" else "false"}")
+        lines.add("latency_first = ${if (latencyFirst) "true" else "false"}")
+        lines.add("disable_p2p = ${if (disableP2p) "true" else "false"}")
         lines.add("")
         return lines.joinToString("\n")
     }
@@ -253,6 +258,8 @@ object EasyTierNoTunConfigBuilder {
         hostname: String? = null,
         instanceName: String = DEFAULT_INSTANCE_NAME,
         enableEncryption: Boolean = true,
+        latencyFirst: Boolean = false,
+        disableP2p: Boolean = false,
     ): EasyTierNoTunConfig {
         val rawTarget = targetVirtualIp?.trim().orEmpty()
         val rules = if (rawTarget.isNotEmpty()) {
@@ -276,6 +283,8 @@ object EasyTierNoTunConfigBuilder {
             peerUrls = peerUrls,
             portForwards = rules,
             enableEncryption = enableEncryption,
+            latencyFirst = latencyFirst,
+            disableP2p = disableP2p,
             listeners = emptyList(),
         ).validated()
     }
@@ -289,6 +298,7 @@ object EasyTierNoTunConfigBuilder {
         hostname: String? = null,
         instanceName: String = DEFAULT_INSTANCE_NAME,
         enableEncryption: Boolean = true,
+        routeMode: EasyTierRouteMode = EasyTierRouteMode.AUTO_DIRECT,
     ): EasyTierNoTunConfig = build(
         networkName = meshConfig.networkName,
         networkSecret = meshConfig.networkSecret,
@@ -300,6 +310,8 @@ object EasyTierNoTunConfigBuilder {
         hostname = hostname,
         instanceName = instanceName,
         enableEncryption = enableEncryption,
+        latencyFirst = routeMode.usesLatencyFirst,
+        disableP2p = routeMode.disablesP2p,
     )
 
     fun build(
@@ -323,6 +335,8 @@ object EasyTierNoTunConfigBuilder {
             hostname = hostname,
             instanceName = instanceName,
             enableEncryption = enableEncryption,
+            latencyFirst = easyTierConfig.routeMode.usesLatencyFirst,
+            disableP2p = easyTierConfig.routeMode.disablesP2p,
         )
     }
 }

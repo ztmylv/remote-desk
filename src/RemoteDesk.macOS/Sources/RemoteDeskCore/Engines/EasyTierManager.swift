@@ -73,6 +73,13 @@ public enum EasyTierManager {
             args.append(peerUrl)
         }
 
+        if validated.routeMode.usesLatencyFirst {
+            args.append("--latency-first")
+        }
+        if validated.routeMode.disablesP2p {
+            args.append("--disable-p2p")
+        }
+
         let effectiveHost = hostName ?? ProcessInfo.processInfo.hostName
         args.append("--hostname")
         args.append(sanitizeHostname(effectiveHost))

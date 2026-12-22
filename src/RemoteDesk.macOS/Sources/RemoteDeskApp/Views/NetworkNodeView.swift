@@ -345,6 +345,30 @@ public struct NetworkNodeView: View {
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.warningSoft))
             }
 
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text("路由模式")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                    Picker("", selection: Binding(
+                        get: { vm.easyTierRouteMode },
+                        set: { newMode in
+                            Task { await vm.setEasyTierRouteMode(newMode) }
+                        }
+                    )) {
+                        ForEach(EasyTierRouteMode.allCases, id: \.self) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                Text(vm.easyTierRouteMode.shortDescription)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.muted)
+            }
+            .rdSubtleCard(padding: 10, cornerRadius: 10)
+
             DisclosureGroup("手动组网参数配置", isExpanded: $isManualConfigExpanded) {
                 VStack(alignment: .leading, spacing: 10) {
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {

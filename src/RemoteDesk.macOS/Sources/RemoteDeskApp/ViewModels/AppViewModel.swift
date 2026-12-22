@@ -172,6 +172,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var manualEasyTierVirtualIpv4: String = ""
     @Published public var manualEasyTierAutoAssign: Bool = true
     @Published public var manualEasyTierAutoStart: Bool = true
+    @Published public var easyTierRouteMode: EasyTierRouteMode = .autoDirect
     @Published public var easyTierFeedback: String?
 
     // MARK: - Host Control
@@ -1172,6 +1173,7 @@ public final class AppViewModel: ObservableObject {
 
             // Apply synced EasyTier mesh config automatically
             let existingAutoStart = settings.easyTier?.autoStartWithApp ?? true
+            let existingRouteMode = settings.easyTier?.routeMode ?? easyTierRouteMode
             settings.easyTier = EasyTierConfig(
                 enabled: true,
                 networkName: authResult.meshConfig.networkName,
@@ -1181,7 +1183,8 @@ public final class AppViewModel: ObservableObject {
                 peerUrl: authResult.meshConfig.peerUrl,
                 fallbackPeerUrl: authResult.meshConfig.fallbackWsUrl,
                 enableRelayFallback: true,
-                autoStartWithApp: existingAutoStart
+                autoStartWithApp: existingAutoStart,
+                routeMode: existingRouteMode
             )
             syncPasswordInput = ""
             syncInviteCodeInput = ""
@@ -1398,6 +1401,43 @@ public final class AppViewModel: ObservableObject {
         showBanner("已停止本地 EasyTier 进程。", tone: .neutral)
     }
 
+    public func setEasyTierRouteMode(_ mode: EasyTierRouteMode) async {
+        guard easyTierRouteMode != mode || settings.easyTier?.routeMode != mode else { return }
+        easyTierRouteMode = mode
+        var updated = settings.easyTier ?? EasyTierConfig()
+        updated.routeMode = mode
+        settings.easyTier = updated
+        persistSettingsQuietly()
+
+        if daemonStatus?.serviceRunning == true {
+            await pushConfigToDaemonIfRunning()
+            await refreshEasyTierStatus()
+            showBanner("已切换 EasyTier 路由模式为「\(mode.displayName)」，正在由守护服务应用。", tone: .ready)
+            return
+        }
+
+        if easyTierStatus.running,
+           let corePath = easyTierEngineStatus.executablePath,
+           !updated.networkName.isEmpty,
+           !updated.networkSecret.isEmpty {
+            _ = await Task.detached { EasyTierManager.stopMesh() }.value
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            do {
+                _ = try EasyTierManager.startMesh(coreExecutable: corePath, config: updated)
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                await refreshEasyTierStatus()
+                showBanner("已切换 EasyTier 路由模式为「\(mode.displayName)」并重启组网。", tone: .ready)
+            } catch {
+                await refreshEasyTierStatus()
+                showBanner("重启 EasyTier 应用路由模式失败：\(error.localizedDescription)", tone: .danger)
+            }
+            return
+        }
+
+        easyTierFeedback = "路由模式已切换为「\(mode.displayName)」，下次启动组网时生效。"
+        await refreshEasyTierStatus()
+    }
+
     public func saveManualEasyTierConfig() async {
         let draft = EasyTierConfig(
             enabled: true,
@@ -1408,7 +1448,8 @@ public final class AppViewModel: ObservableObject {
             peerUrl: manualEasyTierPeerUrl.trimmingCharacters(in: .whitespacesAndNewlines),
             fallbackPeerUrl: settings.easyTier?.fallbackPeerUrl,
             enableRelayFallback: true,
-            autoStartWithApp: manualEasyTierAutoStart
+            autoStartWithApp: manualEasyTierAutoStart,
+            routeMode: easyTierRouteMode
         )
         do {
             let validated = try EasyTierConfig.validate(draft)
@@ -1497,6 +1538,7 @@ public final class AppViewModel: ObservableObject {
         manualEasyTierVirtualIpv4 = et.virtualIpv4 ?? ""
         manualEasyTierAutoAssign = et.autoAssignIpv4
         manualEasyTierAutoStart = et.autoStartWithApp
+        easyTierRouteMode = et.routeMode
     }
 
     // MARK: - Host Control Actions

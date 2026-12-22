@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/ztmylv/remote-desk/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.2.6-0d9488?style=flat-square&labelColor=203445" alt="Latest Release v2.2.6" />
+    <img src="https://img.shields.io/badge/Release-v2.2.7-0d9488?style=flat-square&labelColor=203445" alt="Latest Release v2.2.7" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0ea5e9?style=flat-square&labelColor=203445&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-334155?style=flat-square&labelColor=203445&logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
@@ -48,13 +48,15 @@
 ## What's New in v2.2
 
 > [!IMPORTANT]
-> **[RemoteDesk v2.2.6](https://github.com/ztmylv/remote-desk/releases/tag/v2.2.6) · Ubuntu, pairing and mobile privacy fixes**
+> **[RemoteDesk v2.2.7](https://github.com/ztmylv/remote-desk/releases/tag/v2.2.7) · EasyTier Three-Mode Routing Selector**
 >
-> - **Ubuntu** fixes a crash when opening Engines & Settings and verifies fallback downloads when GitHub rate-limits engine queries. A dedicated decoder thread reduces frame backlog at high resolutions.
-> - **Android and Windows** fix TLS handshake errors on some phones and premature pipe closures while Windows waits for a PIN response. Update both devices for the pairing fixes.
-> - **Android and iOS** now offer explicit controls to turn the privacy curtain on or off and refresh its status. Open the floating capsule and select **Privacy** for a synced Windows or macOS host.
+> - **EasyTier routing mode selector across all 5 platforms** (Windows, macOS, Ubuntu, iOS, Android): Switch directly in **Network & Account** between **Auto Direct** (default; prefers P2P and falls back to relay), **Latency First** (real-time RTT-based relay switchover via `--latency-first` / `latency_first`), and **Force Relay** (disables P2P via `--disable-p2p` / `disable_p2p`).
+> - **Instant persistence & smooth reconnect**: Changes save immediately and automatically reconfigure or restart running background daemons, local meshes, and mobile `no_tun` tunnels using a unified `routeMode` config field.
+> - **Symmetric routing tip**: Enable **Latency First** or **Force Relay** on both the controller and host for symmetric bidirectional routing.
 >
 > **Earlier releases**
+>
+> - **`v2.2.6` Ubuntu, pairing and mobile privacy fixes**: Fixed the Ubuntu Engines & Settings crash, added verified fallback engine downloads on GitHub rate limits, moved Ubuntu decoding to a dedicated thread, fixed Android/Windows TLS and PIN pairing issues, and added mobile capsule **Privacy** controls for synced Windows and macOS hosts.
 >
 > - **`v2.2.5` fixes intermittent Windows privacy status errors and Android pairing and reconnection stalls.** The new Android app supports in-app updates and installs alongside Preview. Sign in and pair again on first use.
 > - **`v2.2.4` Windows privacy and video fixes**. Update the host to check privacy curtain coverage in physical pixels when enabled and when display settings change. Update the controller to exclude decoder padding that could appear as a green strip at the bottom of the stream.
@@ -210,15 +212,15 @@ For deeper protocol and networking specifications, see [v2.0 Architecture Design
 
 ## Quick Start & Downloads
 
-Download the latest `v2.2.6` binaries from [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest):
+Download the latest `v2.2.7` binaries from [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest):
 
-| Platform | Package Filename (`v2.2.6`) | Download & Guide |
+| Platform | Package Filename (`v2.2.7`) | Download & Guide |
 | --- | --- | --- |
 | **Windows 10/11 (`x64`)** | `RemoteDesk.Windows-win-Setup.exe` | [Direct Installer](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) · [All Assets](https://github.com/ztmylv/remote-desk/releases/latest) |
-| **macOS 13+ (`Universal2`)** | `RemoteDesk-2.2.6-macos-universal.dmg` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS Guide (ZH)](docs/macos-support-guide.md) |
-| **Ubuntu LTS (`amd64`)** | `remotedesk_2.2.6_ubuntu26.04_amd64.deb` / `remotedesk_2.2.6_ubuntu24.04_amd64.deb` / `remotedesk_2.2.6_ubuntu22.04_amd64.deb` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
-| **iOS / iPadOS 16+ (`arm64`)** | `RemoteDesk-2.2.6-ios-arm64-unsigned.ipa` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS Guide (ZH)](docs/ios-support-guide.md) |
-| **Android 10+ (`arm64-v8a`)** | `RemoteDesk-2.2.6-android-arm64-preview.apk` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Android Guide (ZH)](docs/android-support-guide.md) |
+| **macOS 13+ (`Universal2`)** | `RemoteDesk-2.2.7-macos-universal.dmg` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS Guide (ZH)](docs/macos-support-guide.md) |
+| **Ubuntu LTS (`amd64`)** | `remotedesk_2.2.7_ubuntu26.04_amd64.deb` / `remotedesk_2.2.7_ubuntu24.04_amd64.deb` / `remotedesk_2.2.7_ubuntu22.04_amd64.deb` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
+| **iOS / iPadOS 16+ (`arm64`)** | `RemoteDesk-2.2.7-ios-arm64-unsigned.ipa` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS Guide (ZH)](docs/ios-support-guide.md) |
+| **Android 10+ (`arm64-v8a`)** | `RemoteDesk-2.2.7-android-arm64-preview.apk` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Android Guide (ZH)](docs/android-support-guide.md) |
 
 <details>
 <summary><strong>Platform Install Guides (Ubuntu · macOS · iOS · Android)</strong></summary>
@@ -228,12 +230,12 @@ Self-contained `.deb` package—no pre-installed .NET Runtime required:
 ```bash
 sudo apt-get update
 # For Ubuntu 22.04 or 26.04, use the matching deb instead.
-sudo apt-get install -y ./remotedesk_2.2.6_ubuntu24.04_amd64.deb
+sudo apt-get install -y ./remotedesk_2.2.7_ubuntu24.04_amd64.deb
 sudo systemctl enable --now remotedesk-agent.service
 ```
 Or use the repository helper script (auto-installs clipboard tools and enables `systemd`):
 ```bash
-bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.6_ubuntu24.04_amd64.deb --enable-service
+bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.7_ubuntu24.04_amd64.deb --enable-service
 ```
 
 **Ubuntu client (v2.2.6)** runs video decoding on a separate thread and accelerates sharpening on CPUs with AVX2. When frames queue up, it decodes them in order but skips displaying some older frames. The dashboard’s `Decode` time includes GPU readback, color conversion and sharpening. If the picture lags despite a low RTT, try setting sharpening to 0% during the session to compare.
@@ -243,10 +245,10 @@ bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.6_ubuntu24.04_amd6
 Enable hosting on the Host page. If the client reports a refused connection, run `ss -lnt | grep -E ':(47984|47989)\b'` on the host. If neither port is listening, check Sunshine's startup message and the desktop session. If both are listening, verify the destination IP and firewall rules between the devices.
 
 #### macOS 13+ Universal2 (`arm64` + `x86_64`)
-Drag `RemoteDesk.app` from `RemoteDesk-2.2.6-macos-universal.dmg` into `/Applications`, or install with `launchd` daemon setup:
+Drag `RemoteDesk.app` from `RemoteDesk-2.2.7-macos-universal.dmg` into `/Applications`, or install with `launchd` daemon setup:
 ```bash
 # Option 1: Install from .dmg and register launchd background daemons
-bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.6-macos-universal.dmg --enable-service
+bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.7-macos-universal.dmg --enable-service
 
 # Option 2: Clear quarantine attribute if opening an unnotarized build directly
 xattr -dr com.apple.quarantine /Applications/RemoteDesk.app
@@ -254,7 +256,7 @@ open /Applications/RemoteDesk.app
 ```
 
 #### iOS / iPadOS 16+ Unsigned `.ipa` (AltStore · SideStore · Sideloadly · TrollStore)
-1. Download `RemoteDesk-2.2.6-ios-arm64-unsigned.ipa` (optional verify: `shasum -a 256 -c RemoteDesk-2.2.6-ios-arm64-unsigned.ipa.sha256`).
+1. Download `RemoteDesk-2.2.7-ios-arm64-unsigned.ipa` (optional verify: `shasum -a 256 -c RemoteDesk-2.2.7-ios-arm64-unsigned.ipa.sha256`).
 2. Install via your preferred sideloading tool:
    - **AltStore / SideStore**: Import the `.ipa` into the Files app, tap **My Apps -> `+`**, and install (zero `.appex` extensions; consumes only 1 free Apple ID app slot).
    - **Sideloadly**: Drag the `.ipa` into Sideloadly over USB/Wi-Fi, sign with your Apple ID, and click **Start**.
@@ -262,9 +264,9 @@ open /Applications/RemoteDesk.app
 3. For AltStore / SideStore / Sideloadly, trust your certificate in **Settings -> General -> VPN & Device Management**, enable **Settings -> Privacy & Security -> Developer Mode**, and allow **Local Network** access when prompted.
 
 #### Android 10+ `.apk` (`arm64-v8a`)
-For a fresh installation, open `RemoteDesk-2.2.6-android-arm64-preview.apk` on the device or use ADB.
+For a fresh installation, open `RemoteDesk-2.2.7-android-arm64-preview.apk` on the device or use ADB.
 ```bash
-adb install RemoteDesk-2.2.6-android-arm64-preview.apk
+adb install RemoteDesk-2.2.7-android-arm64-preview.apk
 ```
 
 **Android 2.2.5 and later releases** use a separate application ID (`com.remotedesk.android.stable`) and a persistent signing key. Keep the old Preview installed and install **RemoteDesk 正式版** alongside it. Sign in and pair again. Local profiles, pairing credentials and preferences stay in the old app. Use `adb install -r` only for compatible signing certificates and version codes. Public Previews 2.2.2 through 2.2.4 used different signing keys and cannot update one another in place.
@@ -349,7 +351,7 @@ dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 # Run sync server unit tests
 python -m unittest discover -s server/sync -p "test_*.py" -v
 
-# Package Windows x64 installer and Velopack feed (outputs to artifacts/releases/2.2.6)
+# Package Windows x64 installer and Velopack feed (outputs to artifacts/releases/2.2.7)
 .\packaging\build.ps1
 ```
 
@@ -403,7 +405,7 @@ Requires **macOS 15 + Xcode 16+** and `rustup target add aarch64-apple-ios`:
 # Dry-run validate Xcode project generator (works on Windows/Linux/macOS)
 python3 packaging/ios/generate_xcodeproj.py --dry-run
 
-# Build static StreamCore + EasyTier libs and package dist/ios/RemoteDesk-2.2.6-ios-arm64-unsigned.ipa
+# Build static StreamCore + EasyTier libs and package dist/ios/RemoteDesk-2.2.7-ios-arm64-unsigned.ipa
 bash packaging/ios/build_ios_unsigned_ipa.sh
 ```
 
@@ -439,5 +441,5 @@ RemoteDesk is open-source software licensed under the **GNU General Public Licen
 ---
 
 <p align="center">
-  <strong>RemoteDesk 2.2 (v2.2.6)</strong> · Built for Windows, macOS, Ubuntu, iOS &amp; Android · <a href="README.md">中文文档</a>
+  <strong>RemoteDesk 2.2 (v2.2.7)</strong> · Built for Windows, macOS, Ubuntu, iOS &amp; Android · <a href="README.md">中文文档</a>
 </p>

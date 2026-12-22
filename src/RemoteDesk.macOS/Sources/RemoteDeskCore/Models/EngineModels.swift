@@ -106,6 +106,48 @@ public struct EngineInstallProgress: Equatable, Sendable {
     }
 }
 
+public enum EasyTierRouteMode: String, Codable, CaseIterable, Sendable {
+    case autoDirect = "autoDirect"
+    case latencyFirst = "latencyFirst"
+    case forceRelay = "forceRelay"
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self = EasyTierRouteMode(rawValue: raw) ?? .autoDirect
+    }
+
+    public var displayName: String {
+        switch self {
+        case .autoDirect:
+            return "自动直连优先"
+        case .latencyFirst:
+            return "低延迟优先（自动切中转）"
+        case .forceRelay:
+            return "强制中转"
+        }
+    }
+
+    public var shortDescription: String {
+        switch self {
+        case .autoDirect:
+            return "优先 P2P 直连，直连不通时回退中转"
+        case .latencyFirst:
+            return "实时测速选路，直连延迟高时自动切中转（建议被控端也开启以保证双向对称选路）"
+        case .forceRelay:
+            return "禁用 P2P 直连，全程通过中转服务器转发（建议被控端也开启以保证双向对称选路）"
+        }
+    }
+
+    public var usesLatencyFirst: Bool {
+        self == .latencyFirst
+    }
+
+    public var disablesP2p: Bool {
+        self == .forceRelay
+    }
+}
+
 public struct EasyTierConfig: Codable, Equatable, Sendable {
     private static let maxTokenLength = 128
     private static let maxPeerUrlLength = 256
@@ -128,6 +170,7 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
     public var fallbackPeerUrl: String?
     public var enableRelayFallback: Bool
     public var autoStartWithApp: Bool
+    public var routeMode: EasyTierRouteMode
 
     public init(
         enabled: Bool = false,
@@ -138,7 +181,8 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
         peerUrl: String = "",
         fallbackPeerUrl: String? = nil,
         enableRelayFallback: Bool = true,
-        autoStartWithApp: Bool = false
+        autoStartWithApp: Bool = false,
+        routeMode: EasyTierRouteMode = .autoDirect
     ) {
         self.enabled = enabled
         self.networkName = networkName
@@ -149,11 +193,12 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
         self.fallbackPeerUrl = fallbackPeerUrl
         self.enableRelayFallback = enableRelayFallback
         self.autoStartWithApp = autoStartWithApp
+        self.routeMode = routeMode
     }
 
     enum CodingKeys: String, CodingKey {
         case enabled, networkName, networkSecret, virtualIpv4, autoAssignIpv4
-        case peerUrl, fallbackPeerUrl, enableRelayFallback, autoStartWithApp
+        case peerUrl, fallbackPeerUrl, enableRelayFallback, autoStartWithApp, routeMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -167,6 +212,7 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
         self.fallbackPeerUrl = try c.decodeIfPresent(String.self, forKey: .fallbackPeerUrl)
         self.enableRelayFallback = try c.decodeIfPresent(Bool.self, forKey: .enableRelayFallback) ?? true
         self.autoStartWithApp = try c.decodeIfPresent(Bool.self, forKey: .autoStartWithApp) ?? false
+        self.routeMode = try c.decodeIfPresent(EasyTierRouteMode.self, forKey: .routeMode) ?? .autoDirect
     }
 
     public func getEffectivePeerUrls() -> [String] {

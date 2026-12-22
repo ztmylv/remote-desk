@@ -21,6 +21,7 @@ import com.remotedesk.android.models.DeviceProfile
 import com.remotedesk.android.models.EasyTierConfig
 import com.remotedesk.android.models.EasyTierPeerHelpers
 import com.remotedesk.android.models.EasyTierPeerInfo
+import com.remotedesk.android.models.EasyTierRouteMode
 import com.remotedesk.android.models.StreamOptions
 import com.remotedesk.android.models.StreamQualityPreset
 import com.remotedesk.android.models.SyncApiException
@@ -242,6 +243,7 @@ data class MobileAppUiState(
     val manualEasyTierSecret: String = "",
     val manualEasyTierVirtualIpv4: String = "",
     val manualEasyTierAutoAssign: Boolean = true,
+    val easyTierRouteMode: EasyTierRouteMode = EasyTierRouteMode.AUTO_DIRECT,
     val easyTierFeedback: String? = null,
     val localNetworkInfo: LocalNetworkInfo = LocalNetworkInfo(Build.MODEL ?: "Android", emptyList(), emptyList()),
     val localHostRenameInput: String = "",
@@ -388,6 +390,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                 manualEasyTierSecret = et.networkSecret,
                 manualEasyTierVirtualIpv4 = et.virtualIpv4.orEmpty(),
                 manualEasyTierAutoAssign = et.autoAssignIpv4,
+                easyTierRouteMode = et.routeMode,
             )
         }
 
@@ -562,6 +565,71 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setManualEasyTierAutoAssign(autoAssign: Boolean) {
         _uiState.update { it.copy(manualEasyTierAutoAssign = autoAssign) }
+    }
+
+    fun setEasyTierRouteMode(mode: EasyTierRouteMode) {
+        val state = _uiState.value
+        val currentEt = state.settings.easyTier ?: EasyTierConfig()
+        val updatedEt = currentEt.copy(routeMode = mode)
+        val updatedSettings = state.settings.copy(easyTier = updatedEt)
+        persistSettingsQuietly(updatedSettings)
+        _uiState.update {
+            it.copy(
+                settings = updatedSettings,
+                easyTierRouteMode = mode,
+            )
+        }
+
+        val shouldRestart = easyTierBridge.isAvailable && (easyTierBridge.isRunning || state.easyTierRunning)
+        if (!shouldRestart) return
+
+        viewModelScope.launch {
+            try {
+                val refreshedState = _uiState.value
+                val et = refreshedState.settings.easyTier
+                val rawTargetIp = activeTunnelTargetIp
+                    ?: refreshedState.remoteSyncedDevices.firstOrNull { it.isOnline && it.virtualIpv4.isNotEmpty() }?.virtualIpv4
+                val targetIp = rawTargetIp?.let { EasyTierPeerHelpers.stripCidrSuffix(it).trim() }?.ifEmpty { null }
+                withContext(Dispatchers.IO) {
+                    val mesh = refreshedState.settings.account?.meshConfig
+                    if (mesh != null) {
+                        easyTierBridge.reconfigure(
+                            targetVirtualIp = targetIp,
+                            sunshinePort = activeTunnelSunshinePort,
+                            agentPort = activeTunnelAgentPort,
+                            meshConfig = mesh,
+                            assignedVirtualIp = refreshedState.settings.account?.assignedVirtualIpv4,
+                            hostname = refreshedState.localDisplayName,
+                            routeMode = mode,
+                        )
+                    } else if (et != null && et.networkName.isNotEmpty() && et.networkSecret.isNotEmpty()) {
+                        val noTunCfg = buildNoTunConfig(
+                            config = et,
+                            targetVirtualIp = targetIp,
+                            sunshinePort = activeTunnelSunshinePort,
+                            agentPort = activeTunnelAgentPort,
+                        )
+                        easyTierBridge.start(noTunCfg)
+                    } else if (easyTierBridge.currentConfig != null) {
+                        easyTierBridge.reconfigure(
+                            targetVirtualIp = targetIp,
+                            sunshinePort = activeTunnelSunshinePort,
+                            agentPort = activeTunnelAgentPort,
+                            hostname = refreshedState.localDisplayName,
+                            routeMode = mode,
+                        )
+                    }
+                }
+                activeTunnelTargetIp = targetIp
+                delay(350L)
+                refreshEasyTierStatus()
+                showBanner("已切换选路策略：${mode.displayName}。", RDBadgeTone.READY)
+            } catch (e: Exception) {
+                val msg = "切换选路策略失败：${e.message ?: "未知错误"}"
+                _uiState.update { it.copy(easyTierDetailMessage = msg) }
+                showBanner(msg, RDBadgeTone.DANGER)
+            }
+        }
     }
 
     // MARK: - Unified Device List & CRUD
@@ -1407,6 +1475,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                     fallbackPeerUrl = authResult.meshConfig.fallbackWsUrl,
                     enableRelayFallback = true,
                     autoStartWithApp = true,
+                    routeMode = state.settings.easyTier?.routeMode ?: state.easyTierRouteMode,
                 )
                 val updatedSettings = state.settings.copy(
                     account = updatedAccount,
@@ -1425,6 +1494,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                         manualEasyTierSecret = updatedEasyTier.networkSecret,
                         manualEasyTierVirtualIpv4 = updatedEasyTier.virtualIpv4.orEmpty(),
                         manualEasyTierAutoAssign = updatedEasyTier.autoAssignIpv4,
+                        easyTierRouteMode = updatedEasyTier.routeMode,
                     )
                 }
 
@@ -1591,6 +1661,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                     manualEasyTierSecret = et?.networkSecret ?: it.manualEasyTierSecret,
                     manualEasyTierVirtualIpv4 = et?.virtualIpv4.orEmpty(),
                     manualEasyTierAutoAssign = et?.autoAssignIpv4 ?: it.manualEasyTierAutoAssign,
+                    easyTierRouteMode = et?.routeMode ?: it.easyTierRouteMode,
                 )
             }
 
@@ -1788,6 +1859,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
             fallbackPeerUrl = state.settings.easyTier?.fallbackPeerUrl,
             enableRelayFallback = true,
             autoStartWithApp = true,
+            routeMode = state.easyTierRouteMode,
         )
         try {
             val validated = EasyTierConfig.validate(draft)
@@ -1862,7 +1934,13 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
             return false to "尚未配置 EasyTier 组网参数，请先登录同步账号或手动填写组网信息。"
         }
 
+        val activeCfg = easyTierBridge.currentConfig
+        val routeModeMismatch = activeCfg != null && (
+            activeCfg.latencyFirst != config.routeMode.usesLatencyFirst ||
+                activeCfg.disableP2p != config.routeMode.disablesP2p
+            )
         val needsReconfigure = !state.easyTierRunning ||
+            routeModeMismatch ||
             !activeTunnelTargetIp.equals(cleanTargetIp, ignoreCase = true) ||
             activeTunnelSunshinePort != sunshinePort ||
             activeTunnelAgentPort != agentPort
@@ -1879,6 +1957,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                             meshConfig = mesh,
                             assignedVirtualIp = state.settings.account?.assignedVirtualIpv4,
                             hostname = state.localDisplayName,
+                            routeMode = config.routeMode,
                         )
                     } else {
                         val noTunCfg = buildNoTunConfig(
@@ -1963,6 +2042,8 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
             sunshinePort = sunshinePort,
             agentPort = agentPort,
             hostname = state.localDisplayName,
+            latencyFirst = config.routeMode.usesLatencyFirst,
+            disableP2p = config.routeMode.disablesP2p,
         )
     }
 

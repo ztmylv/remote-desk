@@ -100,57 +100,8 @@ internal static class EasyTierManager
         }
     }
 
-    public static ProcessStartInfo CreateCoreStartInfo(string coreExecutable, EasyTierConfig config)
+    private static List<string> BuildCoreArguments(EasyTierConfig validated)
     {
-        ArgumentNullException.ThrowIfNull(config);
-        if (!IsExecutable(coreExecutable))
-            throw new FileNotFoundException($"找不到 EasyTier 核心程序 ({CoreExecutableName})。", coreExecutable);
-
-        var validated = EasyTierConfig.Validate(config);
-
-        var startInfo = new ProcessStartInfo(coreExecutable)
-        {
-            WorkingDirectory = Path.GetDirectoryName(coreExecutable)!,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-
-        startInfo.ArgumentList.Add("--network-name");
-        startInfo.ArgumentList.Add(validated.NetworkName);
-        startInfo.ArgumentList.Add("--network-secret");
-        startInfo.ArgumentList.Add(validated.NetworkSecret);
-
-        if (validated.AutoAssignIpv4 || string.IsNullOrEmpty(validated.VirtualIpv4))
-        {
-            startInfo.ArgumentList.Add("-d");
-        }
-        else
-        {
-            startInfo.ArgumentList.Add("-i");
-            startInfo.ArgumentList.Add(validated.VirtualIpv4);
-        }
-
-        foreach (var peerUrl in validated.GetEffectivePeerUrls())
-        {
-            startInfo.ArgumentList.Add("-p");
-            startInfo.ArgumentList.Add(peerUrl);
-        }
-
-        startInfo.ArgumentList.Add("--hostname");
-        startInfo.ArgumentList.Add(SanitizeHostname(Environment.MachineName));
-        startInfo.ArgumentList.Add("--rpc-portal");
-        startInfo.ArgumentList.Add(DefaultRpcPortal);
-
-        return startInfo;
-    }
-
-    public static ProcessStartInfo CreateElevatedCoreStartInfo(string coreExecutable, EasyTierConfig config)
-    {
-        ArgumentNullException.ThrowIfNull(config);
-        if (!IsExecutable(coreExecutable))
-            throw new FileNotFoundException($"找不到 EasyTier 核心程序 ({CoreExecutableName})。", coreExecutable);
-
-        var validated = EasyTierConfig.Validate(config);
         var args = new List<string>
         {
             "--network-name",
@@ -179,6 +130,45 @@ internal static class EasyTierManager
         args.Add(SanitizeHostname(Environment.MachineName));
         args.Add("--rpc-portal");
         args.Add(DefaultRpcPortal);
+
+        if (validated.RouteMode == EasyTierRouteMode.LatencyFirst)
+            args.Add("--latency-first");
+        else if (validated.RouteMode == EasyTierRouteMode.ForceRelay)
+            args.Add("--disable-p2p");
+
+        return args;
+    }
+
+    public static ProcessStartInfo CreateCoreStartInfo(string coreExecutable, EasyTierConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (!IsExecutable(coreExecutable))
+            throw new FileNotFoundException($"找不到 EasyTier 核心程序 ({CoreExecutableName})。", coreExecutable);
+
+        var validated = EasyTierConfig.Validate(config);
+        var args = BuildCoreArguments(validated);
+
+        var startInfo = new ProcessStartInfo(coreExecutable)
+        {
+            WorkingDirectory = Path.GetDirectoryName(coreExecutable)!,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+
+        foreach (var arg in args)
+            startInfo.ArgumentList.Add(arg);
+
+        return startInfo;
+    }
+
+    public static ProcessStartInfo CreateElevatedCoreStartInfo(string coreExecutable, EasyTierConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (!IsExecutable(coreExecutable))
+            throw new FileNotFoundException($"找不到 EasyTier 核心程序 ({CoreExecutableName})。", coreExecutable);
+
+        var validated = EasyTierConfig.Validate(config);
+        var args = BuildCoreArguments(validated);
 
         if (OperatingSystem.IsLinux())
         {

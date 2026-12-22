@@ -662,7 +662,8 @@ public final class AgentCliRunner: @unchecked Sendable {
                 peerUrl: auth.meshConfig.peerUrl,
                 fallbackPeerUrl: nonEmpty(auth.meshConfig.fallbackWsUrl),
                 enableRelayFallback: true,
-                autoStartWithApp: true
+                autoStartWithApp: true,
+                routeMode: settings.easyTier?.routeMode ?? .autoDirect
             )
 
             try settingsStore.save(settings)

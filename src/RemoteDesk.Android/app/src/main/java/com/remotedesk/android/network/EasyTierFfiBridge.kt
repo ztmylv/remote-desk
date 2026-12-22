@@ -4,6 +4,7 @@ import com.remotedesk.android.models.AccountMeshConfig
 import com.remotedesk.android.models.EasyTierFfiException
 import com.remotedesk.android.models.EasyTierPeerHelpers
 import com.remotedesk.android.models.EasyTierPeerInfo
+import com.remotedesk.android.models.EasyTierRouteMode
 
 data class EasyTierNetworkInstanceInfo(
     val instanceName: String,
@@ -109,18 +110,25 @@ class EasyTierFfiBridge {
         meshConfig: AccountMeshConfig? = null,
         assignedVirtualIp: String? = null,
         hostname: String? = null,
+        routeMode: EasyTierRouteMode? = null,
     ) {
         val existing = synchronized(lock) { _activeConfig }
         val nextConfig: EasyTierNoTunConfig = when {
-            meshConfig != null -> EasyTierNoTunConfigBuilder.build(
-                meshConfig = meshConfig,
-                assignedVirtualIp = assignedVirtualIp ?: existing?.virtualIpv4,
-                targetVirtualIp = targetVirtualIp,
-                sunshinePort = sunshinePort,
-                agentPort = agentPort,
-                hostname = hostname ?: existing?.hostname,
-                instanceName = existing?.instanceName ?: EasyTierNoTunConfigBuilder.DEFAULT_INSTANCE_NAME,
-            )
+            meshConfig != null -> {
+                val resolvedRouteMode = routeMode ?: existing?.let {
+                    EasyTierRouteMode.fromFlags(it.latencyFirst, it.disableP2p)
+                } ?: EasyTierRouteMode.AUTO_DIRECT
+                EasyTierNoTunConfigBuilder.build(
+                    meshConfig = meshConfig,
+                    assignedVirtualIp = assignedVirtualIp ?: existing?.virtualIpv4,
+                    targetVirtualIp = targetVirtualIp,
+                    sunshinePort = sunshinePort,
+                    agentPort = agentPort,
+                    hostname = hostname ?: existing?.hostname,
+                    instanceName = existing?.instanceName ?: EasyTierNoTunConfigBuilder.DEFAULT_INSTANCE_NAME,
+                    routeMode = resolvedRouteMode,
+                )
+            }
             existing != null -> {
                 val updatedIp = if (assignedVirtualIp != null) {
                     assignedVirtualIp.trim().ifEmpty { null }
@@ -146,6 +154,8 @@ class EasyTierFfiBridge {
                     virtualIpv4 = updatedIp,
                     hostname = updatedHost,
                     portForwards = updatedForwards,
+                    latencyFirst = routeMode?.usesLatencyFirst ?: existing.latencyFirst,
+                    disableP2p = routeMode?.disablesP2p ?: existing.disableP2p,
                 ).validated()
             }
             else -> throw EasyTierFfiException.InvalidConfig("尚未启动 EasyTier 实例且未提供账户组网配置。")

@@ -31,7 +31,7 @@ final class EasyTierNoTunConfigTests: XCTestCase {
         XCTAssertTrue(toml.contains("[[peer]]\nuri = \"tcp://203.0.113.10:11010\""))
         XCTAssertTrue(toml.contains("[[peer]]\nuri = \"wss://203.0.113.10:11012\""))
         XCTAssertTrue(toml.contains("listeners = [\"udp://0.0.0.0:0\"]"))
-        XCTAssertTrue(toml.contains("[flags]\nno_tun = true\nenable_encryption = true\nlatency_first = true"))
+        XCTAssertTrue(toml.contains("[flags]\nno_tun = true\nenable_encryption = true\nlatency_first = false\ndisable_p2p = false"))
 
         // Verify all required TCP + UDP port_forward rules (CIDR stripped from targetVirtualIp)
         let expectedTcpPorts = [47984, 47989, 47999, 48010]
@@ -232,6 +232,70 @@ final class EasyTierNoTunConfigTests: XCTestCase {
             hostname: "iPhone"
         )
         XCTAssertFalse(EasyTierFfiBridge.canHotPatchPortForwards(from: base, to: changedStaticIp))
+
+        let changedLatencyFirst = try EasyTierNoTunConfigBuilder.build(
+            networkName: "rd_net",
+            networkSecret: "sec123",
+            peerUrls: ["tcp://8.137.208.131:11010"],
+            assignedVirtualIp: nil,
+            targetVirtualIp: "10.126.126.5",
+            hostname: "iPhone",
+            latencyFirst: false,
+            disableP2p: false
+        )
+        XCTAssertFalse(EasyTierFfiBridge.canHotPatchPortForwards(from: base, to: changedLatencyFirst))
+
+        let changedDisableP2p = try EasyTierNoTunConfigBuilder.build(
+            networkName: "rd_net",
+            networkSecret: "sec123",
+            peerUrls: ["tcp://8.137.208.131:11010"],
+            assignedVirtualIp: nil,
+            targetVirtualIp: "10.126.126.5",
+            hostname: "iPhone",
+            latencyFirst: true,
+            disableP2p: true
+        )
+        XCTAssertFalse(EasyTierFfiBridge.canHotPatchPortForwards(from: base, to: changedDisableP2p))
+    }
+
+    func testRouteModeMappingsInNoTunBuilders() throws {
+        let mesh = AccountMeshConfig(
+            peerUrl: "tcp://203.0.113.10:11010",
+            fallbackWsUrl: "wss://203.0.113.10:11012",
+            networkName: "rd_team_net",
+            networkSecret: "superSecret123",
+            agentAuthKey: "authKeyHex",
+            subnetCidr: "10.126.126.0/24"
+        )
+
+        let autoCfg = try EasyTierNoTunConfigBuilder.build(meshConfig: mesh, routeMode: .autoDirect)
+        XCTAssertFalse(autoCfg.latencyFirst)
+        XCTAssertFalse(autoCfg.disableP2p)
+        XCTAssertTrue(autoCfg.toToml().contains("latency_first = false\ndisable_p2p = false"))
+
+        let latencyCfg = try EasyTierNoTunConfigBuilder.build(meshConfig: mesh, routeMode: .latencyFirst)
+        XCTAssertTrue(latencyCfg.latencyFirst)
+        XCTAssertFalse(latencyCfg.disableP2p)
+        XCTAssertTrue(latencyCfg.toToml().contains("latency_first = true\ndisable_p2p = false"))
+
+        let relayCfg = try EasyTierNoTunConfigBuilder.build(meshConfig: mesh, routeMode: .forceRelay)
+        XCTAssertFalse(relayCfg.latencyFirst)
+        XCTAssertTrue(relayCfg.disableP2p)
+        XCTAssertTrue(relayCfg.toToml().contains("latency_first = false\ndisable_p2p = true"))
+
+        for mode in EasyTierRouteMode.allCases {
+            let etCfg = EasyTierConfig(
+                enabled: true,
+                networkName: "rd_team_net",
+                networkSecret: "superSecret123",
+                autoAssignIpv4: true,
+                peerUrl: "tcp://203.0.113.10:11010",
+                routeMode: mode
+            )
+            let built = try EasyTierNoTunConfigBuilder.build(easyTierConfig: etCfg)
+            XCTAssertEqual(built.latencyFirst, mode.usesLatencyFirst)
+            XCTAssertEqual(built.disableP2p, mode.disablesP2p)
+        }
     }
 
     func testValidationRejectsInvalidInputsAndTopLevelKeyOrdering() throws {

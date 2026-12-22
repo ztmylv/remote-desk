@@ -327,6 +327,28 @@ public struct NetworkAccountView: View {
             }
             .padding(.vertical, 4)
 
+            VStack(alignment: .leading, spacing: 6) {
+                Text("路由模式")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.ink)
+                Picker("路由模式", selection: Binding(
+                    get: { vm.easyTierRouteMode },
+                    set: { newMode in
+                        Task { await vm.setEasyTierRouteMode(newMode) }
+                    }
+                )) {
+                    ForEach(EasyTierRouteMode.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text(vm.easyTierRouteMode.shortDescription)
+                    .font(.caption)
+                    .foregroundStyle(palette.muted)
+            }
+            .padding(.vertical, 2)
+
             DisclosureGroup("手动 no-tun 组网参数配置", isExpanded: $isManualEasyTierExpanded) {
                 TextField("中继 / Peer URL（tcp://your-server:11010）", text: $vm.manualEasyTierPeerUrl)
                     .keyboardType(.URL)
