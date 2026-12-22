@@ -311,6 +311,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
     private var activeTunnelAgentPort: Int = AgentIpcConstants.DEFAULT_AGENT_PORT
     private var lastRouteFailureReason: String? = null
     private var pollingJob: Job? = null
+    private var easyTierRouteRefreshJob: Job? = null
     private var syncMutationVersion: Long = 0L
 
     private val _uiState = MutableStateFlow(MobileAppUiState())
@@ -322,6 +323,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         pollingJob?.cancel()
+        easyTierRouteRefreshJob?.cancel()
         super.onCleared()
     }
 
@@ -569,6 +571,14 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setEasyTierRouteMode(mode: EasyTierRouteMode) {
         val state = _uiState.value
+        val previousMode = state.settings.easyTier?.routeMode ?: EasyTierRouteMode.AUTO_DIRECT
+        if (previousMode == mode) {
+            if (state.easyTierRouteMode != mode) {
+                _uiState.update { it.copy(easyTierRouteMode = mode) }
+            }
+            return
+        }
+
         val currentEt = state.settings.easyTier ?: EasyTierConfig()
         val updatedEt = currentEt.copy(routeMode = mode)
         val updatedSettings = state.settings.copy(easyTier = updatedEt)
@@ -580,10 +590,11 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
 
+        easyTierRouteRefreshJob?.cancel()
         val shouldRestart = easyTierBridge.isAvailable && (easyTierBridge.isRunning || state.easyTierRunning)
         if (!shouldRestart) return
 
-        viewModelScope.launch {
+        easyTierRouteRefreshJob = viewModelScope.launch {
             try {
                 val refreshedState = _uiState.value
                 val et = refreshedState.settings.easyTier
@@ -621,9 +632,23 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
                 activeTunnelTargetIp = targetIp
-                delay(350L)
-                refreshEasyTierStatus()
                 showBanner("已切换选路策略：${mode.displayName}。", RDBadgeTone.READY)
+
+                // Cancellable multi-stage refresh so remote peer routes reappear promptly after restart.
+                val delayMarksMs = longArrayOf(600L, 1800L, 3500L, 6000L)
+                var elapsedMs = 0L
+                for (markMs in delayMarksMs) {
+                    delay(markMs - elapsedMs)
+                    elapsedMs = markMs
+                    if (!easyTierBridge.isRunning && !_uiState.value.easyTierRunning) break
+                    refreshEasyTierStatusNow()
+                    val hasRemotePeer = _uiState.value.easyTierPeerRows.any {
+                        !it.isSelf && it.peer.virtualIpv4.trim().isNotEmpty()
+                    }
+                    if (hasRemotePeer) break
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val msg = "切换选路策略失败：${e.message ?: "未知错误"}"
                 _uiState.update { it.copy(easyTierDetailMessage = msg) }
@@ -1040,9 +1065,12 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         if (dev.isCloudSynced && synced != null && mesh != null) {
             val agentPort = if (synced.agentPort > 0) synced.agentPort else AgentIpcConstants.DEFAULT_AGENT_PORT
             val sunshinePort = if (synced.sunshinePort > 0) synced.sunshinePort else 47989
-
+            val routeMode = state.settings.easyTier?.routeMode ?: state.easyTierRouteMode
             val lanIp = synced.lanIpv4?.trim().orEmpty()
-            if (lanIp.isNotEmpty() && !lanIp.startsWith("127.")) {
+            val virtualIp = EasyTierPeerHelpers.stripCidrSuffix(synced.virtualIpv4).trim()
+
+            suspend fun probeLanDirect(): ResolvedRoute? {
+                if (lanIp.isEmpty() || lanIp.startsWith("127.")) return null
                 _uiState.update { it.copy(connectingStatusMessage = "正在探测局域网直连 $lanIp…") }
                 val res = withContext(Dispatchers.IO) {
                     peerClient.getInfo(
@@ -1066,37 +1094,64 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                         peerInfo = info,
                     )
                 }
+                return null
             }
 
-            val virtualIp = EasyTierPeerHelpers.stripCidrSuffix(synced.virtualIpv4).trim()
-            if (virtualIp.isNotEmpty()) {
+            suspend fun establishTunnel(linkHintOverride: String? = null): Pair<ResolvedRoute?, String?> {
+                if (virtualIp.isEmpty()) return null to null
                 _uiState.update { it.copy(connectingStatusMessage = "正在建立 EasyTier no-tun 隧道 ($virtualIp)…") }
                 val (tunnelReady, failureReason) = configureAndAwaitNoTunTunnel(
                     targetVirtualIp = virtualIp,
                     sunshinePort = sunshinePort,
                     agentPort = agentPort,
                 )
-                if (tunnelReady) {
-                    val res = withContext(Dispatchers.IO) {
-                        peerClient.getInfo(
-                            targetHost = "127.0.0.1",
-                            agentPort = agentPort,
-                            agentAuthKey = mesh.agentAuthKey,
-                            timeoutOverrideSeconds = 4.0,
-                        )
-                    }
-                    return ResolvedRoute(
+                if (!tunnelReady) {
+                    return null to failureReason
+                }
+                val res = withContext(Dispatchers.IO) {
+                    peerClient.getInfo(
                         targetHost = "127.0.0.1",
-                        linkHint = if (dev.linkBadgeText.contains("中继")) "EasyTier 中继" else "EasyTier 隧道",
-                        usingEasyTierTunnel = true,
-                        targetVirtualIp = virtualIp,
-                        sunshinePort = sunshinePort,
                         agentPort = agentPort,
-                        peerInfo = if (res.ok) res.info else null,
+                        agentAuthKey = mesh.agentAuthKey,
+                        timeoutOverrideSeconds = 4.0,
                     )
                 }
-                lastRouteFailureReason = failureReason
-                return null
+                val defaultHint = if (dev.linkBadgeText.contains("中继")) "EasyTier 中继" else "EasyTier 隧道"
+                return ResolvedRoute(
+                    targetHost = "127.0.0.1",
+                    linkHint = linkHintOverride ?: defaultHint,
+                    usingEasyTierTunnel = true,
+                    targetVirtualIp = virtualIp,
+                    sunshinePort = sunshinePort,
+                    agentPort = agentPort,
+                    peerInfo = if (res.ok) res.info else null,
+                ) to null
+            }
+
+            when {
+                routeMode == EasyTierRouteMode.FORCE_RELAY && virtualIp.isNotEmpty() -> {
+                    val (tunnelRoute, failureReason) = establishTunnel(linkHintOverride = "EasyTier 强制中转")
+                    if (tunnelRoute != null) return tunnelRoute
+                    lastRouteFailureReason = failureReason
+                        ?: "无法通过强制中转连接目标节点「${synced.name}」：EasyTier 中转链路暂不可达，请等待节点同步完成或切换选路模式后重试。"
+                    return null
+                }
+                routeMode == EasyTierRouteMode.LATENCY_FIRST && virtualIp.isNotEmpty() -> {
+                    val (tunnelRoute, failureReason) = establishTunnel()
+                    if (tunnelRoute != null) return tunnelRoute
+                    probeLanDirect()?.let { return it }
+                    lastRouteFailureReason = failureReason
+                    return null
+                }
+                else -> {
+                    probeLanDirect()?.let { return it }
+                    if (virtualIp.isNotEmpty()) {
+                        val (tunnelRoute, failureReason) = establishTunnel()
+                        if (tunnelRoute != null) return tunnelRoute
+                        lastRouteFailureReason = failureReason
+                        return null
+                    }
+                }
             }
 
             return ResolvedRoute(
@@ -1879,41 +1934,45 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshEasyTierStatus() {
         viewModelScope.launch {
-            val avail = easyTierBridge.isAvailable
-            if (!avail) {
-                _uiState.update {
-                    it.copy(easyTierAvailable = false, easyTierDetailMessage = "未链接 EasyTier FFI 原生库")
-                }
-                return@launch
-            }
-            val infos = withContext(Dispatchers.IO) {
-                try {
-                    easyTierBridge.collectNetworkInfos()
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            }
-            val primary = infos.firstOrNull()
-            val running = easyTierBridge.isRunning || (primary?.running == true)
-            val localIp = infos.mapNotNull { it.localVirtualIpv4 }.firstOrNull { it.isNotEmpty() }
-            val allPeers = infos.flatMap { it.peers }
-            val detail = when {
-                running -> "no-tun 运行中 · 已发现 ${allPeers.size} 个节点"
-                !primary?.errorMessage.isNullOrEmpty() -> "EasyTier 异常：${primary?.errorMessage}"
-                else -> "EasyTier no-tun 未启动"
-            }
-            val rows = buildEasyTierPeerRows(allPeers)
-            _uiState.update {
-                it.copy(
-                    easyTierAvailable = true,
-                    easyTierRunning = running,
-                    easyTierVirtualIpv4 = localIp ?: it.easyTierVirtualIpv4,
-                    easyTierDetailMessage = detail,
-                    easyTierPeerRows = rows,
-                )
-            }
-            rebuildUnifiedDevices()
+            refreshEasyTierStatusNow()
         }
+    }
+
+    private suspend fun refreshEasyTierStatusNow() {
+        val avail = easyTierBridge.isAvailable
+        if (!avail) {
+            _uiState.update {
+                it.copy(easyTierAvailable = false, easyTierDetailMessage = "未链接 EasyTier FFI 原生库")
+            }
+            return
+        }
+        val infos = withContext(Dispatchers.IO) {
+            try {
+                easyTierBridge.collectNetworkInfos()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        val primary = infos.firstOrNull()
+        val running = easyTierBridge.isRunning || (primary?.running == true)
+        val localIp = infos.mapNotNull { it.localVirtualIpv4 }.firstOrNull { it.isNotEmpty() }
+        val allPeers = infos.flatMap { it.peers }
+        val detail = when {
+            running -> "no-tun 运行中 · 已发现 ${allPeers.size} 个节点"
+            !primary?.errorMessage.isNullOrEmpty() -> "EasyTier 异常：${primary?.errorMessage}"
+            else -> "EasyTier no-tun 未启动"
+        }
+        val rows = buildEasyTierPeerRows(allPeers)
+        _uiState.update {
+            it.copy(
+                easyTierAvailable = true,
+                easyTierRunning = running,
+                easyTierVirtualIpv4 = localIp ?: it.easyTierVirtualIpv4,
+                easyTierDetailMessage = detail,
+                easyTierPeerRows = rows,
+            )
+        }
+        rebuildUnifiedDevices()
     }
 
     private suspend fun configureAndAwaitNoTunTunnel(

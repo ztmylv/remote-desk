@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Override release version (optional, e.g. 2.2.7)'
+        description: 'Override release version (optional, e.g. 2.2.8)'
         required: false
         default: ''
 
@@ -71,7 +71,7 @@ jobs:
           fi
           ver="${ver#v}"
           if [[ -z "$ver" ]]; then
-            ver="2.2.7"
+            ver="2.2.8"
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "Resolved iOS build version: $ver"

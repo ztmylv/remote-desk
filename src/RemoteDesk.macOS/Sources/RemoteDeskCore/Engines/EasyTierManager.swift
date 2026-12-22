@@ -79,6 +79,9 @@ public enum EasyTierManager {
         if validated.routeMode.disablesP2p {
             args.append("--disable-p2p")
         }
+        args.append("--default-protocol")
+        args.append("udp")
+        args.append("--multi-thread")
 
         let effectiveHost = hostName ?? ProcessInfo.processInfo.hostName
         args.append("--hostname")

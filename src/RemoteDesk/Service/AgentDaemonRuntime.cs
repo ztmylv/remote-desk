@@ -699,7 +699,7 @@ internal sealed class AgentDaemonRuntime : IDisposable
         try
         {
             var validated = EasyTierConfig.Validate(etCfg);
-            var fingerprint = $"{coreExe}|{validated.NetworkName}|{validated.NetworkSecret}|{validated.PeerUrl}|{validated.FallbackPeerUrl ?? ""}|{validated.AutoAssignIpv4}|{validated.VirtualIpv4}|{validated.RouteMode}";
+            var fingerprint = $"{coreExe}|{validated.NetworkName}|{validated.NetworkSecret}|{validated.PeerUrl}|{validated.FallbackPeerUrl ?? ""}|{validated.AutoAssignIpv4}|{validated.VirtualIpv4}|{validated.RouteMode}|udp-mt";
 
             if (forceRestart || (!string.Equals(fingerprint, _lastAppliedEasyTierFingerprint, StringComparison.Ordinal) && EasyTierManager.IsMeshRunning()))
             {

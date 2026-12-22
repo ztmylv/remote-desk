@@ -183,7 +183,7 @@ internal static class EasyTierChecks
             Equal(false, autoStart.UseShellExecute);
             Equal(true, autoStart.CreateNoWindow);
             Equal(
-                $"--network-name|campus-net|--network-secret|s3cr3t|-d|-p|tcp://47.100.1.2:11010|--hostname|{expectedHost}|--rpc-portal|{EasyTierManager.DefaultRpcPortal}",
+                $"--network-name|campus-net|--network-secret|s3cr3t|-d|-p|tcp://47.100.1.2:11010|--hostname|{expectedHost}|--rpc-portal|{EasyTierManager.DefaultRpcPortal}|--default-protocol|udp|--multi-thread",
                 string.Join('|', autoStart.ArgumentList));
             Equal(false, autoStart.ArgumentList.Contains("--no-tun"));
 
@@ -199,7 +199,7 @@ internal static class EasyTierChecks
             };
             var staticStart = EasyTierManager.CreateCoreStartInfo(coreExe, staticConfig);
             Equal(
-                $"--network-name|lab-mesh|--network-secret|lab-pass|-i|10.126.126.5/24|--hostname|{expectedHost}|--rpc-portal|{EasyTierManager.DefaultRpcPortal}",
+                $"--network-name|lab-mesh|--network-secret|lab-pass|-i|10.126.126.5/24|--hostname|{expectedHost}|--rpc-portal|{EasyTierManager.DefaultRpcPortal}|--default-protocol|udp|--multi-thread",
                 string.Join('|', staticStart.ArgumentList));
 
             // Static mode with empty VirtualIpv4 falls back to -d.
@@ -211,7 +211,7 @@ internal static class EasyTierChecks
                 VirtualIpv4 = null,
             });
             Equal(
-                $"--network-name|lab-mesh|--network-secret|lab-pass|-d|--hostname|{expectedHost}|--rpc-portal|{EasyTierManager.DefaultRpcPortal}",
+                $"--network-name|lab-mesh|--network-secret|lab-pass|-d|--hostname|{expectedHost}|--rpc-portal|{EasyTierManager.DefaultRpcPortal}|--default-protocol|udp|--multi-thread",
                 string.Join('|', fallbackAuto.ArgumentList));
 
             // Missing executable or invalid config must throw.
@@ -479,7 +479,7 @@ internal static class EasyTierChecks
 
             var startInfo = EasyTierManager.CreateCoreStartInfo(coreExe, withFallback);
             Equal(
-                $"--network-name|campus-mesh_02|--network-secret|Secr3t.Key-2026|-d|-p|tcp://8.137.208.131:11010|-p|ws://8.137.208.131:11011|--hostname|{expectedHost}|--rpc-portal|{EasyTierManager.DefaultRpcPortal}",
+                $"--network-name|campus-mesh_02|--network-secret|Secr3t.Key-2026|-d|-p|tcp://8.137.208.131:11010|-p|ws://8.137.208.131:11011|--hostname|{expectedHost}|--rpc-portal|{EasyTierManager.DefaultRpcPortal}|--default-protocol|udp|--multi-thread",
                 string.Join('|', startInfo.ArgumentList));
 
             var elevatedStart = EasyTierManager.CreateElevatedCoreStartInfo(coreExe, withFallback);
@@ -577,17 +577,25 @@ internal static class EasyTierChecks
                 var cfg = latencyCfg with { RouteMode = c.Mode };
 
                 var standard = EasyTierManager.CreateCoreStartInfo(coreExe, cfg);
+                Equal(true, standard.ArgumentList.Contains("--default-protocol"));
+                Equal(true, standard.ArgumentList.Contains("udp"));
+                Equal(true, standard.ArgumentList.Contains("--multi-thread"));
                 Equal(c.ExpectLatencyFirst, standard.ArgumentList.Contains("--latency-first"));
                 Equal(c.ExpectDisableP2p, standard.ArgumentList.Contains("--disable-p2p"));
 
                 var elevated = EasyTierManager.CreateElevatedCoreStartInfo(coreExe, cfg);
                 if (OperatingSystem.IsLinux())
                 {
+                    Equal(true, elevated.ArgumentList.Contains("--default-protocol"));
+                    Equal(true, elevated.ArgumentList.Contains("udp"));
+                    Equal(true, elevated.ArgumentList.Contains("--multi-thread"));
                     Equal(c.ExpectLatencyFirst, elevated.ArgumentList.Contains("--latency-first"));
                     Equal(c.ExpectDisableP2p, elevated.ArgumentList.Contains("--disable-p2p"));
                 }
                 else
                 {
+                    Equal(true, elevated.Arguments.Contains("--default-protocol udp", StringComparison.Ordinal));
+                    Equal(true, elevated.Arguments.Contains("--multi-thread", StringComparison.Ordinal));
                     Equal(c.ExpectLatencyFirst, elevated.Arguments.Contains("--latency-first", StringComparison.Ordinal));
                     Equal(c.ExpectDisableP2p, elevated.Arguments.Contains("--disable-p2p", StringComparison.Ordinal));
                 }
@@ -627,6 +635,81 @@ internal static class EasyTierChecks
             // Filters loopback and APIPA addresses.
             var filtered = TargetHostResolver.BuildCandidates(device with { VirtualIpv4 = "127.0.0.1", LanIpv4 = "169.254.10.20" }, null);
             Equal(0, filtered.Count);
+        }),
+
+        ("TargetHostResolver honors AutoDirect, LatencyFirst, and ForceRelay route modes", () =>
+        {
+            var device = new SyncedDeviceInfo(
+                Id: "id-route",
+                DeviceKey: "dev-route-key",
+                Name: "HOST-ROUTE",
+                Hostname: "HOST-ROUTE",
+                VirtualIpv4: "10.126.126.8",
+                LanIpv4: "192.168.1.25",
+                LanIpv6: null,
+                SunshineReady: true,
+                SunshinePort: 47989,
+                AgentPort: 47999,
+                SecurityPinRequired: false,
+                GpuEncoder: "NVENC",
+                OsVersion: "Windows",
+                LastSeenAtUtc: 0,
+                IsOnline: true);
+
+            // AutoDirect with empty peer cache keeps LAN first, then virtual IP.
+            var autoCandidates = TargetHostResolver.BuildCandidates(device, [], EasyTierRouteMode.AutoDirect);
+            Equal("192.168.1.25:True|10.126.126.8:False", string.Join('|', autoCandidates.Select(c => $"{c.Host}:{c.IsLanFallback}")));
+
+            // LatencyFirst ALWAYS puts virtual IP first even when peer cache is empty, with LAN fallback second.
+            var latencyCandidates = TargetHostResolver.BuildCandidates(device, [], EasyTierRouteMode.LatencyFirst);
+            Equal("10.126.126.8:False|192.168.1.25:True", string.Join('|', latencyCandidates.Select(c => $"{c.Host}:{c.IsLanFallback}")));
+
+            // ForceRelay NEVER includes LAN IP when virtual IP is present.
+            var forceRelayCandidates = TargetHostResolver.BuildCandidates(device, [], EasyTierRouteMode.ForceRelay);
+            Equal("10.126.126.8:False", string.Join('|', forceRelayCandidates.Select(c => $"{c.Host}:{c.IsLanFallback}")));
+
+            // ResolveAsync ForceRelay never probes LAN and returns exact failure message on failure.
+            using (var client = new AgentPeerClient(new StubPeerHandler(host =>
+            {
+                if (host == "192.168.1.25")
+                    throw new InvalidOperationException("ForceRelay must not probe LAN");
+                throw new HttpRequestException("relay unavailable");
+            })))
+            {
+                var res = TargetHostResolver.ResolveAsync(
+                    device,
+                    [],
+                    47999,
+                    "auth-key",
+                    client,
+                    routeMode: EasyTierRouteMode.ForceRelay).GetAwaiter().GetResult();
+                Equal(false, res.Succeeded);
+                Equal("10.126.126.8", string.Join('|', res.TriedHosts));
+                Equal(
+                    "无法通过强制中转连接目标节点「HOST-ROUTE」：EasyTier 中转链路暂不可达，请等待节点同步完成或切换选路模式后重试。",
+                    res.FailureMessage);
+            }
+
+            // ResolveAsync LatencyFirst probes virtual IP first even with empty peer cache, then falls back to LAN.
+            using (var client = new AgentPeerClient(new StubPeerHandler(host =>
+            {
+                if (host == "10.126.126.8")
+                    throw new HttpRequestException("virtual timeout");
+                return (HttpStatusCode.OK, JsonSerializer.Serialize(new AgentPeerInfoDto("dev-route-key", "HOST-ROUTE", true, 47989, false)));
+            })))
+            {
+                var res = TargetHostResolver.ResolveAsync(
+                    device,
+                    [],
+                    47999,
+                    "auth-key",
+                    client,
+                    routeMode: EasyTierRouteMode.LatencyFirst).GetAwaiter().GetResult();
+                Equal(true, res.Succeeded);
+                Equal("192.168.1.25", res.ResolvedHost);
+                Equal(true, res.UsedLanFallback);
+                Equal("10.126.126.8|192.168.1.25", string.Join('|', res.TriedHosts));
+            }
         }),
 
         ("TargetHostResolver.ResolveAsync handles LAN fallback, DeviceKey verification, VirtualIpv4 preference, and mesh diagnostics", () =>

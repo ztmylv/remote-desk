@@ -88,6 +88,8 @@ class EasyTierNoTunConfigTest {
             routeMode = EasyTierRouteMode.AUTO_DIRECT,
         )
         val autoToml = autoDirect.toToml()
+        assertTrue(autoToml.contains("""default_protocol = "udp""""))
+        assertFalse(autoToml.contains("multi_thread"))
         assertTrue(autoToml.contains("latency_first = false"))
         assertTrue(autoToml.contains("disable_p2p = false"))
 
@@ -96,6 +98,8 @@ class EasyTierNoTunConfigTest {
             routeMode = EasyTierRouteMode.LATENCY_FIRST,
         )
         val latencyToml = latencyFirst.toToml()
+        assertTrue(latencyToml.contains("""default_protocol = "udp""""))
+        assertFalse(latencyToml.contains("multi_thread"))
         assertTrue(latencyToml.contains("latency_first = true"))
         assertTrue(latencyToml.contains("disable_p2p = false"))
 
@@ -104,6 +108,8 @@ class EasyTierNoTunConfigTest {
             routeMode = EasyTierRouteMode.FORCE_RELAY,
         )
         val relayToml = forceRelay.toToml()
+        assertTrue(relayToml.contains("""default_protocol = "udp""""))
+        assertFalse(relayToml.contains("multi_thread"))
         assertTrue(relayToml.contains("latency_first = false"))
         assertTrue(relayToml.contains("disable_p2p = true"))
 

@@ -31,7 +31,8 @@ final class EasyTierNoTunConfigTests: XCTestCase {
         XCTAssertTrue(toml.contains("[[peer]]\nuri = \"tcp://203.0.113.10:11010\""))
         XCTAssertTrue(toml.contains("[[peer]]\nuri = \"wss://203.0.113.10:11012\""))
         XCTAssertTrue(toml.contains("listeners = [\"udp://0.0.0.0:0\"]"))
-        XCTAssertTrue(toml.contains("[flags]\nno_tun = true\nenable_encryption = true\nlatency_first = false\ndisable_p2p = false"))
+        XCTAssertTrue(toml.contains("[flags]\nno_tun = true\nenable_encryption = true\nlatency_first = false\ndisable_p2p = false\ndefault_protocol = \"udp\""))
+        XCTAssertFalse(toml.contains("multi_thread"))
 
         // Verify all required TCP + UDP port_forward rules (CIDR stripped from targetVirtualIp)
         let expectedTcpPorts = [47984, 47989, 47999, 48010]
@@ -271,17 +272,18 @@ final class EasyTierNoTunConfigTests: XCTestCase {
         let autoCfg = try EasyTierNoTunConfigBuilder.build(meshConfig: mesh, routeMode: .autoDirect)
         XCTAssertFalse(autoCfg.latencyFirst)
         XCTAssertFalse(autoCfg.disableP2p)
-        XCTAssertTrue(autoCfg.toToml().contains("latency_first = false\ndisable_p2p = false"))
+        XCTAssertTrue(autoCfg.toToml().contains("latency_first = false\ndisable_p2p = false\ndefault_protocol = \"udp\""))
+        XCTAssertFalse(autoCfg.toToml().contains("multi_thread"))
 
         let latencyCfg = try EasyTierNoTunConfigBuilder.build(meshConfig: mesh, routeMode: .latencyFirst)
         XCTAssertTrue(latencyCfg.latencyFirst)
         XCTAssertFalse(latencyCfg.disableP2p)
-        XCTAssertTrue(latencyCfg.toToml().contains("latency_first = true\ndisable_p2p = false"))
+        XCTAssertTrue(latencyCfg.toToml().contains("latency_first = true\ndisable_p2p = false\ndefault_protocol = \"udp\""))
 
         let relayCfg = try EasyTierNoTunConfigBuilder.build(meshConfig: mesh, routeMode: .forceRelay)
         XCTAssertFalse(relayCfg.latencyFirst)
         XCTAssertTrue(relayCfg.disableP2p)
-        XCTAssertTrue(relayCfg.toToml().contains("latency_first = false\ndisable_p2p = true"))
+        XCTAssertTrue(relayCfg.toToml().contains("latency_first = false\ndisable_p2p = true\ndefault_protocol = \"udp\""))
 
         for mode in EasyTierRouteMode.allCases {
             let etCfg = EasyTierConfig(

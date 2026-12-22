@@ -174,6 +174,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var manualEasyTierAutoStart: Bool = true
     @Published public var easyTierRouteMode: EasyTierRouteMode = .autoDirect
     @Published public var easyTierFeedback: String?
+    private var easyTierRouteRefreshTask: Task<Void, Never>?
 
     // MARK: - Host Control
     @Published public var permissions: MacPermissionStatus = MacPermissionStatus(screenRecordingGranted: false, accessibilityGranted: false, localNetworkLikelyAllowed: true)
@@ -922,12 +923,14 @@ public final class AppViewModel: ObservableObject {
 
         if dev.isCloudSynced, let synced = dev.syncedDevice, let acct = settings.account, let mesh = acct.meshConfig {
             let agentPort = synced.agentPort > 0 ? synced.agentPort : AgentIpcConstants.defaultAgentPort
+            await ensureEasyTierPeersFreshForConnect(targetVirtualIp: synced.virtualIpv4)
             let resolution = await TargetHostResolver.resolve(
                 synced: synced,
                 easyTierPeers: easyTierStatus.peers,
                 agentPort: agentPort,
                 agentAuthKey: mesh.agentAuthKey,
-                peerClient: peerClient
+                peerClient: peerClient,
+                routeMode: easyTierRouteMode
             )
 
             if resolution.succeeded, let resolved = resolution.resolvedHost {
@@ -943,7 +946,19 @@ public final class AppViewModel: ObservableObject {
                     }
                 }
                 targetHost = resolved
-                linkHint = resolution.usedLanFallback ? "局域网直连" : dev.linkBadgeText
+                if resolution.usedLanFallback {
+                    linkHint = "局域网直连"
+                } else if easyTierRouteMode == .forceRelay &&
+                    EasyTierPeerHelpers.stripCidrSuffix(resolved).caseInsensitiveCompare(
+                        EasyTierPeerHelpers.stripCidrSuffix(synced.virtualIpv4)
+                    ) == .orderedSame {
+                    linkHint = "中继转发"
+                } else {
+                    linkHint = dev.linkBadgeText
+                }
+            } else if easyTierRouteMode == .forceRelay && !synced.virtualIpv4.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                showBanner(resolution.failureMessage ?? "无法通过强制中转连接目标节点「\(dev.displayName)」。", tone: .warning)
+                return
             } else {
                 showBanner(resolution.failureMessage ?? "无法探测到目标设备「\(dev.displayName)」的控制通道，尝试直接连接 \(targetHost)…", tone: .warning)
             }
@@ -1059,12 +1074,14 @@ public final class AppViewModel: ObservableObject {
         // Try silent auto-pair first for cloud devices
         if dev.isCloudSynced, let synced = dev.syncedDevice, let mesh = settings.account?.meshConfig, !mesh.agentAuthKey.isEmpty {
             let port = synced.agentPort > 0 ? synced.agentPort : AgentIpcConstants.defaultAgentPort
+            await ensureEasyTierPeersFreshForConnect(targetVirtualIp: synced.virtualIpv4)
             let resolution = await TargetHostResolver.resolve(
                 synced: synced,
                 easyTierPeers: easyTierStatus.peers,
                 agentPort: port,
                 agentAuthKey: mesh.agentAuthKey,
-                peerClient: peerClient
+                peerClient: peerClient,
+                routeMode: easyTierRouteMode
             )
             let resolvedHost = resolution.resolvedHost ?? host
             let result = await autoPairOrchestrator.nativeAutoPair(
@@ -1389,6 +1406,8 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func stopEasyTier() async {
+        easyTierRouteRefreshTask?.cancel()
+        easyTierRouteRefreshTask = nil
         if let daemon = daemonStatus, daemon.serviceRunning {
             let res = await agentIpc.stopEasyTier()
             if let s = res.status { daemonStatus = s }
@@ -1402,8 +1421,15 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func setEasyTierRouteMode(_ mode: EasyTierRouteMode) async {
-        guard easyTierRouteMode != mode || settings.easyTier?.routeMode != mode else { return }
-        easyTierRouteMode = mode
+        let savedMode = settings.easyTier?.routeMode ?? .autoDirect
+        if easyTierRouteMode != mode {
+            easyTierRouteMode = mode
+        }
+        guard savedMode != mode else { return }
+
+        easyTierRouteRefreshTask?.cancel()
+        easyTierRouteRefreshTask = nil
+
         var updated = settings.easyTier ?? EasyTierConfig()
         updated.routeMode = mode
         settings.easyTier = updated
@@ -1412,6 +1438,7 @@ public final class AppViewModel: ObservableObject {
         if daemonStatus?.serviceRunning == true {
             await pushConfigToDaemonIfRunning()
             await refreshEasyTierStatus()
+            scheduleEasyTierPostSwitchRefresh()
             showBanner("已切换 EasyTier 路由模式为「\(mode.displayName)」，正在由守护服务应用。", tone: .ready)
             return
         }
@@ -1426,6 +1453,7 @@ public final class AppViewModel: ObservableObject {
                 _ = try EasyTierManager.startMesh(coreExecutable: corePath, config: updated)
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 await refreshEasyTierStatus()
+                scheduleEasyTierPostSwitchRefresh()
                 showBanner("已切换 EasyTier 路由模式为「\(mode.displayName)」并重启组网。", tone: .ready)
             } catch {
                 await refreshEasyTierStatus()
@@ -1436,6 +1464,54 @@ public final class AppViewModel: ObservableObject {
 
         easyTierFeedback = "路由模式已切换为「\(mode.displayName)」，下次启动组网时生效。"
         await refreshEasyTierStatus()
+    }
+
+    private func scheduleEasyTierPostSwitchRefresh() {
+        easyTierRouteRefreshTask?.cancel()
+        easyTierRouteRefreshTask = Task { [weak self] in
+            let delaysMs: [UInt64] = [600, 1800, 3500, 6000]
+            var elapsedMs: UInt64 = 0
+            for targetMs in delaysMs {
+                let waitMs = targetMs > elapsedMs ? targetMs - elapsedMs : 0
+                elapsedMs = targetMs
+                if waitMs > 0 {
+                    try? await Task.sleep(nanoseconds: waitMs * 1_000_000)
+                }
+                guard let self, !Task.isCancelled else { return }
+                await self.refreshEasyTierStatus()
+                guard !Task.isCancelled else { return }
+                if !self.easyTierStatus.running { return }
+                let hasRemotePeer = self.easyTierStatus.peers.contains {
+                    !$0.isSelf && !$0.virtualIpv4.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                if hasRemotePeer { return }
+            }
+        }
+    }
+
+    private func ensureEasyTierPeersFreshForConnect(targetVirtualIp: String?) async {
+        let cleanTarget = EasyTierPeerHelpers.stripCidrSuffix(targetVirtualIp ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTarget.isEmpty,
+              settings.easyTier?.enabled == true,
+              easyTierStatus.running else {
+            return
+        }
+        let hasTarget = easyTierStatus.peers.contains {
+            !$0.isSelf && EasyTierPeerHelpers.stripCidrSuffix($0.virtualIpv4)
+                .caseInsensitiveCompare(cleanTarget) == .orderedSame
+        }
+        if hasTarget { return }
+
+        await refreshEasyTierStatus()
+        guard easyTierStatus.running else { return }
+        let hasAnyRemote = easyTierStatus.peers.contains {
+            !$0.isSelf && !$0.virtualIpv4.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if !hasAnyRemote {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            await refreshEasyTierStatus()
+        }
     }
 
     public func saveManualEasyTierConfig() async {

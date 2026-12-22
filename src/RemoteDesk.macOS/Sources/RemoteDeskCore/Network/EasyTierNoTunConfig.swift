@@ -187,6 +187,7 @@ public struct EasyTierNoTunConfig: Codable, Equatable, Sendable {
         lines.append("enable_encryption = \(enableEncryption ? "true" : "false")")
         lines.append("latency_first = \(latencyFirst ? "true" : "false")")
         lines.append("disable_p2p = \(disableP2p ? "true" : "false")")
+        lines.append("default_protocol = \"udp\"")
         lines.append("")
         return lines.joined(separator: "\n")
     }

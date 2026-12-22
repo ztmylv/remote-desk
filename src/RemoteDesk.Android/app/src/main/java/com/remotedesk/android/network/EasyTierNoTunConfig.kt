@@ -160,6 +160,7 @@ data class EasyTierNoTunConfig(
         lines.add("[flags]")
         lines.add("no_tun = true")
         lines.add("enable_encryption = ${if (enableEncryption) "true" else "false"}")
+        lines.add("default_protocol = \"udp\"")
         lines.add("latency_first = ${if (latencyFirst) "true" else "false"}")
         lines.add("disable_p2p = ${if (disableP2p) "true" else "false"}")
         lines.add("")

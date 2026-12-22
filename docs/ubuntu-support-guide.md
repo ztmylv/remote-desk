@@ -26,13 +26,13 @@
 ```bash
 # 以 Ubuntu 24.04 为例。22.04 和 26.04 请下载对应版本的 deb。
 sudo apt-get update
-sudo apt-get install -y ./remotedesk_2.2.7_ubuntu24.04_amd64.deb
+sudo apt-get install -y ./remotedesk_2.2.8_ubuntu24.04_amd64.deb
 ```
 
 或使用仓库提供的一键安装脚本（自动安装 `.deb`、检测 X11/Wayland 剪贴板工具并可选启用 systemd 守护服务）：
 
 ```bash
-bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.7_ubuntu24.04_amd64.deb --enable-service
+bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.8_ubuntu24.04_amd64.deb --enable-service
 ```
 
 安装包会自动部署以下系统文件：

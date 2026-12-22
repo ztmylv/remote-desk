@@ -4,6 +4,7 @@ import com.remotedesk.android.models.AgentPeerInfoDto
 import com.remotedesk.android.models.DeviceProfile
 import com.remotedesk.android.models.EasyTierPeerHelpers
 import com.remotedesk.android.models.EasyTierPeerInfo
+import com.remotedesk.android.models.EasyTierRouteMode
 import com.remotedesk.android.models.RemoteDeskException
 import com.remotedesk.android.models.SyncedDeviceInfo
 import com.remotedesk.android.network.AgentPeerClient
@@ -32,12 +33,25 @@ object TargetHostResolver {
     fun buildCandidates(
         synced: SyncedDeviceInfo,
         easyTierPeers: List<EasyTierPeerInfo>?,
+        routeMode: EasyTierRouteMode = EasyTierRouteMode.AUTO_DIRECT,
     ): List<TargetHostCandidate> {
         val virtualIp = normalizeCandidateHost(synced.virtualIpv4)
         val lanIp = normalizeCandidateHost(synced.lanIpv4)
 
         val hasVirtual = virtualIp != null
         val hasLan = lanIp != null && (virtualIp == null || !lanIp.equals(virtualIp, ignoreCase = true))
+
+        if (routeMode == EasyTierRouteMode.FORCE_RELAY && hasVirtual && virtualIp != null) {
+            return listOf(TargetHostCandidate(host = virtualIp, isLanFallback = false))
+        }
+
+        if (routeMode == EasyTierRouteMode.LATENCY_FIRST && hasVirtual && virtualIp != null) {
+            val candidates = mutableListOf(TargetHostCandidate(host = virtualIp, isLanFallback = false))
+            if (hasLan && lanIp != null) {
+                candidates.add(TargetHostCandidate(host = lanIp, isLanFallback = true))
+            }
+            return candidates
+        }
 
         val virtualPeerReachable = if (virtualIp != null && easyTierPeers != null) {
             easyTierPeers.any { peer ->
@@ -72,8 +86,9 @@ object TargetHostResolver {
         peerClient: AgentPeerClient,
         virtualProbeTimeoutSeconds: Double? = null,
         lanProbeTimeoutSeconds: Double? = null,
+        routeMode: EasyTierRouteMode = EasyTierRouteMode.AUTO_DIRECT,
     ): TargetHostResolution {
-        val candidates = buildCandidates(synced, easyTierPeers)
+        val candidates = buildCandidates(synced, easyTierPeers, routeMode)
         if (candidates.isEmpty()) {
             return TargetHostResolution(
                 succeeded = false,
@@ -82,10 +97,14 @@ object TargetHostResolver {
         }
 
         val virtualIp = normalizeCandidateHost(synced.virtualIpv4)
+        val hasVirtual = virtualIp != null
         val virtualPeerReachable = virtualIp != null && (easyTierPeers?.any {
             !it.isSelf && it.virtualIpv4.trim().equals(virtualIp, ignoreCase = true)
         } == true)
         val hasAnyRemoteMeshPeer = easyTierPeers?.any { !it.isSelf } == true
+        val useReachableVirtualTimeout = virtualPeerReachable ||
+            routeMode == EasyTierRouteMode.FORCE_RELAY ||
+            routeMode == EasyTierRouteMode.LATENCY_FIRST
 
         val triedHosts = mutableListOf<String>()
         var lastError: String? = null
@@ -98,7 +117,7 @@ object TargetHostResolver {
                 lanProbeTimeoutSeconds ?: DEFAULT_LAN_PROBE_TIMEOUT
             } else {
                 virtualProbeTimeoutSeconds
-                    ?: if (virtualPeerReachable) DEFAULT_REACHABLE_VIRTUAL_PROBE_TIMEOUT else DEFAULT_UNREACHABLE_VIRTUAL_PROBE_TIMEOUT
+                    ?: if (useReachableVirtualTimeout) DEFAULT_REACHABLE_VIRTUAL_PROBE_TIMEOUT else DEFAULT_UNREACHABLE_VIRTUAL_PROBE_TIMEOUT
             }
 
             val res = peerClient.getInfo(
@@ -133,7 +152,9 @@ object TargetHostResolver {
             )
         }
 
-        val failureMessage = if (!hasAnyRemoteMeshPeer && synced.virtualIpv4.trim().isNotEmpty()) {
+        val failureMessage = if (routeMode == EasyTierRouteMode.FORCE_RELAY && hasVirtual) {
+            "无法通过强制中转连接目标节点「${synced.name}」：EasyTier 中转链路暂不可达，请等待节点同步完成或切换选路模式后重试。"
+        } else if (!hasAnyRemoteMeshPeer && synced.virtualIpv4.trim().isNotEmpty()) {
             val suffix = if (!lastError.isNullOrEmpty()) "（$lastError）" else ""
             "无法连接目标节点「${synced.name}」：当前 EasyTier 虚拟内网尚未连上任何远端节点，且局域网直连不可达$suffix。请在「网络节点」重新同步或检查代理/防火墙设置后重试。"
         } else {

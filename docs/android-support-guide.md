@@ -50,9 +50,9 @@ flowchart LR
 
 ### 1. 校验文件完整性（可选）
 ```bash
-sha256sum -c RemoteDesk-2.2.7-android-arm64-preview.apk.sha256
+sha256sum -c RemoteDesk-2.2.8-android-arm64-preview.apk.sha256
 # macOS 可使用:
-shasum -a 256 -c RemoteDesk-2.2.7-android-arm64-preview.apk.sha256
+shasum -a 256 -c RemoteDesk-2.2.8-android-arm64-preview.apk.sha256
 ```
 
 ### 2. 手机/平板直接安装
@@ -62,7 +62,7 @@ shasum -a 256 -c RemoteDesk-2.2.7-android-arm64-preview.apk.sha256
 
 ### 3. 通过 ADB 安装（开发或批量部署）
 ```bash
-adb install RemoteDesk-2.2.7-android-arm64-preview.apk
+adb install RemoteDesk-2.2.8-android-arm64-preview.apk
 ```
 
 ### 4. 从旧预览版迁移及应用内更新

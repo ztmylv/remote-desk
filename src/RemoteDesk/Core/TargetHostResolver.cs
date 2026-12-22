@@ -21,7 +21,8 @@ internal static class TargetHostResolver
 
     public static IReadOnlyList<TargetHostCandidate> BuildCandidates(
         SyncedDeviceInfo synced,
-        IReadOnlyList<EasyTierPeerInfo>? easyTierPeers)
+        IReadOnlyList<EasyTierPeerInfo>? easyTierPeers,
+        EasyTierRouteMode routeMode = EasyTierRouteMode.AutoDirect)
     {
         ArgumentNullException.ThrowIfNull(synced);
 
@@ -31,6 +32,20 @@ internal static class TargetHostResolver
         var hasVirtual = !string.IsNullOrEmpty(virtualIp);
         var hasLan = !string.IsNullOrEmpty(lanIp) &&
                      !string.Equals(lanIp, virtualIp, StringComparison.OrdinalIgnoreCase);
+
+        if (routeMode == EasyTierRouteMode.ForceRelay && hasVirtual)
+            return [new TargetHostCandidate(virtualIp!, IsLanFallback: false)];
+
+        if (routeMode == EasyTierRouteMode.LatencyFirst && hasVirtual)
+        {
+            var ordered = new List<TargetHostCandidate>(hasLan ? 2 : 1)
+            {
+                new(virtualIp!, IsLanFallback: false),
+            };
+            if (hasLan)
+                ordered.Add(new TargetHostCandidate(lanIp!, IsLanFallback: true));
+            return ordered;
+        }
 
         var virtualPeerReachable = hasVirtual &&
                                    easyTierPeers is not null &&
@@ -69,12 +84,13 @@ internal static class TargetHostResolver
         AgentPeerClient peerClient,
         CancellationToken ct = default,
         TimeSpan? virtualProbeTimeout = null,
-        TimeSpan? lanProbeTimeout = null)
+        TimeSpan? lanProbeTimeout = null,
+        EasyTierRouteMode routeMode = EasyTierRouteMode.AutoDirect)
     {
         ArgumentNullException.ThrowIfNull(synced);
         ArgumentNullException.ThrowIfNull(peerClient);
 
-        var candidates = BuildCandidates(synced, easyTierPeers);
+        var candidates = BuildCandidates(synced, easyTierPeers, routeMode);
         if (candidates.Count == 0)
         {
             return new TargetHostResolution(
@@ -87,11 +103,14 @@ internal static class TargetHostResolver
         }
 
         var virtualIp = NormalizeCandidateHost(synced.VirtualIpv4);
-        var virtualPeerReachable = !string.IsNullOrEmpty(virtualIp) &&
+        var hasVirtual = !string.IsNullOrEmpty(virtualIp);
+        var virtualPeerReachable = hasVirtual &&
                                    easyTierPeers is not null &&
                                    easyTierPeers.Any(p =>
                                        !p.IsSelf &&
                                        string.Equals(p.VirtualIpv4?.Trim(), virtualIp, StringComparison.OrdinalIgnoreCase));
+        var useReachableVirtualTimeout = virtualPeerReachable ||
+                                         routeMode is EasyTierRouteMode.ForceRelay or EasyTierRouteMode.LatencyFirst;
         var hasAnyRemoteMeshPeer = easyTierPeers is not null && easyTierPeers.Any(p => !p.IsSelf);
 
         var triedHosts = new List<string>(candidates.Count);
@@ -104,7 +123,7 @@ internal static class TargetHostResolver
 
             var timeout = candidate.IsLanFallback
                 ? (lanProbeTimeout ?? DefaultLanProbeTimeout)
-                : (virtualProbeTimeout ?? (virtualPeerReachable ? DefaultReachableVirtualProbeTimeout : DefaultUnreachableVirtualProbeTimeout));
+                : (virtualProbeTimeout ?? (useReachableVirtualTimeout ? DefaultReachableVirtualProbeTimeout : DefaultUnreachableVirtualProbeTimeout));
 
             var (ok, info, err) = await peerClient
                 .GetInfoAsync(candidate.Host, agentPort, agentAuthKey, ct, timeout)
@@ -135,7 +154,11 @@ internal static class TargetHostResolver
         }
 
         string failureMessage;
-        if (!hasAnyRemoteMeshPeer && !string.IsNullOrWhiteSpace(synced.VirtualIpv4))
+        if (routeMode == EasyTierRouteMode.ForceRelay && hasVirtual)
+        {
+            failureMessage = $"无法通过强制中转连接目标节点「{synced.Name}」：EasyTier 中转链路暂不可达，请等待节点同步完成或切换选路模式后重试。";
+        }
+        else if (!hasAnyRemoteMeshPeer && !string.IsNullOrWhiteSpace(synced.VirtualIpv4))
         {
             var detailSuffix = string.IsNullOrWhiteSpace(lastError) ? "" : $"（{lastError}）";
             failureMessage =

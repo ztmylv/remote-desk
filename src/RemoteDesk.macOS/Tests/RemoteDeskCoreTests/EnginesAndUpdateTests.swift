@@ -92,18 +92,25 @@ final class EnginesAndUpdateTests: XCTestCase {
         XCTAssertTrue(args.contains("127.0.0.1:15888"))
         XCTAssertFalse(args.contains("--latency-first"))
         XCTAssertFalse(args.contains("--disable-p2p"))
+        let protoIdx = try XCTUnwrap(args.firstIndex(of: "--default-protocol"))
+        XCTAssertEqual(args[protoIdx + 1], "udp")
+        XCTAssertTrue(args.contains("--multi-thread"))
 
         var latencyCfg = cfg
         latencyCfg.routeMode = .latencyFirst
         let latencyArgs = try EasyTierManager.buildCoreArguments(config: latencyCfg, hostName: "My MacBook Pro!")
         XCTAssertTrue(latencyArgs.contains("--latency-first"))
         XCTAssertFalse(latencyArgs.contains("--disable-p2p"))
+        XCTAssertTrue(latencyArgs.contains("--default-protocol"))
+        XCTAssertTrue(latencyArgs.contains("--multi-thread"))
 
         var relayCfg = cfg
         relayCfg.routeMode = .forceRelay
         let relayArgs = try EasyTierManager.buildCoreArguments(config: relayCfg, hostName: "My MacBook Pro!")
         XCTAssertFalse(relayArgs.contains("--latency-first"))
         XCTAssertTrue(relayArgs.contains("--disable-p2p"))
+        XCTAssertTrue(relayArgs.contains("--default-protocol"))
+        XCTAssertTrue(relayArgs.contains("--multi-thread"))
 
         // EasyTierRouteMode JSON decoding & backwards-compatible defaulting
         let decoder = JSONDecoder()

@@ -1078,7 +1078,7 @@ public final class AgentRuntime: @unchecked Sendable {
 
         do {
             let validated = try EasyTierConfig.validate(etCfg)
-            let fingerprint = "\(coreExe)|\(validated.networkName)|\(validated.networkSecret)|\(validated.peerUrl)|\(validated.fallbackPeerUrl ?? "")|\(validated.autoAssignIpv4)|\(validated.virtualIpv4 ?? "")|\(validated.routeMode.rawValue)"
+            let fingerprint = "\(coreExe)|\(validated.networkName)|\(validated.networkSecret)|\(validated.peerUrl)|\(validated.fallbackPeerUrl ?? "")|\(validated.autoAssignIpv4)|\(validated.virtualIpv4 ?? "")|\(validated.routeMode.rawValue)|udp-mt"
 
             let prevFingerprint = stateLock.withLock { lastAppliedEasyTierFingerprint }
 

@@ -130,6 +130,9 @@ internal static class EasyTierManager
         args.Add(SanitizeHostname(Environment.MachineName));
         args.Add("--rpc-portal");
         args.Add(DefaultRpcPortal);
+        args.Add("--default-protocol");
+        args.Add("udp");
+        args.Add("--multi-thread");
 
         if (validated.RouteMode == EasyTierRouteMode.LatencyFirst)
             args.Add("--latency-first");

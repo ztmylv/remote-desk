@@ -43,7 +43,8 @@ public enum TargetHostResolver {
 
     public static func buildCandidates(
         synced: SyncedDeviceInfo,
-        easyTierPeers: [EasyTierPeerInfo]?
+        easyTierPeers: [EasyTierPeerInfo]?,
+        routeMode: EasyTierRouteMode = .autoDirect
     ) -> [TargetHostCandidate] {
         let virtualIp = normalizeCandidateHost(synced.virtualIpv4)
         let lanIp = normalizeCandidateHost(synced.lanIpv4)
@@ -62,7 +63,9 @@ public enum TargetHostResolver {
         }
 
         var candidates: [TargetHostCandidate] = []
-        if virtualPeerReachable, let virtualIp {
+        if routeMode == .forceRelay, let virtualIp {
+            candidates.append(TargetHostCandidate(host: virtualIp, isLanFallback: false))
+        } else if (routeMode == .latencyFirst || virtualPeerReachable), let virtualIp {
             candidates.append(TargetHostCandidate(host: virtualIp, isLanFallback: false))
             if hasLan, let lanIp {
                 candidates.append(TargetHostCandidate(host: lanIp, isLanFallback: true))
@@ -86,9 +89,10 @@ public enum TargetHostResolver {
         agentAuthKey: String,
         peerClient: AgentPeerClient,
         virtualProbeTimeout: TimeInterval? = nil,
-        lanProbeTimeout: TimeInterval? = nil
+        lanProbeTimeout: TimeInterval? = nil,
+        routeMode: EasyTierRouteMode = .autoDirect
     ) async -> TargetHostResolution {
-        let candidates = buildCandidates(synced: synced, easyTierPeers: easyTierPeers)
+        let candidates = buildCandidates(synced: synced, easyTierPeers: easyTierPeers, routeMode: routeMode)
         if candidates.isEmpty {
             return TargetHostResolution(
                 succeeded: false,
@@ -106,6 +110,7 @@ public enum TargetHostResolver {
                 .caseInsensitiveCompare(virtualIp!) == .orderedSame
         } ?? false)
         let hasAnyRemoteMeshPeer = easyTierPeers?.contains(where: { !$0.isSelf }) ?? false
+        let useReachableVirtualTimeout = virtualPeerReachable || routeMode == .forceRelay || routeMode == .latencyFirst
 
         var triedHosts: [String] = []
         var lastError: String? = nil
@@ -116,7 +121,7 @@ public enum TargetHostResolver {
 
             let timeout = candidate.isLanFallback
                 ? (lanProbeTimeout ?? defaultLanProbeTimeout)
-                : (virtualProbeTimeout ?? (virtualPeerReachable ? defaultReachableVirtualProbeTimeout : defaultUnreachableVirtualProbeTimeout))
+                : (virtualProbeTimeout ?? (useReachableVirtualTimeout ? defaultReachableVirtualProbeTimeout : defaultUnreachableVirtualProbeTimeout))
 
             let (ok, info, err) = await peerClient.getInfo(
                 targetHost: candidate.host,
@@ -149,7 +154,9 @@ public enum TargetHostResolver {
         }
 
         let failureMessage: String
-        if !hasAnyRemoteMeshPeer && !synced.virtualIpv4.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if routeMode == .forceRelay && virtualIp != nil {
+            failureMessage = "无法通过强制中转连接目标节点「\(synced.name)」：EasyTier 中转链路暂不可达，请等待节点同步完成或切换选路模式后重试。"
+        } else if !hasAnyRemoteMeshPeer && !synced.virtualIpv4.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let suffix = (lastError?.isEmpty == false) ? "（\(lastError!)）" : ""
             failureMessage = "无法连接目标节点「\(synced.name)」：当前 EasyTier 虚拟内网尚未连上任何远端节点，且局域网直连不可达\(suffix)。请在「网络节点」重新同步或检查代理/防火墙设置后重试。"
         } else {

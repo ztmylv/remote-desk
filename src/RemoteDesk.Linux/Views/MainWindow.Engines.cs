@@ -206,7 +206,7 @@ public partial class MainWindow
     private bool isCheckingOrDownloadingUpdate;
 
     private string CurrentAppVersion =>
-        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.2.7";
+        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.2.8";
 
     private void InitializeEngineHub()
     {

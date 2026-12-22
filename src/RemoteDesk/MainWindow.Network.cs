@@ -80,6 +80,7 @@ public partial class MainWindow
 {
     private readonly ObservableCollection<EasyTierPeerViewModel> easyTierPeers = [];
     private CancellationTokenSource? easyTierQueryCts;
+    private CancellationTokenSource? easyTierRouteSwitchCts;
     private EasyTierStatus? lastEasyTierStatus;
     private bool isSyncingEasyTierForm;
     private bool isSyncingEasyTierSecret;
@@ -89,6 +90,7 @@ public partial class MainWindow
     private void InitializeNetwork()
     {
         EasyTierPeersList.ItemsSource = easyTierPeers;
+        Closed += (_, _) => CancelEasyTierRouteSwitch();
         SyncEasyTierFormFromSettings();
     }
 
@@ -270,6 +272,13 @@ public partial class MainWindow
         var selectedMode = GetSelectedEasyTierRouteMode();
         UpdateEasyTierRouteModeHint(selectedMode);
 
+        var previousMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect;
+        if (selectedMode == previousMode)
+            return;
+
+        var switchCts = ResetEasyTierRouteSwitchCts();
+        var switchToken = switchCts.Token;
+
         try
         {
             var updated = (settings.EasyTier ?? new EasyTierConfig { Enabled = false }) with
@@ -285,6 +294,9 @@ public partial class MainWindow
                 if (svcRunning)
                 {
                     var pushed = await PushConfigToDaemonIfRunningAsync();
+                    if (switchToken.IsCancellationRequested)
+                        return;
+
                     if (pushed)
                     {
                         var message = $"已切换选路模式为「{selectedMode.GetDisplayLabel()}」，后台守护服务正在重连应用…";
@@ -298,8 +310,7 @@ public partial class MainWindow
                         ShowStatus(err, warning: true);
                     }
 
-                    await Task.Delay(500);
-                    await RefreshEasyTierStatusAsync();
+                    await RunPostSwitchEasyTierRefreshesAsync(switchToken);
                     return;
                 }
             }
@@ -345,7 +356,17 @@ public partial class MainWindow
                     return;
                 }
 
-                await Task.Delay(250);
+                try
+                {
+                    await Task.Delay(250, switchToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                if (switchToken.IsCancellationRequested)
+                    return;
 
                 bool started;
                 if (EasyTierManager.IsCurrentProcessElevated())
@@ -380,8 +401,7 @@ public partial class MainWindow
                 var okMsg = $"已切换选路模式为「{selectedMode.GetDisplayLabel()}」并重启 EasyTier 组网…";
                 ShowEasyTierConfigFeedback(okMsg, warning: false);
                 ShowStatus(okMsg);
-                await Task.Delay(500);
-                await RefreshEasyTierStatusAsync();
+                await RunPostSwitchEasyTierRefreshesAsync(switchToken);
                 return;
             }
 
@@ -389,12 +409,107 @@ public partial class MainWindow
             ShowEasyTierConfigFeedback(savedMsg, warning: false);
             ShowStatus(savedMsg);
         }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer route mode switch or window closing.
+        }
         catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
         {
             var errMsg = $"切换选路模式失败：{error.Message}";
             ShowEasyTierConfigFeedback(errMsg, warning: true);
             ShowStatus(errMsg, warning: true);
         }
+    }
+
+    private CancellationTokenSource ResetEasyTierRouteSwitchCts()
+    {
+        CancelEasyTierRouteSwitch();
+        var cts = new CancellationTokenSource();
+        easyTierRouteSwitchCts = cts;
+        return cts;
+    }
+
+    private void CancelEasyTierRouteSwitch()
+    {
+        var previous = easyTierRouteSwitchCts;
+        easyTierRouteSwitchCts = null;
+        if (previous is not null)
+        {
+            previous.Cancel();
+            previous.Dispose();
+        }
+    }
+
+    private async Task RunPostSwitchEasyTierRefreshesAsync(CancellationToken ct)
+    {
+        int[] scheduleMs = [600, 1800, 3500, 6000];
+        var elapsedMs = 0;
+
+        foreach (var targetMs in scheduleMs)
+        {
+            var delayMs = targetMs - elapsedMs;
+            if (delayMs > 0)
+            {
+                await Task.Delay(delayMs, ct);
+                elapsedMs = targetMs;
+            }
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            await RefreshEasyTierStatusAsync();
+
+            if (ct.IsCancellationRequested || lastEasyTierStatus is not { Running: true })
+                return;
+
+            if (HasDiscoveredRemoteEasyTierPeer())
+                return;
+        }
+    }
+
+    private bool HasDiscoveredRemoteEasyTierPeer() =>
+        easyTierPeers.Any(p => !p.IsSelf && !string.IsNullOrWhiteSpace(p.Peer.VirtualIpv4));
+
+    private async Task EnsureEasyTierPeersFreshForConnectAsync(string? targetVirtualIp)
+    {
+        var normalizedTarget = NormalizeVirtualIpForMatch(targetVirtualIp);
+        if (string.IsNullOrEmpty(normalizedTarget))
+            return;
+
+        if (HasTargetInEasyTierPeers(normalizedTarget))
+            return;
+
+        var isEnabledOrRunning = settings.EasyTier is { Enabled: true } ||
+                                 lastEasyTierStatus is { Running: true } ||
+                                 EasyTierManager.IsMeshRunning();
+        if (!isEnabledOrRunning)
+            return;
+
+        await RefreshEasyTierStatusAsync();
+
+        if (HasTargetInEasyTierPeers(normalizedTarget))
+            return;
+
+        if (lastEasyTierStatus is { Running: true } && !HasDiscoveredRemoteEasyTierPeer())
+        {
+            await Task.Delay(1200);
+            await RefreshEasyTierStatusAsync();
+        }
+    }
+
+    private bool HasTargetInEasyTierPeers(string normalizedTargetIp) =>
+        easyTierPeers.Any(p =>
+            !p.IsSelf &&
+            string.Equals(NormalizeVirtualIpForMatch(p.Peer.VirtualIpv4), normalizedTargetIp, StringComparison.OrdinalIgnoreCase));
+
+    private static string NormalizeVirtualIpForMatch(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+
+        var trimmed = raw.Trim();
+        var slashIndex = trimmed.IndexOf('/');
+        return slashIndex >= 0 ? trimmed[..slashIndex].Trim() : trimmed;
     }
 
     private EasyTierRouteMode GetSelectedEasyTierRouteMode()

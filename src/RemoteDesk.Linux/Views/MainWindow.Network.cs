@@ -99,11 +99,13 @@ public partial class MainWindow
     private long syncMutationVersion;
     private IReadOnlyList<EasyTierPeerInfo> lastRawPeers = [];
     private CancellationTokenSource? easyTierQueryCts;
+    private CancellationTokenSource? easyTierRouteSwitchCts;
     private bool isRegisterMode;
     private bool isAccountBusy;
     private bool isSilentBootstrapRunning;
     private bool wasAccountLoggedIn;
     private bool isSyncingEasyTierForm;
+    private bool lastEasyTierRunning;
     private string? currentEasyTierVirtualIpv4;
 
     private void InitializeAccount()
@@ -697,29 +699,47 @@ public partial class MainWindow
         var modeLabel = GetEasyTierRouteModeLabel(mode);
         EasyTierRouteModeHintText.Text = GetEasyTierRouteModeHint(mode);
 
+        var currentMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect;
+        if (mode == currentMode)
+            return;
+
+        easyTierRouteSwitchCts?.Cancel();
+        easyTierRouteSwitchCts?.Dispose();
+        var switchCts = new CancellationTokenSource();
+        easyTierRouteSwitchCts = switchCts;
+        var ct = switchCts.Token;
+
         try
         {
-            var previousMode = settings.EasyTier?.RouteMode;
             var updatedCfg = (settings.EasyTier ?? new EasyTierConfig { Enabled = false }) with
             {
                 RouteMode = mode,
             };
             SaveSettings(settings with { EasyTier = updatedCfg });
 
-            if (previousMode == mode)
+            var agentStatus = await LinuxAgentIpcClient.TryGetStatusAsync(ct);
+            if (ct.IsCancellationRequested)
                 return;
 
-            var agentStatus = await LinuxAgentIpcClient.TryGetStatusAsync();
             if (agentStatus is { ServiceRunning: true })
             {
                 var pushed = await PushConfigToDaemonIfRunningAsync();
-                await Task.Delay(400);
+                if (ct.IsCancellationRequested)
+                    return;
+
+                await Task.Delay(400, ct);
                 await RefreshEasyTierStatusAsync();
+                if (ct.IsCancellationRequested)
+                    return;
+
                 ShowStatus(
                     pushed
                         ? $"已切换连接路径模式为「{modeLabel}」，守护服务正在应用。"
                         : $"已保存连接路径模式「{modeLabel}」，但同步到守护服务失败。",
                     warning: !pushed);
+
+                if (pushed)
+                    _ = RunPostSwitchEasyTierRefreshAsync(ct);
                 return;
             }
 
@@ -734,25 +754,92 @@ public partial class MainWindow
 
                 var validated = EasyTierConfig.Validate(updatedCfg);
                 EasyTierManager.StopMesh();
-                await Task.Delay(250);
+                await Task.Delay(250, ct);
+                if (ct.IsCancellationRequested)
+                    return;
+
                 var started = EasyTierManager.IsCurrentProcessElevated()
                     ? EasyTierManager.StartMesh(coreExe, validated)
                     : EasyTierManager.StartMeshElevated(coreExe, validated);
-                await Task.Delay(400);
+                await Task.Delay(400, ct);
                 await RefreshEasyTierStatusAsync();
+                if (ct.IsCancellationRequested)
+                    return;
+
                 ShowStatus(
                     started
                         ? $"已切换连接路径模式为「{modeLabel}」并重启 EasyTier 组网。"
                         : $"已保存连接路径模式「{modeLabel}」，但重启 EasyTier 失败，请检查引擎或提权授权。",
                     warning: !started);
+
+                if (started)
+                    _ = RunPostSwitchEasyTierRefreshAsync(ct);
                 return;
             }
 
             ShowStatus($"已保存连接路径模式：{modeLabel}，将在下次启动组网时生效。");
         }
+        catch (OperationCanceledException)
+        {
+        }
         catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
         {
             ShowStatus($"切换连接路径模式失败：{error.Message}", warning: true);
+        }
+    }
+
+    private bool HasRemoteEasyTierPeerWithVirtualIp() =>
+        easyTierPeers.Any(p => !p.IsSelf && !string.IsNullOrWhiteSpace(p.Peer.VirtualIpv4));
+
+    private async Task RunPostSwitchEasyTierRefreshAsync(CancellationToken ct)
+    {
+        try
+        {
+            int[] checkpointsMs = [600, 1800, 3500, 6000];
+            var elapsedMs = 0;
+
+            foreach (var checkpointMs in checkpointsMs)
+            {
+                if (ct.IsCancellationRequested || HasRemoteEasyTierPeerWithVirtualIp())
+                    return;
+
+                var waitMs = Math.Max(0, checkpointMs - elapsedMs);
+                if (waitMs > 0)
+                {
+                    await Task.Delay(waitMs, ct);
+                    elapsedMs = checkpointMs;
+                }
+
+                await RefreshEasyTierStatusAsync();
+                if (ct.IsCancellationRequested || !lastEasyTierRunning || HasRemoteEasyTierPeerWithVirtualIp())
+                    return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task EnsureEasyTierPeersFreshForConnectAsync(string? targetVirtualIp)
+    {
+        var normalizedTarget = targetVirtualIp?.Trim();
+        if (string.IsNullOrEmpty(normalizedTarget))
+            return;
+
+        if (easyTierPeers.Any(p => string.Equals(p.Peer.VirtualIpv4, normalizedTarget, StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        if (settings.EasyTier is not { Enabled: true } && !lastEasyTierRunning && !EasyTierManager.IsMeshRunning())
+            return;
+
+        await RefreshEasyTierStatusAsync();
+
+        var hasTarget = easyTierPeers.Any(p => string.Equals(p.Peer.VirtualIpv4, normalizedTarget, StringComparison.OrdinalIgnoreCase));
+        var isRunning = lastEasyTierRunning || EasyTierManager.IsMeshRunning();
+        if (!hasTarget && isRunning && !HasRemoteEasyTierPeerWithVirtualIp())
+        {
+            await Task.Delay(1200);
+            await RefreshEasyTierStatusAsync();
         }
     }
 
@@ -979,6 +1066,7 @@ public partial class MainWindow
             if (cts.Token.IsCancellationRequested)
                 return;
 
+            lastEasyTierRunning = status.Running;
             currentEasyTierVirtualIpv4 = status.VirtualIpv4;
             lastRawPeers = status.Peers;
             EasyTierDetailText.Text = status.DetailMessage;

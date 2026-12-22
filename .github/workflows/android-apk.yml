@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Override build version (optional, e.g. 2.2.7)'
+        description: 'Override build version (optional, e.g. 2.2.8)'
         required: false
         default: ''
 
@@ -46,7 +46,7 @@ jobs:
           fi
           ver="${ver#v}"
           if [[ -z "$ver" ]]; then
-            ver="2.2.7"
+            ver="2.2.8"
           fi
           [[ "$ver" =~ ^[0-9]+(\.[0-9]+)*([._-][0-9A-Za-z._-]+)?$ ]] || exit 1
           echo "version=$ver" >> "$GITHUB_OUTPUT"

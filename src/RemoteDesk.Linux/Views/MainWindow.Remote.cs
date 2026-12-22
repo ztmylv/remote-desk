@@ -1214,6 +1214,8 @@ public partial class MainWindow
                 TargetHostResolution? resolution = null;
                 if (!string.IsNullOrEmpty(plainAuthKey))
                 {
+                    var routeMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect;
+                    await EnsureEasyTierPeersFreshForConnectAsync(synced.VirtualIpv4);
                     ShowStatus($"正在探测「{synced.Name}」最佳连接链路…");
                     using var probePeerClient = new AgentPeerClient();
                     resolution = await TargetHostResolver.ResolveAsync(
@@ -1221,7 +1223,8 @@ public partial class MainWindow
                         easyTierPeers.Select(p => p.Peer).ToList(),
                         agentPort,
                         plainAuthKey,
-                        probePeerClient);
+                        probePeerClient,
+                        routeMode: routeMode);
 
                     if (resolution.Succeeded && !string.IsNullOrWhiteSpace(resolution.ResolvedHost))
                     {
@@ -1247,7 +1250,7 @@ public partial class MainWindow
                         if (resolution.UsedLanFallback)
                             ShowStatus($"虚拟内网暂不可达，已自动切换同网段直连 ({targetHost})…");
                     }
-                    else if (needsPair)
+                    else if (needsPair || (routeMode == EasyTierRouteMode.ForceRelay && !string.IsNullOrWhiteSpace(synced.VirtualIpv4)))
                     {
                         ShowStatus(resolution.FailureMessage ?? "无法连接目标节点控制服务。", warning: true);
                         return;
@@ -1459,7 +1462,7 @@ public partial class MainWindow
         }
 
         if (synced is not null && string.Equals(synced.VirtualIpv4, targetHost, StringComparison.OrdinalIgnoreCase))
-            return "虚拟内网";
+            return settings.EasyTier?.RouteMode == EasyTierRouteMode.ForceRelay ? "中继转发" : "虚拟内网";
 
         return "局域网/直连";
     }

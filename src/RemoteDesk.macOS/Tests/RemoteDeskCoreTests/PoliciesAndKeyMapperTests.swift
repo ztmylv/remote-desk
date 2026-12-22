@@ -181,10 +181,21 @@ final class PoliciesAndKeyMapperTests: XCTestCase {
         XCTAssertFalse(c1[0].isLanFallback)
         XCTAssertTrue(c1[1].isLanFallback)
 
-        // When mesh peer not visible, LAN IP is probed first
-        let c2 = TargetHostResolver.buildCandidates(synced: synced, easyTierPeers: [])
+        // When mesh peer not visible in autoDirect, LAN IP is probed first
+        let c2 = TargetHostResolver.buildCandidates(synced: synced, easyTierPeers: [], routeMode: .autoDirect)
         XCTAssertEqual(c2.map(\.host), ["192.168.1.55", "10.126.126.10"])
         XCTAssertTrue(c2[0].isLanFallback)
+
+        // In latencyFirst, virtual IP is ALWAYS first even when peer cache is empty, with LAN as secondary fallback
+        let cLatency = TargetHostResolver.buildCandidates(synced: synced, easyTierPeers: [], routeMode: .latencyFirst)
+        XCTAssertEqual(cLatency.map(\.host), ["10.126.126.10", "192.168.1.55"])
+        XCTAssertFalse(cLatency[0].isLanFallback)
+        XCTAssertTrue(cLatency[1].isLanFallback)
+
+        // In forceRelay, ONLY virtual IP is included (never LAN)
+        let cRelay = TargetHostResolver.buildCandidates(synced: synced, easyTierPeers: [], routeMode: .forceRelay)
+        XCTAssertEqual(cRelay.map(\.host), ["10.126.126.10"])
+        XCTAssertFalse(cRelay[0].isLanFallback)
 
         // Peer classification
         let clsSynced = DeviceIdentityHelper.classifyPeer(meshPeers[0], isSelf: false, syncedDevices: [synced], localDevices: [])
@@ -192,6 +203,43 @@ final class PoliciesAndKeyMapperTests: XCTestCase {
 
         let relayPeer = EasyTierPeerInfo(hostname: "aliyun-relay-server", virtualIpv4: "", connectionType: EasyTierManager.connectionTypeRelay, isSelf: false)
         XCTAssertEqual(DeviceIdentityHelper.classifyPeer(relayPeer, isSelf: false, syncedDevices: [], localDevices: []).state, .relayOnly)
+    }
+
+    func testTargetHostResolverForceRelayFailureMessage() async {
+        let synced = SyncedDeviceInfo(
+            id: "dev-relay",
+            deviceKey: "key-relay",
+            name: "OfficePC",
+            hostname: "office-pc",
+            virtualIpv4: "10.126.126.20",
+            lanIpv4: "192.168.1.88",
+            sunshineReady: true,
+            sunshinePort: 47989,
+            agentPort: 47999,
+            securityPinRequired: false,
+            lastSeenAtUtc: 1700000000,
+            isOnline: true
+        )
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockFailingPeerURLProtocol.self]
+        let client = AgentPeerClient(urlSession: URLSession(configuration: cfg))
+
+        let res = await TargetHostResolver.resolve(
+            synced: synced,
+            easyTierPeers: [],
+            agentPort: 47999,
+            agentAuthKey: "auth",
+            peerClient: client,
+            virtualProbeTimeout: 1.0,
+            lanProbeTimeout: 1.0,
+            routeMode: .forceRelay
+        )
+        XCTAssertFalse(res.succeeded)
+        XCTAssertEqual(res.triedHosts, ["10.126.126.20"])
+        XCTAssertEqual(
+            res.failureMessage,
+            "无法通过强制中转连接目标节点「OfficePC」：EasyTier 中转链路暂不可达，请等待节点同步完成或切换选路模式后重试。"
+        )
     }
 
     func testMacKeyMapper() {
@@ -208,4 +256,15 @@ final class PoliciesAndKeyMapperTests: XCTestCase {
         let modByte = UInt8(bitPattern: MacKeyMapper.moonlightModifiers(from: flags, isExtended: false))
         XCTAssertEqual(modByte, SessionInputPolicy.modMaskCtrl | SessionInputPolicy.modMaskAlt | SessionInputPolicy.modMaskShift)
     }
+}
+
+private final class MockFailingPeerURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+    }
+
+    override func stopLoading() {}
 }
