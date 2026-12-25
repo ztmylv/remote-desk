@@ -365,6 +365,261 @@ internal sealed class AgentPeerClient : IDisposable
         return data ?? new AgentPrivacyResultDto(ok, enabled, ok ? null : "NETWORK_ERROR", err);
     }
 
+    public async Task<(bool Ok, AgentPrivacyBackgroundInfoDto? Info, string? Error)> GetPrivacyBackgroundAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/privacy/background";
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<AgentPrivacyBackgroundInfoDto>(raw);
+
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+            {
+                const string msg = "目标节点版本较旧，不支持自定义防窥背景。";
+                return (false, new AgentPrivacyBackgroundInfoDto(false, false, Error: PrivacyBackgroundConstants.ErrorUnsupportedHost, Message: msg), msg);
+            }
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                var err = parsed?.Message ?? ExtractErrorMessage(raw, (int)resp.StatusCode);
+                return (false, parsed ?? new AgentPrivacyBackgroundInfoDto(false, false, Error: $"HTTP_{(int)resp.StatusCode}", Message: err), err);
+            }
+
+            return parsed is not null
+                ? (true, parsed, null)
+                : (false, null, "目标节点返回了无效的防窥背景状态。");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (false, null, $"查询目标节点防窥背景失败：{ex.Message}");
+        }
+    }
+
+    public async Task<AgentPrivacyBackgroundResultDto> SetPrivacyBackgroundAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string localFilePath,
+        string fitMode = PrivacyBackgroundConstants.DefaultFitMode,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(localFilePath) || !File.Exists(localFilePath))
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: "FILE_NOT_FOUND", Message: "找不到要上传的防窥背景图片。");
+
+        var fileInfo = new FileInfo(localFilePath);
+        if (fileInfo.Length <= 0)
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: PrivacyBackgroundConstants.ErrorInvalidFormat, Message: "图片文件为空。");
+
+        if (fileInfo.Length > PrivacyBackgroundConstants.MaxFileSizeBytes)
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: PrivacyBackgroundConstants.ErrorFileTooLarge, Message: "防窥背景图片不能超过 20 MB。");
+
+        if (!PrivacyBackgroundStore.TryNormalizeFitMode(fitMode, out var normalizedFit))
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: PrivacyBackgroundConstants.ErrorInvalidFitMode, Message: "填充模式无效，仅支持 cover 或 contain。");
+
+        try
+        {
+            var header = new byte[12];
+            int headerRead;
+            await using (var probeStream = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true))
+            {
+                headerRead = await probeStream.ReadAsync(header, ct).ConfigureAwait(false);
+            }
+            if (!PrivacyBackgroundStore.TryDetectFormat(header.AsSpan(0, headerRead), out _))
+                return new AgentPrivacyBackgroundResultDto(false, false, Error: PrivacyBackgroundConstants.ErrorInvalidFormat, Message: "不支持的图片格式，仅支持 PNG、JPEG、BMP、WebP 与 GIF。");
+
+            var sanitizedLeaf = FileTransferPathHelper.SanitizeFileName(fileInfo.Name);
+            var encodedName = Convert.ToBase64String(Encoding.UTF8.GetBytes(sanitizedLeaf));
+
+            byte[] hashBytes;
+            await using (var hashStream = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true))
+            {
+                hashBytes = await SHA256.HashDataAsync(hashStream, ct).ConfigureAwait(false);
+            }
+            var sha256Hex = Convert.ToHexString(hashBytes).ToLowerInvariant();
+
+            var baseUrl = BuildBaseUrl(targetHost, agentPort);
+            const string path = "/agent/v1/privacy/background";
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+            var sig = AgentHmacAuth.ComputeSignatureFromBodyHash(agentAuthKey, "POST", path, ts, nonce, sha256Hex);
+
+            using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            uploadCts.CancelAfter(UploadTimeout);
+
+            await using var readStream = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true);
+            using var content = new ProgressFileStreamContent(readStream, fileInfo.Length, progress);
+            content.Headers.ContentLength = fileInfo.Length;
+            content.Headers.TryAddWithoutValidation("Content-Type", "application/octet-stream");
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + path) { Content = content };
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderTimestamp, ts.ToString(CultureInfo.InvariantCulture));
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderNonce, nonce);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderSignature, sig);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderFileName, encodedName);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderFileSha256, sha256Hex);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderPrivacyFit, normalizedFit);
+
+            using var resp = await _httpClient.SendAsync(req, uploadCts.Token).ConfigureAwait(false);
+            return await ParsePrivacyBackgroundResponseAsync(resp, uploadCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HttpRequestException or TaskCanceledException or JsonException or ArgumentException)
+        {
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: "UPLOAD_FAILED", Message: $"上传防窥背景失败：{ex.Message}");
+        }
+    }
+
+    public async Task<AgentPrivacyBackgroundResultDto> SetPrivacyBackgroundBytesAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string fileName,
+        byte[] bytes,
+        string fitMode = PrivacyBackgroundConstants.DefaultFitMode,
+        CancellationToken ct = default)
+    {
+        if (bytes is null || bytes.Length == 0)
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: PrivacyBackgroundConstants.ErrorInvalidFormat, Message: "图片数据为空。");
+
+        if (bytes.Length > PrivacyBackgroundConstants.MaxFileSizeBytes)
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: PrivacyBackgroundConstants.ErrorFileTooLarge, Message: "防窥背景图片不能超过 20 MB。");
+
+        if (!PrivacyBackgroundStore.TryNormalizeFitMode(fitMode, out var normalizedFit))
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: PrivacyBackgroundConstants.ErrorInvalidFitMode, Message: "填充模式无效，仅支持 cover 或 contain。");
+
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/privacy/background";
+
+        try
+        {
+            var sanitizedLeaf = FileTransferPathHelper.SanitizeFileName(fileName);
+            var encodedName = Convert.ToBase64String(Encoding.UTF8.GetBytes(sanitizedLeaf));
+            var sha256Hex = PrivacyBackgroundStore.ComputeSha256Hex(bytes);
+
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+            var sig = AgentHmacAuth.ComputeSignatureFromBodyHash(agentAuthKey, "POST", path, ts, nonce, sha256Hex);
+
+            using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            uploadCts.CancelAfter(UploadTimeout);
+
+            using var content = new ByteArrayContent(bytes);
+            content.Headers.ContentLength = bytes.Length;
+            content.Headers.TryAddWithoutValidation("Content-Type", "application/octet-stream");
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + path) { Content = content };
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderTimestamp, ts.ToString(CultureInfo.InvariantCulture));
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderNonce, nonce);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderSignature, sig);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderFileName, encodedName);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderFileSha256, sha256Hex);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderPrivacyFit, normalizedFit);
+
+            using var resp = await _httpClient.SendAsync(req, uploadCts.Token).ConfigureAwait(false);
+            return await ParsePrivacyBackgroundResponseAsync(resp, uploadCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or ArgumentException)
+        {
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: "UPLOAD_FAILED", Message: $"上传防窥背景失败：{ex.Message}");
+        }
+    }
+
+    public async Task<AgentPrivacyBackgroundResultDto> SetPrivacyBackgroundFitModeAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string fitMode,
+        CancellationToken ct = default)
+    {
+        if (!PrivacyBackgroundStore.TryNormalizeFitMode(fitMode, out var normalizedFit))
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: PrivacyBackgroundConstants.ErrorInvalidFitMode, Message: "填充模式无效，仅支持 cover 或 contain。");
+
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/privacy/background";
+        var emptySha = PrivacyBackgroundStore.ComputeSha256Hex([]);
+
+        try
+        {
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+            var sig = AgentHmacAuth.ComputeSignatureFromBodyHash(agentAuthKey, "POST", path, ts, nonce, emptySha);
+
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+
+            using var content = new ByteArrayContent([]);
+            content.Headers.ContentLength = 0;
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + path) { Content = content };
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderTimestamp, ts.ToString(CultureInfo.InvariantCulture));
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderNonce, nonce);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderSignature, sig);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderFileSha256, emptySha);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderPrivacyFit, normalizedFit);
+
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            return await ParsePrivacyBackgroundResponseAsync(resp, reqCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: "NETWORK_ERROR", Message: $"更新防窥背景填充模式失败：{ex.Message}");
+        }
+    }
+
+    public async Task<AgentPrivacyBackgroundResultDto> ClearPrivacyBackgroundAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/privacy/background";
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Delete, baseUrl, path, [], agentAuthKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            return await ParsePrivacyBackgroundResponseAsync(resp, reqCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return new AgentPrivacyBackgroundResultDto(false, false, Error: "NETWORK_ERROR", Message: $"清除防窥背景失败：{ex.Message}");
+        }
+    }
+
+    private static async Task<AgentPrivacyBackgroundResultDto> ParsePrivacyBackgroundResponseAsync(HttpResponseMessage resp, CancellationToken ct)
+    {
+        var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (resp.StatusCode == HttpStatusCode.NotFound)
+        {
+            return new AgentPrivacyBackgroundResultDto(
+                false,
+                false,
+                Error: PrivacyBackgroundConstants.ErrorUnsupportedHost,
+                Message: "目标节点版本较旧，不支持自定义防窥背景。");
+        }
+
+        var parsed = TryDeserialize<AgentPrivacyBackgroundResultDto>(raw);
+        if (parsed is not null)
+            return parsed;
+
+        return resp.IsSuccessStatusCode
+            ? new AgentPrivacyBackgroundResultDto(true, false)
+            : new AgentPrivacyBackgroundResultDto(false, false, Error: $"HTTP_{(int)resp.StatusCode}", Message: ExtractErrorMessage(raw, (int)resp.StatusCode));
+    }
+
     public async Task<AgentPowerResultDto> ExecutePowerActionAsync(
         string targetHost,
         int agentPort,

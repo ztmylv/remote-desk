@@ -13,6 +13,9 @@ public enum AgentIpcCommand: String, Codable, CaseIterable, Sendable {
     case getSunshineCreds = "get_sunshine_creds"
     case setControllingState = "set_controlling_state"
     case resetSessionLocks = "reset_session_locks"
+    case getPrivacyBackground = "privacy_bg_get"
+    case setPrivacyBackground = "privacy_bg_set"
+    case clearPrivacyBackground = "privacy_bg_clear"
     case stopSelf = "stop_self"
 }
 
@@ -137,6 +140,64 @@ public final class AgentIpcClient: AgentIpcProtocol, @unchecked Sendable {
             socketPathOverride: socketPathOverride
         )
         return resp.ok
+    }
+
+    public func getPrivacyBackground(socketPathOverride: String? = nil) async -> AgentPrivacyBackgroundInfoDto? {
+        let resp = await send(
+            AgentIpcRequest(command: AgentIpcCommand.getPrivacyBackground.rawValue),
+            socketPathOverride: socketPathOverride
+        )
+        guard let json = resp.payloadJson, let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(AgentPrivacyBackgroundInfoDto.self, from: data)
+    }
+
+    public func setPrivacyBackground(
+        filePath: String,
+        fileName: String,
+        fitMode: String = "cover",
+        sha256: String? = nil,
+        socketPathOverride: String? = nil
+    ) async -> AgentPrivacyBackgroundResultDto {
+        let payload = AgentPrivacyBackgroundIpcSetPayload(
+            filePath: filePath,
+            fileName: fileName,
+            fitMode: PrivacyBackgroundStore.normalizeFitMode(fitMode),
+            sha256: sha256
+        )
+        let payloadJson = (try? encoder.encode(payload)).flatMap { String(data: $0, encoding: .utf8) }
+        let resp = await send(
+            AgentIpcRequest(command: AgentIpcCommand.setPrivacyBackground.rawValue, payloadJson: payloadJson),
+            timeoutSeconds: 15,
+            socketPathOverride: socketPathOverride
+        )
+        if let json = resp.payloadJson, let data = json.data(using: .utf8),
+           let parsed = try? decoder.decode(AgentPrivacyBackgroundResultDto.self, from: data) {
+            return parsed
+        }
+        return AgentPrivacyBackgroundResultDto(
+            ok: resp.ok,
+            hasBackground: false,
+            fitMode: PrivacyBackgroundStore.normalizeFitMode(fitMode),
+            error: resp.ok ? nil : "IPC_ERROR",
+            message: resp.error ?? (resp.ok ? "已更新防窥背景。" : "更新防窥背景失败。")
+        )
+    }
+
+    public func clearPrivacyBackground(socketPathOverride: String? = nil) async -> AgentPrivacyBackgroundResultDto {
+        let resp = await send(
+            AgentIpcRequest(command: AgentIpcCommand.clearPrivacyBackground.rawValue),
+            socketPathOverride: socketPathOverride
+        )
+        if let json = resp.payloadJson, let data = json.data(using: .utf8),
+           let parsed = try? decoder.decode(AgentPrivacyBackgroundResultDto.self, from: data) {
+            return parsed
+        }
+        return AgentPrivacyBackgroundResultDto(
+            ok: resp.ok,
+            hasBackground: false,
+            error: resp.ok ? nil : "IPC_ERROR",
+            message: resp.error ?? (resp.ok ? "已恢复默认纯黑防窥背景。" : "清除防窥背景失败。")
+        )
     }
 
     public func tryRequestServiceStop(socketPathOverride: String? = nil) async -> Bool {

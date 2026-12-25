@@ -99,6 +99,14 @@ public final class MetalStreamNSView: MTKView, MTKViewDelegate, NSTextInputClien
 
     public private(set) var inputMode: ControlInputMode = .officeFreePointer
     public private(set) var isPointerLocked: Bool = false
+    public var suspendRemoteKeyboard: Bool = false {
+        didSet {
+            if suspendRemoteKeyboard {
+                releasePointerLock(notify: true)
+                modifierState.reset()
+            }
+        }
+    }
 
     public var onInputModeChanged: ((ControlInputMode, Bool) -> Void)?
     public var onToggleFullscreenRequested: (() -> Void)?
@@ -452,6 +460,7 @@ public final class MetalStreamNSView: MTKView, MTKViewDelegate, NSTextInputClien
     // MARK: - Keyboard & IME Capture
 
     public override func keyDown(with event: NSEvent) {
+        if suspendRemoteKeyboard { return }
         let keyCode = CGKeyCode(event.keyCode)
         let cgFlags = Self.cgEventFlags(from: event.modifierFlags)
 
@@ -486,6 +495,7 @@ public final class MetalStreamNSView: MTKView, MTKViewDelegate, NSTextInputClien
     }
 
     public override func keyUp(with event: NSEvent) {
+        if suspendRemoteKeyboard { return }
         let keyCode = CGKeyCode(event.keyCode)
         let cgFlags = Self.cgEventFlags(from: event.modifierFlags)
         guard let mapped = MacKeyMapper.mapKeyCode(keyCode) else { return }
@@ -497,6 +507,7 @@ public final class MetalStreamNSView: MTKView, MTKViewDelegate, NSTextInputClien
     }
 
     public override func flagsChanged(with event: NSEvent) {
+        if suspendRemoteKeyboard { return }
         let keyCode = CGKeyCode(event.keyCode)
         let cgFlags = Self.cgEventFlags(from: event.modifierFlags)
         guard let mapped = MacKeyMapper.mapKeyCode(keyCode),
@@ -563,6 +574,7 @@ public final class MetalStreamNSView: MTKView, MTKViewDelegate, NSTextInputClien
     // MARK: - NSTextInputClient (IME UTF-8 Text)
 
     public func insertText(_ string: Any, replacementRange: NSRange) {
+        if suspendRemoteKeyboard { return }
         let text: String
         if let attr = string as? NSAttributedString {
             text = attr.string

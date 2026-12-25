@@ -44,6 +44,9 @@ public struct AgentPeerFeatureHandlers: Sendable {
     public var applyDisplayMode: (@Sendable (AgentDisplayApplyRequestDto) async -> AgentDisplayApplyResultDto)?
     public var restoreDisplayMode: (@Sendable () async -> AgentDisplayApplyResultDto)?
     public var setPrivacyScreen: (@Sendable (Bool) async -> AgentPrivacyResultDto)?
+    public var getPrivacyBackground: (@Sendable () async -> AgentPrivacyBackgroundInfoDto)?
+    public var setPrivacyBackground: (@Sendable (_ fileName: String, _ data: Data, _ sha256: String, _ fitMode: String) async -> AgentPrivacyBackgroundResultDto)?
+    public var clearPrivacyBackground: (@Sendable () async -> AgentPrivacyBackgroundResultDto)?
     public var executePowerAction: (@Sendable (String) async -> AgentPowerResultDto)?
     public var onSessionEnded: (@Sendable (String) async -> Void)?
 
@@ -55,6 +58,9 @@ public struct AgentPeerFeatureHandlers: Sendable {
         applyDisplayMode: (@Sendable (AgentDisplayApplyRequestDto) async -> AgentDisplayApplyResultDto)? = nil,
         restoreDisplayMode: (@Sendable () async -> AgentDisplayApplyResultDto)? = nil,
         setPrivacyScreen: (@Sendable (Bool) async -> AgentPrivacyResultDto)? = nil,
+        getPrivacyBackground: (@Sendable () async -> AgentPrivacyBackgroundInfoDto)? = nil,
+        setPrivacyBackground: (@Sendable (_ fileName: String, _ data: Data, _ sha256: String, _ fitMode: String) async -> AgentPrivacyBackgroundResultDto)? = nil,
+        clearPrivacyBackground: (@Sendable () async -> AgentPrivacyBackgroundResultDto)? = nil,
         executePowerAction: (@Sendable (String) async -> AgentPowerResultDto)? = nil,
         onSessionEnded: (@Sendable (String) async -> Void)? = nil
     ) {
@@ -65,6 +71,9 @@ public struct AgentPeerFeatureHandlers: Sendable {
         self.applyDisplayMode = applyDisplayMode
         self.restoreDisplayMode = restoreDisplayMode
         self.setPrivacyScreen = setPrivacyScreen
+        self.getPrivacyBackground = getPrivacyBackground
+        self.setPrivacyBackground = setPrivacyBackground
+        self.clearPrivacyBackground = clearPrivacyBackground
         self.executePowerAction = executePowerAction
         self.onSessionEnded = onSessionEnded
     }
@@ -304,6 +313,11 @@ public final class AgentPeerServer: @unchecked Sendable {
             return
         }
 
+        if method == "POST" && path == "/agent/v1/privacy/background" {
+            await handlePrivacyBackgroundUpload(fd: fd, reader: reader, headers: headers, authKey: authKey, path: path)
+            return
+        }
+
         let maxAllowedBody = (method == "POST" && path == "/agent/v1/clipboard")
             ? Self.maxClipboardBodyBytes
             : Self.maxBodyBytes
@@ -511,6 +525,59 @@ public final class AgentPeerServer: @unchecked Sendable {
             return
         }
 
+        if method == "GET" && path == "/agent/v1/privacy/background" {
+            guard let handler = featureHandlers.getPrivacyBackground else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: AgentPrivacyBackgroundInfoDto(
+                        supported: false,
+                        hasBackground: false,
+                        error: "NOT_IMPLEMENTED",
+                        message: "当前节点不支持自定义防窥背景。"
+                    )
+                )
+                return
+            }
+            let info = await handler()
+            let status: Int
+            let reason: String
+            if info.supported {
+                status = 200
+                reason = "OK"
+            } else if info.error == PrivacyBackgroundStore.errorLinuxUnsupported || info.error == "NOT_IMPLEMENTED" {
+                status = 501
+                reason = "Not Implemented"
+            } else {
+                status = 200
+                reason = "OK"
+            }
+            writeJsonResponse(fd: fd, status: status, reason: reason, payload: info)
+            return
+        }
+
+        if method == "DELETE" && path == "/agent/v1/privacy/background" {
+            guard let handler = featureHandlers.clearPrivacyBackground else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: AgentPrivacyBackgroundResultDto(
+                        ok: false,
+                        hasBackground: false,
+                        error: "NOT_IMPLEMENTED",
+                        message: "当前节点不支持自定义防窥背景。"
+                    )
+                )
+                return
+            }
+            let res = await handler()
+            let (status, reason) = Self.mapPrivacyBackgroundStatusCode(res)
+            writeJsonResponse(fd: fd, status: status, reason: reason, payload: res)
+            return
+        }
+
         if method == "POST" && path == "/agent/v1/power" {
             let req = try? decoder.decode(AgentPowerRequestDto.self, from: body)
             let action = req?.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -656,6 +723,177 @@ public final class AgentPeerServer: @unchecked Sendable {
             )
         } catch {
             writeJsonResponse(fd: fd, status: 500, reason: "Internal Server Error", payload: AgentFileUploadResultDto(ok: false, error: "MOVE_FAILED", message: "保存文件失败：\(error.localizedDescription)"))
+        }
+    }
+
+    private func handlePrivacyBackgroundUpload(
+        fd: Int32,
+        reader: SocketBufferedReader,
+        headers: [String: String],
+        authKey: String,
+        path: String
+    ) async {
+        guard let rawLen = headers["content-length"],
+              let contentLength = Int64(rawLen), contentLength >= 0 else {
+            writeJsonResponse(
+                fd: fd,
+                status: 400,
+                reason: "Bad Request",
+                payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, error: "INVALID_LENGTH", message: "缺少有效的 Content-Length 请求头。")
+            )
+            return
+        }
+
+        if contentLength > PrivacyBackgroundStore.maxFileSizeBytes {
+            writeJsonResponse(
+                fd: fd,
+                status: 413,
+                reason: "Payload Too Large",
+                payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, error: PrivacyBackgroundStore.errorFileTooLarge, message: "防窥背景图片不能超过 20 MB。")
+            )
+            return
+        }
+
+        guard let rawDeclaredSha = headers[AgentHmacAuth.headerFileSha256.lowercased()] else {
+            writeJsonResponse(
+                fd: fd,
+                status: 400,
+                reason: "Bad Request",
+                payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, error: "MISSING_FILE_HEADERS", message: "缺少 SHA-256 校验头。")
+            )
+            return
+        }
+
+        let declaredSha256 = rawDeclaredSha.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard CryptoHexHelpers.isLowerHex(declaredSha256, expectedLength: 64) else {
+            writeJsonResponse(
+                fd: fd,
+                status: 400,
+                reason: "Bad Request",
+                payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, error: "INVALID_SHA256", message: "SHA-256 摘要格式无效。")
+            )
+            return
+        }
+
+        let rawFit = headers[AgentHmacAuth.headerPrivacyFit.lowercased()]
+        let hasFitHeader = !(rawFit?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        guard let fitMode = PrivacyBackgroundStore.tryNormalizeFitMode(rawFit) else {
+            writeJsonResponse(
+                fd: fd,
+                status: 400,
+                reason: "Bad Request",
+                payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, error: PrivacyBackgroundStore.errorInvalidFitMode, message: "填充模式无效，仅支持 cover 或 contain。")
+            )
+            return
+        }
+
+        var sanitizedName = ""
+        if let rawEncodedName = headers[AgentHmacAuth.headerFileName.lowercased()],
+           !rawEncodedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            do {
+                let decodedName = Self.decodeFileNameHeader(rawEncodedName)
+                sanitizedName = try FileTransferPathHelper.sanitizeFileName(decodedName)
+            } catch {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 400,
+                    reason: "Bad Request",
+                    payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, fitMode: fitMode, error: "INVALID_FILENAME", message: "文件名编码或路径格式无效。")
+                )
+                return
+            }
+        } else if !(contentLength == 0 && hasFitHeader) {
+            writeJsonResponse(
+                fd: fd,
+                status: 400,
+                reason: "Bad Request",
+                payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, fitMode: fitMode, error: "MISSING_FILE_HEADERS", message: "缺少文件名校验头。")
+            )
+            return
+        }
+
+        guard verifyHeaders(headers: headers, authKey: authKey, method: "POST", path: path, bodyHashHex: declaredSha256, body: nil) else {
+            writeJsonResponse(
+                fd: fd,
+                status: 401,
+                reason: "Unauthorized",
+                payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, fitMode: fitMode, error: "INVALID_SIGNATURE", message: "防窥背景上传签名校验失败。")
+            )
+            return
+        }
+
+        guard let handler = featureHandlers.setPrivacyBackground else {
+            writeJsonResponse(
+                fd: fd,
+                status: 501,
+                reason: "Not Implemented",
+                payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, fitMode: fitMode, error: "NOT_IMPLEMENTED", message: "当前节点不支持自定义防窥背景。")
+            )
+            return
+        }
+
+        let totalBytes = Int(contentLength)
+        var payload = Data()
+        payload.reserveCapacity(totalBytes)
+        var hasher = SHA256()
+        var remaining = totalBytes
+
+        while remaining > 0 {
+            let toRead = min(64 * 1024, remaining)
+            guard let chunk = reader.readChunk(maxCount: toRead), !chunk.isEmpty else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 400,
+                    reason: "Bad Request",
+                    payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, fitMode: fitMode, error: "INCOMPLETE_BODY", message: "防窥背景传输中断，接收字节数不足。")
+                )
+                return
+            }
+            hasher.update(data: chunk)
+            payload.append(chunk)
+            remaining -= chunk.count
+        }
+
+        let actualShaData = Data(hasher.finalize())
+        guard let expectedShaData = CryptoHexHelpers.fromHex(declaredSha256),
+              CryptoHexHelpers.constantTimeEqual(actualShaData, expectedShaData) else {
+            writeJsonResponse(
+                fd: fd,
+                status: 400,
+                reason: "Bad Request",
+                payload: AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, fitMode: fitMode, error: "CHECKSUM_MISMATCH", message: "防窥背景 SHA-256 校验不一致。")
+            )
+            return
+        }
+
+        let actualShaHex = CryptoHexHelpers.toLowerHex(actualShaData)
+        let res = await handler(sanitizedName, payload, actualShaHex, fitMode)
+        let (status, reason) = Self.mapPrivacyBackgroundStatusCode(res)
+        writeJsonResponse(fd: fd, status: status, reason: reason, payload: res)
+    }
+
+    private static func decodeFileNameHeader(_ rawValue: String) -> String {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let bytes = Data(base64Encoded: trimmed),
+           let decoded = String(data: bytes, encoding: .utf8),
+           !decoded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !decoded.contains("\u{FFFD}") {
+            return decoded
+        }
+        return trimmed.removingPercentEncoding ?? trimmed
+    }
+
+    private static func mapPrivacyBackgroundStatusCode(_ res: AgentPrivacyBackgroundResultDto) -> (Int, String) {
+        if res.ok {
+            return (200, "OK")
+        }
+        switch res.error {
+        case PrivacyBackgroundStore.errorLinuxUnsupported, "NOT_IMPLEMENTED":
+            return (501, "Not Implemented")
+        case PrivacyBackgroundStore.errorFileTooLarge:
+            return (413, "Payload Too Large")
+        default:
+            return (400, "Bad Request")
         }
     }
 

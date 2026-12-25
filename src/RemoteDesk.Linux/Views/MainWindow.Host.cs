@@ -24,9 +24,6 @@ internal sealed class LinuxLocalPeerHost : IDisposable
 
     private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan XrandrCommandTimeout = TimeSpan.FromSeconds(3);
-    private const string PrivacyUnsupportedError = "LINUX_PRIVACY_UNSUPPORTED";
-    private const string PrivacyUnsupportedMessage =
-        "Ubuntu 桌面暂不支持硬件级防窥黑屏（Linux X11/Wayland 缺少类似 Windows WDA_EXCLUDEFROMCAPTURE 的硬件排除捕获接口），为防止远控画面变黑已安全跳过。";
 
     private readonly SemaphoreSlim _provisionLock = new(1, 1);
     private readonly SemaphoreSlim _displayOpLock = new(1, 1);
@@ -34,6 +31,8 @@ internal sealed class LinuxLocalPeerHost : IDisposable
     private readonly PeerSessionLeaseTracker _sessionTracker = new();
     private readonly string _displayStatePath =
         DisplayOverrideStateStore.GetDefaultStatePath(AgentIpcConstants.GetLinuxUserDataDirectory());
+    private readonly LinuxPrivacyScreenController _privacyController =
+        new(LinuxPrivacyOverrideStateStore.GetDefaultStatePath(AgentIpcConstants.GetLinuxUserDataDirectory()));
 
     private AgentPeerServer? _server;
     private CancellationTokenSource? _watchdogCts;
@@ -57,6 +56,10 @@ internal sealed class LinuxLocalPeerHost : IDisposable
     public LinuxLocalPeerHost()
     {
         HydrateDisplayOverrideFromStoreUnsafe();
+        _ = Task.Run(async () =>
+        {
+            try { await _privacyController.RecoverLeftoverSnapshotAsync().ConfigureAwait(false); } catch { }
+        });
     }
 
     public bool IsListening => _server is not null;
@@ -108,12 +111,23 @@ internal sealed class LinuxLocalPeerHost : IDisposable
                 GetDisplayStateAsync: GetLocalDisplayStateAsync,
                 ApplyDisplayModeAsync: ApplyLocalDisplayModeAsync,
                 RestoreDisplayModeAsync: RestoreLocalDisplayModeAsync,
-                SetPrivacyScreenAsync: (_, _) => Task.FromResult(new AgentPrivacyResultDto(
+                SetPrivacyScreenAsync: (enabled, ct) => _privacyController.SetPrivacyAsync(enabled, ct: ct),
+                OnSessionEndedAsync: (sessionId, ct) => RunHostSessionEndedCleanupAsync($"session-release:{sessionId}", ct),
+                GetPrivacyBackgroundAsync: _ => Task.FromResult(new AgentPrivacyBackgroundInfoDto(
+                    Supported: false,
+                    HasBackground: false,
+                    Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
+                    Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage)),
+                SetPrivacyBackgroundAsync: (_, _, _, _, _) => Task.FromResult(new AgentPrivacyBackgroundResultDto(
                     Ok: false,
-                    Enabled: false,
-                    Error: PrivacyUnsupportedError,
-                    Message: PrivacyUnsupportedMessage)),
-                OnSessionEndedAsync: (sessionId, ct) => RunHostSessionEndedCleanupAsync($"session-release:{sessionId}", ct));
+                    HasBackground: false,
+                    Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
+                    Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage)),
+                ClearPrivacyBackgroundAsync: _ => Task.FromResult(new AgentPrivacyBackgroundResultDto(
+                    Ok: false,
+                    HasBackground: false,
+                    Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
+                    Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage)));
 
             var server = new AgentPeerServer(BuildState, HandlePairPinAsync, handlers, _sessionTracker);
             try
@@ -142,6 +156,7 @@ internal sealed class LinuxLocalPeerHost : IDisposable
             Task.Run(async () =>
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2000));
+                try { await _privacyController.SetPrivacyAsync(false, ct: cts.Token).ConfigureAwait(false); } catch { }
                 await RestoreLocalDisplayModeAsync(cts.Token).ConfigureAwait(false);
             }).Wait(TimeSpan.FromMilliseconds(2200));
         }
@@ -156,6 +171,7 @@ internal sealed class LinuxLocalPeerHost : IDisposable
             return;
         Stop();
         _disposed = true;
+        _privacyController.Dispose();
         _provisionLock.Dispose();
         _displayOpLock.Dispose();
         _hostCleanupLock.Dispose();
@@ -211,6 +227,14 @@ internal sealed class LinuxLocalPeerHost : IDisposable
         {
             await _hostCleanupLock.WaitAsync(cleanupCts.Token).ConfigureAwait(false);
             acquired = true;
+
+            try
+            {
+                await _privacyController.SetPrivacyAsync(false, ct: cleanupCts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
 
             try
             {
@@ -329,10 +353,10 @@ internal sealed class LinuxLocalPeerHost : IDisposable
             {
                 var parsed = await QueryXrandrAsync(ct).ConfigureAwait(false);
                 if (parsed.PrimaryOutput is not null && parsed.CurrentMode is not null)
-                    return new AgentDisplayStateDto(parsed.CurrentMode, parsed.SupportedModes, _displayOverrideActive, _originalDisplayMode);
+                    return new AgentDisplayStateDto(parsed.CurrentMode, parsed.SupportedModes, _displayOverrideActive, _originalDisplayMode, PrivacyEnabled: _privacyController.IsEnabled);
             }
 
-            return new AgentDisplayStateDto(new DisplayModeInfo(1920, 1080, 60), [], _displayOverrideActive, _originalDisplayMode);
+            return new AgentDisplayStateDto(new DisplayModeInfo(1920, 1080, 60), [], _displayOverrideActive, _originalDisplayMode, PrivacyEnabled: _privacyController.IsEnabled);
         }
         finally
         {
@@ -684,7 +708,7 @@ internal sealed class LinuxLocalPeerHost : IDisposable
             SecurityPinRequired: _securityPinRequired,
             SecurityPinSalt: _securityPinSalt,
             SecurityPinHash: _securityPinHash,
-            AgentVersion: typeof(LinuxLocalPeerHost).Assembly.GetName().Version?.ToString(3) ?? "2.2.8");
+            AgentVersion: typeof(LinuxLocalPeerHost).Assembly.GetName().Version?.ToString(3) ?? "2.2.9");
     }
 
     private async Task<(bool Success, string Message, string? ErrorCode)> HandlePairPinAsync(

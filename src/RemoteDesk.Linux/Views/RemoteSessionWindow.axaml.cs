@@ -77,7 +77,11 @@ public partial class RemoteSessionWindow : Window
 
     private bool _autoMatchResolution;
     private bool _clipboardSyncEnabled;
-    private bool _privacyEnabled;
+    private PrivacyScreenState _privacyState;
+    private string _privacyBgFitMode = PrivacyBackgroundConstants.DefaultFitMode;
+    private bool _privacyBgSupported = true;
+    private bool _privacyBgHasCustom;
+    private bool _privacyBgBusy;
     private bool _displayOverrideApplied;
     private bool _displayApplyAttempted;
     private bool _clipboardPollInFlight;
@@ -185,6 +189,7 @@ public partial class RemoteSessionWindow : Window
         UploadFilesBtn.IsEnabled = hasPeer;
         ClipboardSyncBtn.IsEnabled = hasPeer;
         PrivacyBtn.IsEnabled = hasPeer;
+        PrivacyBgBtn.IsEnabled = hasPeer;
         PowerLockBtn.IsEnabled = hasPeer;
         PowerRestartBtn.IsEnabled = hasPeer;
         PowerShutdownBtn.IsEnabled = hasPeer;
@@ -565,6 +570,7 @@ public partial class RemoteSessionWindow : Window
         ToolbarStatusDot.Fill = Brush.Parse("#30D158");
         StatusCard.IsVisible = false;
         VideoSurface.FocusVideoSurface();
+        _ = SyncRemotePrivacyStateAsync(Volatile.Read(ref _connectionGeneration), showToast: false);
         ShowToast(
             VideoSurface.InputMode == ControlInputMode.GameRelativeLock
                 ? "已进入游戏锁定模式 · 按 Ctrl+Alt 释放光标"
@@ -875,11 +881,12 @@ public partial class RemoteSessionWindow : Window
     }
 
     private bool HasOpenPopover() =>
-        QualityPopoverCard.IsVisible || HotkeysPopoverCard.IsVisible || HelpPopoverCard.IsVisible;
+        QualityPopoverCard.IsVisible || PrivacyBgPopoverCard.IsVisible || HotkeysPopoverCard.IsVisible || HelpPopoverCard.IsVisible;
 
     private void CloseAllPopovers()
     {
         QualityPopoverCard.IsVisible = false;
+        PrivacyBgPopoverCard.IsVisible = false;
         HotkeysPopoverCard.IsVisible = false;
         HelpPopoverCard.IsVisible = false;
         VideoSurface.SuspendKeyboardCapture(false);
@@ -1639,25 +1646,363 @@ public partial class RemoteSessionWindow : Window
         if (_peerContext is null || _peerClient is null)
             return;
 
-        var targetState = !_privacyEnabled;
+        var gen = Volatile.Read(ref _connectionGeneration);
+        var targetState = !_privacyState.Enabled;
         var res = await _peerClient.SetPrivacyScreenAsync(_targetHost, _peerContext.AgentPort, _peerContext.AgentAuthKey, targetState);
+        if (_isClosing || gen != Volatile.Read(ref _connectionGeneration))
+            return;
+
         if (res.Ok)
         {
-            _privacyEnabled = res.Enabled;
+            _privacyState = new PrivacyScreenState(res.Enabled);
             UpdatePrivacyUi();
-            ShowToast(res.Message ?? (_privacyEnabled ? "已开启防窥黑屏" : "已关闭防窥黑屏"));
+            ShowToast(res.Message ?? (res.Enabled ? "已开启防窥黑屏" : "已关闭防窥黑屏"));
         }
         else
         {
-            ShowToast(res.Message ?? "防窥黑屏切换失败");
+            var observed = await ProbeRemotePrivacyStateAsync();
+            if (_isClosing || gen != Volatile.Read(ref _connectionGeneration))
+                return;
+
+            _privacyState = _privacyState.Observe(observed);
+            UpdatePrivacyUi();
+            ShowToast(PrivacyScreenState.FailureMessage(targetState, res, observed));
         }
-        VideoSurface.FocusVideoSurface();
+
+        if (!HasOpenPopover())
+            VideoSurface.FocusVideoSurface();
     }
 
     private void UpdatePrivacyUi()
     {
-        PrivacyBtn.Content = _privacyEnabled ? "防窥中" : "防窥";
-        PrivacyBtn.Tag = _privacyEnabled ? "MutedActive" : null;
+        PrivacyBtn.Content = _privacyState.Label;
+        PrivacyBtn.Tag = _privacyState.Enabled || _privacyState.Unconfirmed ? "MutedActive" : null;
+    }
+
+    private async Task<bool?> ProbeRemotePrivacyStateAsync()
+    {
+        if (_peerContext is null || _peerClient is null || _isClosing)
+            return null;
+
+        try
+        {
+            var (ok, state, _) = await _peerClient.GetDisplayStateAsync(
+                _targetHost,
+                _peerContext.AgentPort,
+                _peerContext.AgentAuthKey);
+            return ok ? state?.PrivacyEnabled : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task SyncRemotePrivacyStateAsync(int expectedGeneration, bool showToast)
+    {
+        var observed = await ProbeRemotePrivacyStateAsync();
+        if (_isClosing || expectedGeneration != Volatile.Read(ref _connectionGeneration))
+            return;
+
+        if (observed is bool value)
+        {
+            _privacyState = new PrivacyScreenState(value);
+            UpdatePrivacyUi();
+            if (showToast)
+                ShowToast(value ? "当前远程主机防窥状态：已开启" : "当前远程主机防窥状态：已关闭");
+        }
+        else if (showToast)
+        {
+            ShowToast("未能获取远程主机防窥状态（可能对方版本较旧或网络波动）");
+        }
+    }
+
+    private async void PrivacyBgBtnClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_peerContext is null || _peerClient is null)
+            return;
+
+        var open = !PrivacyBgPopoverCard.IsVisible;
+        CloseAllPopovers();
+        if (!open)
+            return;
+
+        VideoSurface.ReleaseCaptureForDeactivation();
+        VideoSurface.SuspendKeyboardCapture(true);
+        UpdatePrivacyBgFitUi();
+        PrivacyBgPopoverCard.IsVisible = true;
+        await RefreshPrivacyBackgroundInfoAsync(Volatile.Read(ref _connectionGeneration));
+    }
+
+    private async Task RefreshPrivacyBackgroundInfoAsync(int expectedGeneration)
+    {
+        if (_peerContext is null || _peerClient is null || _isClosing)
+            return;
+
+        PrivacyBgStatusText.Text = "正在查询目标主机防窥背景…";
+        var (ok, info, err) = await _peerClient.GetPrivacyBackgroundAsync(
+            _targetHost,
+            _peerContext.AgentPort,
+            _peerContext.AgentAuthKey);
+
+        if (_isClosing || expectedGeneration != Volatile.Read(ref _connectionGeneration))
+            return;
+
+        if (info is not null && !info.Supported)
+        {
+            _privacyBgSupported = false;
+            _privacyBgHasCustom = false;
+            PrivacyBgStatusText.Text = info.Message ?? "目标主机暂不支持自定义防窥背景。";
+            UpdatePrivacyBgActionState();
+            return;
+        }
+
+        if (!ok || info is null)
+        {
+            PrivacyBgStatusText.Text = err ?? "查询目标主机防窥背景失败。";
+            UpdatePrivacyBgActionState();
+            return;
+        }
+
+        _privacyBgSupported = true;
+        _privacyBgFitMode = PrivacyBackgroundStore.NormalizeFitMode(info.FitMode);
+        _privacyBgHasCustom = info.HasBackground;
+        UpdatePrivacyBgFitUi();
+        UpdatePrivacyBgActionState();
+        PrivacyBgStatusText.Text = FormatPrivacyBackgroundSummary(info.HasBackground, info.FileName, info.FitMode, info.SizeBytes, info.IsAnimated);
+    }
+
+    private void UpdatePrivacyBgFitUi()
+    {
+        var isContain = string.Equals(_privacyBgFitMode, PrivacyBackgroundConstants.FitModeContain, StringComparison.OrdinalIgnoreCase);
+        PrivacyBgFitCoverBtn.Tag = isContain ? null : "Selected";
+        PrivacyBgFitContainBtn.Tag = isContain ? "Selected" : null;
+    }
+
+    private void UpdatePrivacyBgActionState()
+    {
+        var canAct = _privacyBgSupported && !_privacyBgBusy && _peerContext is not null;
+        PrivacyBgUploadBtn.IsEnabled = canAct;
+        PrivacyBgClearBtn.IsEnabled = canAct && _privacyBgHasCustom;
+        PrivacyBgFitCoverBtn.IsEnabled = canAct;
+        PrivacyBgFitContainBtn.IsEnabled = canAct;
+    }
+
+    private static string FormatPrivacyBackgroundSummary(bool hasBackground, string? fileName, string? fitMode, long sizeBytes, bool isAnimated)
+    {
+        if (!hasBackground)
+            return "当前：默认纯黑防窥背景";
+
+        var fitLabel = string.Equals(fitMode, PrivacyBackgroundConstants.FitModeContain, StringComparison.OrdinalIgnoreCase)
+            ? "完整居中"
+            : "铺满裁剪";
+        var sizeLabel = sizeBytes >= 1024 * 1024
+            ? string.Create(CultureInfo.InvariantCulture, $"{sizeBytes / (1024.0 * 1024.0):0.00} MB")
+            : string.Create(CultureInfo.InvariantCulture, $"{Math.Max(1, sizeBytes / 1024)} KB");
+        var animLabel = isAnimated ? " · GIF 动图" : "";
+        var name = string.IsNullOrWhiteSpace(fileName) ? "自定义图片" : fileName;
+        return $"当前：{name}（{fitLabel} · {sizeLabel}{animLabel}）";
+    }
+
+    private async void PrivacyBgFitCoverClicked(object? sender, RoutedEventArgs e) =>
+        await ApplyPrivacyBackgroundFitModeAsync(PrivacyBackgroundConstants.FitModeCover);
+
+    private async void PrivacyBgFitContainClicked(object? sender, RoutedEventArgs e) =>
+        await ApplyPrivacyBackgroundFitModeAsync(PrivacyBackgroundConstants.FitModeContain);
+
+    private async Task ApplyPrivacyBackgroundFitModeAsync(string fitMode)
+    {
+        if (_peerContext is null || _peerClient is null || _privacyBgBusy)
+            return;
+
+        _privacyBgFitMode = PrivacyBackgroundStore.NormalizeFitMode(fitMode);
+        UpdatePrivacyBgFitUi();
+
+        if (!_privacyBgHasCustom)
+            return;
+
+        var gen = Volatile.Read(ref _connectionGeneration);
+        _privacyBgBusy = true;
+        UpdatePrivacyBgActionState();
+        try
+        {
+            var res = await _peerClient.SetPrivacyBackgroundFitModeAsync(
+                _targetHost,
+                _peerContext.AgentPort,
+                _peerContext.AgentAuthKey,
+                _privacyBgFitMode);
+
+            if (_isClosing || gen != Volatile.Read(ref _connectionGeneration))
+                return;
+
+            if (res.Ok)
+            {
+                _privacyBgHasCustom = res.HasBackground;
+                _privacyBgFitMode = PrivacyBackgroundStore.NormalizeFitMode(res.FitMode);
+                UpdatePrivacyBgFitUi();
+                PrivacyBgStatusText.Text = FormatPrivacyBackgroundSummary(res.HasBackground, res.FileName, res.FitMode, res.SizeBytes, res.IsAnimated);
+                ShowToast(res.Message ?? "已更新防窥背景填充模式");
+            }
+            else
+            {
+                ShowToast(res.Message ?? "更新防窥背景填充模式失败");
+            }
+        }
+        finally
+        {
+            _privacyBgBusy = false;
+            if (!_isClosing)
+                UpdatePrivacyBgActionState();
+        }
+    }
+
+    private async void PrivacyBgUploadClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_peerContext is null || _peerClient is null || _privacyBgBusy || !_privacyBgSupported)
+            return;
+
+        var gen = Volatile.Read(ref _connectionGeneration);
+        VideoSurface.ReleaseCaptureForDeactivation();
+        VideoSurface.SuspendKeyboardCapture(true);
+
+        IReadOnlyList<IStorageFile> files;
+        try
+        {
+            files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = $"选择防窥背景图片或 GIF（≤ 20 MB） - {_device.Name}",
+                AllowMultiple = false,
+                FileTypeFilter =
+                [
+                    new FilePickerFileType("防窥背景图片 / GIF")
+                    {
+                        Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp", "*.gif"],
+                        MimeTypes = ["image/png", "image/jpeg", "image/bmp", "image/webp", "image/gif"],
+                    },
+                ],
+            });
+        }
+        finally
+        {
+            if (!HasOpenPopover())
+                VideoSurface.SuspendKeyboardCapture(false);
+        }
+
+        if (_isClosing || gen != Volatile.Read(ref _connectionGeneration))
+            return;
+
+        var pickedPath = files.FirstOrDefault()?.Path.LocalPath;
+        if (string.IsNullOrWhiteSpace(pickedPath) || !File.Exists(pickedPath))
+            return;
+
+        var fileInfo = new FileInfo(pickedPath);
+        if (fileInfo.Length > PrivacyBackgroundConstants.MaxFileSizeBytes)
+        {
+            ShowToast("防窥背景图片不能超过 20 MB");
+            return;
+        }
+
+        _privacyBgBusy = true;
+        UpdatePrivacyBgActionState();
+        PrivacyBgStatusText.Text = $"正在上传 {fileInfo.Name}…";
+        try
+        {
+            var lastPct = -10;
+            var progress = new Progress<double>(pct =>
+            {
+                var rounded = (int)Math.Floor(pct / 10.0) * 10;
+                if (rounded >= lastPct + 10 || rounded >= 100)
+                {
+                    lastPct = rounded;
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!_isClosing)
+                            PrivacyBgStatusText.Text = $"正在上传 {fileInfo.Name} · {pct:0}%";
+                    });
+                }
+            });
+
+            var res = await _peerClient.SetPrivacyBackgroundAsync(
+                _targetHost,
+                _peerContext.AgentPort,
+                _peerContext.AgentAuthKey,
+                pickedPath,
+                _privacyBgFitMode,
+                progress);
+
+            if (_isClosing || gen != Volatile.Read(ref _connectionGeneration))
+                return;
+
+            if (res.Ok)
+            {
+                _privacyBgSupported = true;
+                _privacyBgHasCustom = res.HasBackground;
+                _privacyBgFitMode = PrivacyBackgroundStore.NormalizeFitMode(res.FitMode);
+                UpdatePrivacyBgFitUi();
+                PrivacyBgStatusText.Text = FormatPrivacyBackgroundSummary(res.HasBackground, res.FileName, res.FitMode, res.SizeBytes, res.IsAnimated);
+                ShowToast(res.Message ?? "已上传并应用远程防窥背景");
+            }
+            else
+            {
+                var isUnsupported = string.Equals(res.Error, PrivacyBackgroundConstants.ErrorLinuxUnsupported, StringComparison.Ordinal) ||
+                                    string.Equals(res.Error, PrivacyBackgroundConstants.ErrorUnsupportedHost, StringComparison.Ordinal);
+                if (isUnsupported)
+                    _privacyBgSupported = false;
+                PrivacyBgStatusText.Text = res.Message ?? "上传防窥背景失败。";
+                ShowToast(res.Message ?? "上传防窥背景失败");
+            }
+        }
+        finally
+        {
+            _privacyBgBusy = false;
+            if (!_isClosing)
+                UpdatePrivacyBgActionState();
+        }
+    }
+
+    private async void PrivacyBgClearClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_peerContext is null || _peerClient is null || _privacyBgBusy || !_privacyBgSupported)
+            return;
+
+        var gen = Volatile.Read(ref _connectionGeneration);
+        _privacyBgBusy = true;
+        UpdatePrivacyBgActionState();
+        try
+        {
+            var res = await _peerClient.ClearPrivacyBackgroundAsync(
+                _targetHost,
+                _peerContext.AgentPort,
+                _peerContext.AgentAuthKey);
+
+            if (_isClosing || gen != Volatile.Read(ref _connectionGeneration))
+                return;
+
+            if (res.Ok)
+            {
+                _privacyBgHasCustom = false;
+                PrivacyBgStatusText.Text = "当前：默认纯黑防窥背景";
+                ShowToast(res.Message ?? "已恢复默认纯黑防窥背景");
+            }
+            else
+            {
+                ShowToast(res.Message ?? "恢复默认纯黑背景失败");
+            }
+        }
+        finally
+        {
+            _privacyBgBusy = false;
+            if (!_isClosing)
+                UpdatePrivacyBgActionState();
+        }
+    }
+
+    private async void PrivacyRefreshStateClicked(object? sender, RoutedEventArgs e)
+    {
+        var gen = Volatile.Read(ref _connectionGeneration);
+        await SyncRemotePrivacyStateAsync(gen, showToast: true);
+        if (PrivacyBgPopoverCard.IsVisible)
+            await RefreshPrivacyBackgroundInfoAsync(gen);
     }
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)

@@ -11,7 +11,7 @@
 | **操作系统** | Ubuntu 22.04 LTS / 24.04 LTS / 26.04 LTS（`x86_64` / `amd64`） |
 | **图形会话** | X11（完整特性支持）或 Wayland（支持串流解码与基础控制，详见[第四节能力矩阵](#四x11-与-wayland-能力对比矩阵)） |
 | **核心运行库** | `libc6 (>= 2.35)`、`libssl3` / `libssl3t64`、FFmpeg（`libavcodec` / `libavutil` / `libswscale`）、`libpulse0`（PulseAudio / PipeWire-Pulse）、`libx11-6`、`libfontconfig1`、`libice6`、`libsm6` |
-| **推荐桌面工具** | `xclip`（X11 剪贴板）、`wl-clipboard`（Wayland 剪贴板）、`x11-xserver-utils`（`xrandr` 分辨率适配）、`mesa-va-drivers`（Intel/AMD VA-API 硬解） |
+| **推荐桌面工具** | `xclip`（X11 剪贴板）、`wl-clipboard`（Wayland 剪贴板）、`x11-xserver-utils`（`xrandr` 分辨率适配与 X11 防窥调光）、`ddcutil`（可选，外接显示器 DDC/CI 硬件防窥背光）、`mesa-va-drivers`（Intel/AMD VA-API 硬解） |
 
 > `.deb` 安装包采用自包含（self-contained）.NET 8 发布方式，**安装客户端或被控端时无需提前安装 .NET 8 Runtime**。
 
@@ -26,13 +26,13 @@
 ```bash
 # 以 Ubuntu 24.04 为例。22.04 和 26.04 请下载对应版本的 deb。
 sudo apt-get update
-sudo apt-get install -y ./remotedesk_2.2.8_ubuntu24.04_amd64.deb
+sudo apt-get install -y ./remotedesk_2.2.9_ubuntu24.04_amd64.deb
 ```
 
 或使用仓库提供的一键安装脚本（自动安装 `.deb`、检测 X11/Wayland 剪贴板工具并可选启用 systemd 守护服务）：
 
 ```bash
-bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.8_ubuntu24.04_amd64.deb --enable-service
+bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.9_ubuntu24.04_amd64.deb --enable-service
 ```
 
 安装包会自动部署以下系统文件：
@@ -179,7 +179,7 @@ Ubuntu 22.04 / 24.04 默认可能使用 Wayland（GNOME），而部分底层桌�
 | **双向剪贴板同步** | 支持 | **支持**（`xclip` / `xsel`） | **支持**（`wl-clipboard`） | 需安装对应包：`xclip`（X11）或 `wl-clipboard`（Wayland） |
 | **文件快传（<= 200 MB + SHA-256）** | 支持 | **支持** | **支持** | 接收目录默认位于 `~/Downloads/RemoteDesk`（或 XDG 下载目录） |
 | **远程锁屏 / 重启 / 关机** | 支持 | **支持** | **支持** | 通过 `loginctl` 与 `systemd` 执行 |
-| **物理防窥黑屏（WDA 黑屏）** | 支持（`WDA_EXCLUDEFROMCAPTURE`） | **不支持** | **不支持** | Windows DWM 专属窗口防截屏特性，Linux X11/Wayland 无等效无副作用系统 API |
+| **物理防窥黑屏** | 支持（`WDA_EXCLUDEFROMCAPTURE`，含自定义图片/GIF 背景） | **支持**（`xrandr --brightness 0` + 背光 / `ddcutil`） | **部分支持**（笔记本背光 `/sys/class/backlight` + 外接 `ddcutil`） | Ubuntu `v2.2.9` 采用显示层防窥，远控画面不受影响；支持本机 `Ctrl+Alt+End` 紧急解除与崩溃恢复自动还原亮度。Wayland 若无可控背光/DDC-CI 会安全拒绝（不强制 DPMS 息屏）。自定义防窥背景暂仅支持 Windows/macOS 被控端，Linux 控制端可远程上传背景至 Windows/macOS 被控端 |
 
 > **游戏或需要自适应分辨率的用户建议**：在 Ubuntu 登录界面点击右下角齿轮图标，选择 **「Ubuntu on Xorg」** 后再登录，可获得最完整的相对锁鼠与 `xrandr` 分辨率切换体验。
 
@@ -232,3 +232,16 @@ Ubuntu 22.04 / 24.04 默认可能使用 Wayland（GNOME），而部分底层桌�
   sudo ufw allow 11010/udp
   sudo ufw allow 11011/tcp
   ```
+
+### 6. Ubuntu 防窥模式在 Wayland 台式机上提示无可用背光
+- Ubuntu `v2.2.9` 防窥在 **X11 (`Ubuntu on Xorg`)** 下默认使用 `xrandr --brightness 0`（并尽力叠加笔记本背光和 `ddcutil`），所有常见显示器均开箱可用；在 **Wayland** 下使用 `/sys/class/backlight`（笔记本内屏）与 `ddcutil` VCP `10`（外接显示器 DDC/CI），不会强行触发 DPMS 息屏（避免冻结 Sunshine 采集）。
+- 若使用 **Wayland + 外接显示器** 并收到 `LINUX_PRIVACY_WAYLAND_NO_BACKLIGHT` 提示，请任选其一：
+  1. 安装 `ddcutil` 并加载 `i2c-dev` 模块，同时确认使用系统级守护服务 `remotedesk-agent.service`（root 权限可访问背光与 I2C 总线）：
+     ```bash
+     sudo apt-get install -y ddcutil
+     sudo modprobe i2c-dev
+     echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf
+     sudo ddcutil detect
+     ```
+  2. 或在登录界面右下角齿轮菜单切换为 **Ubuntu on Xorg (X11)**。
+- 无论 X11 还是 Wayland，防窥开启期间在 Ubuntu 本机键盘按 **`Ctrl+Alt+End`** 均可立即紧急解除并恢复原始亮度；异常退出或重启服务后，RemoteDesk 也会自动依据持久化的 `privacy-override.json` 快照还原亮度。

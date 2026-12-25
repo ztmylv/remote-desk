@@ -376,6 +376,13 @@
                             ToolTip="开启/关闭被控端物理显示器防窥黑屏（仅远控可见）"
                             Click="PrivacyBtnClicked" />
 
+                    <Button x:Name="PrivacyBgBtn"
+                            Content="防窥背景"
+                            Style="{StaticResource BarBtn}"
+                            Margin="0,0,5,0"
+                            ToolTip="上传被控端自定义防窥背景（图片 / GIF）或恢复默认纯黑"
+                            Click="PrivacyBgBtnClicked" />
+
                     <Button x:Name="HotkeysBtn"
                             Content="热键/电源"
                             Style="{StaticResource BarBtn}"
@@ -592,6 +599,73 @@
                                 Padding="10,8"
                                 Click="RestoreResolutionClicked" />
                     </Grid>
+                </StackPanel>
+            </Border>
+        </Popup>
+
+        <!-- Remote Privacy Background Popup -->
+        <Popup x:Name="PrivacyBgPopup"
+               StaysOpen="False"
+               AllowsTransparency="True"
+               Placement="Bottom"
+               VerticalOffset="6"
+               PopupAnimation="Fade"
+               Opened="MenuPopupOpened"
+               Closed="MenuPopupClosed">
+            <Border Background="{StaticResource PopupBg}"
+                    BorderBrush="{StaticResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="14"
+                    Width="296"
+                    Padding="14">
+                <Border.Effect>
+                    <DropShadowEffect Color="#000000" BlurRadius="16" ShadowDepth="4" Opacity="0.35" />
+                </Border.Effect>
+                <StackPanel>
+                    <TextBlock Text="被控端防窥背景" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                    <TextBlock x:Name="PrivacyBgStatusText"
+                               Text="当前：默认纯黑"
+                               FontSize="11.5"
+                               Foreground="{StaticResource TextMuted}"
+                               TextWrapping="Wrap"
+                               Margin="0,4,0,10" />
+
+                    <TextBlock Text="填充模式" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,5" />
+                    <UniformGrid Columns="2" Margin="0,0,0,10">
+                        <Button x:Name="PrivacyBgFitCoverBtn"
+                                Content="铺满裁剪"
+                                Style="{StaticResource BarBtn}"
+                                Tag="Selected"
+                                Padding="8,6"
+                                Margin="0,0,4,0"
+                                Click="PrivacyBgFitCoverClicked" />
+                        <Button x:Name="PrivacyBgFitContainBtn"
+                                Content="完整居中"
+                                Style="{StaticResource BarBtn}"
+                                Padding="8,6"
+                                Margin="4,0,0,0"
+                                Click="PrivacyBgFitContainClicked" />
+                    </UniformGrid>
+
+                    <Button x:Name="PrivacyBgUploadBtn"
+                            Content="上传图片 / GIF 动图…"
+                            Style="{StaticResource BarBtn}"
+                            Tag="Selected"
+                            Padding="10,8"
+                            Margin="0,0,0,6"
+                            Click="PrivacyBgUploadClicked" />
+                    <Button x:Name="PrivacyBgClearBtn"
+                            Content="恢复默认纯黑"
+                            Style="{StaticResource BarBtn}"
+                            Padding="10,7"
+                            IsEnabled="False"
+                            Click="PrivacyBgClearClicked" />
+
+                    <TextBlock Text="支持 PNG / JPG / BMP / WebP / GIF（最大 20 MB），上传后保存在被控端并即时生效。"
+                               FontSize="11"
+                               Foreground="{StaticResource TextMuted}"
+                               TextWrapping="Wrap"
+                               Margin="0,9,0,0" />
                 </StackPanel>
             </Border>
         </Popup>

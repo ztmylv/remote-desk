@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import CryptoKit
 import Darwin
+import UniformTypeIdentifiers
 import RemoteDeskCore
 
 // MARK: - Session Context Records
@@ -47,6 +48,7 @@ public struct RemoteSessionLockContext: Sendable {
 public enum SessionPopoverKind: Equatable {
     case none
     case quality
+    case privacyBackground
     case hotkeys
     case help
 }
@@ -83,13 +85,20 @@ public final class RemoteSessionController: ObservableObject {
     @Published public var isPointerLocked: Bool = false
     @Published public var isFullscreen: Bool = false
     @Published public var isCapsuleExpanded: Bool = true
-    @Published public var activePopover: SessionPopoverKind = .none
+    @Published public var activePopover: SessionPopoverKind = .none {
+        didSet {
+            metalView?.suspendRemoteKeyboard = (activePopover != .none)
+        }
+    }
 
     @Published public var isMuted: Bool = false
     @Published public var isHudVisible: Bool = false
     @Published public var autoMatchResolution: Bool
     @Published public var clipboardSyncEnabled: Bool
     @Published public var privacyEnabled: Bool = false
+    @Published public var privacyBackgroundInfo: AgentPrivacyBackgroundInfoDto?
+    @Published public var privacyBackgroundFitMode: String = PrivacyBackgroundFitMode.cover.rawValue
+    @Published public var isPrivacyBackgroundBusy: Bool = false
     @Published public var pendingPowerConfirmAction: String?
 
     @Published public var statusDotColor: Color = Color(hex: 0xFF9F0A)
@@ -646,16 +655,23 @@ public final class RemoteSessionController: ObservableObject {
     public func togglePopover(_ kind: SessionPopoverKind) {
         if activePopover == kind {
             activePopover = .none
+            metalView?.suspendRemoteKeyboard = false
+            metalView?.focusSurface()
         } else {
             if kind == .quality {
                 draftOptions = currentOptions
             }
             activePopover = kind
+            metalView?.suspendRemoteKeyboard = true
+            if kind == .privacyBackground {
+                Task { await refreshRemotePrivacyBackground() }
+            }
         }
     }
 
     public func closePopovers() {
         activePopover = .none
+        metalView?.suspendRemoteKeyboard = false
         metalView?.focusSurface()
     }
 
@@ -672,7 +688,7 @@ public final class RemoteSessionController: ObservableObject {
         let normalized = StreamOptions.normalize(draftOptions)
         currentOptions = normalized
         onStreamOptionsChanged?(normalized)
-        activePopover = .none
+        closePopovers()
         showToast("正在应用新画质 \(normalized.width)×\(normalized.height) @ \(normalized.fps)fps…")
         startOrReconnect(cancelExisting: true)
     }
@@ -707,8 +723,10 @@ public final class RemoteSessionController: ObservableObject {
 
     public func togglePrivacyScreen() async {
         guard let pCtx = peerContext, let pClient = peerClient else { return }
+        let gen = connectionGeneration
         let target = !privacyEnabled
         let res = await pClient.setPrivacyScreen(targetHost: targetHost, agentPort: pCtx.agentPort, agentAuthKey: pCtx.agentAuthKey, enabled: target)
+        guard !isStale(gen) else { return }
         if res.ok {
             privacyEnabled = res.enabled
             showToast(res.enabled ? "已开启远程防窥黑屏" : "已关闭远程防窥黑屏")
@@ -717,9 +735,163 @@ public final class RemoteSessionController: ObservableObject {
         }
     }
 
+    public func refreshRemotePrivacyBackground() async {
+        guard let pCtx = peerContext, let pClient = peerClient else { return }
+        let gen = connectionGeneration
+        let (ok, info, _) = await pClient.getPrivacyBackground(
+            targetHost: targetHost,
+            agentPort: pCtx.agentPort,
+            agentAuthKey: pCtx.agentAuthKey
+        )
+        guard !isStale(gen) else { return }
+        if let info {
+            privacyBackgroundInfo = info
+            if info.hasBackground {
+                privacyBackgroundFitMode = PrivacyBackgroundStore.normalizeFitMode(info.fitMode)
+            }
+        } else if !ok {
+            privacyBackgroundInfo = AgentPrivacyBackgroundInfoDto(
+                supported: false,
+                hasBackground: false,
+                error: PrivacyBackgroundStore.errorUnsupportedHost,
+                message: "无法获取远程防窥背景状态。"
+            )
+        }
+    }
+
+    public func chooseAndUploadRemotePrivacyBackground() {
+        guard hasPeerChannel, !isPrivacyBackgroundBusy else { return }
+        let prevSuspended = metalView?.suspendRemoteKeyboard ?? false
+        metalView?.suspendRemoteKeyboard = true
+
+        let panel = NSOpenPanel()
+        panel.title = "选择远程防窥背景图片或 GIF 动图（≤ 20 MB）"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        var types: [UTType] = [.png, .jpeg, .bmp, .gif]
+        if let webpType = UTType(filenameExtension: "webp") {
+            types.append(webpType)
+        }
+        panel.allowedContentTypes = types
+
+        let result = panel.runModal()
+        metalView?.suspendRemoteKeyboard = (activePopover != .none) || prevSuspended
+        guard result == .OK, let fileURL = panel.url else { return }
+
+        Task { await uploadRemotePrivacyBackground(fileURL: fileURL) }
+    }
+
+    public func uploadRemotePrivacyBackground(fileURL: URL) async {
+        guard let pCtx = peerContext, let pClient = peerClient, !isPrivacyBackgroundBusy else { return }
+        let gen = connectionGeneration
+        isPrivacyBackgroundBusy = true
+        defer { isPrivacyBackgroundBusy = false }
+
+        showToast("正在上传防窥背景：\(fileURL.lastPathComponent)…", duration: 6.0)
+        let res = await pClient.setPrivacyBackground(
+            targetHost: targetHost,
+            agentPort: pCtx.agentPort,
+            agentAuthKey: pCtx.agentAuthKey,
+            localFileURL: fileURL,
+            fitMode: privacyBackgroundFitMode
+        )
+        guard !isStale(gen) else { return }
+
+        if res.ok {
+            privacyBackgroundFitMode = PrivacyBackgroundStore.normalizeFitMode(res.fitMode)
+            privacyBackgroundInfo = AgentPrivacyBackgroundInfoDto(
+                supported: true,
+                hasBackground: res.hasBackground,
+                fileName: res.fileName,
+                mimeType: res.mimeType,
+                fitMode: res.fitMode,
+                sizeBytes: res.sizeBytes,
+                sha256: res.sha256,
+                isAnimated: res.isAnimated,
+                error: nil,
+                message: res.message
+            )
+            showToast(res.message ?? "已更新远程防窥背景并持久化到被控端")
+        } else {
+            if res.error == PrivacyBackgroundStore.errorLinuxUnsupported || res.error == PrivacyBackgroundStore.errorUnsupportedHost {
+                privacyBackgroundInfo = AgentPrivacyBackgroundInfoDto(
+                    supported: false,
+                    hasBackground: false,
+                    error: res.error,
+                    message: res.message
+                )
+            }
+            showToast(res.message ?? "上传远程防窥背景失败")
+        }
+    }
+
+    public func setRemotePrivacyBackgroundFitMode(_ newFitMode: String) async {
+        let normalized = PrivacyBackgroundStore.normalizeFitMode(newFitMode)
+        privacyBackgroundFitMode = normalized
+        guard let pCtx = peerContext, let pClient = peerClient else { return }
+        guard privacyBackgroundInfo?.hasBackground == true, !isPrivacyBackgroundBusy else { return }
+
+        let gen = connectionGeneration
+        isPrivacyBackgroundBusy = true
+        defer { isPrivacyBackgroundBusy = false }
+
+        let res = await pClient.setPrivacyBackgroundFitMode(
+            targetHost: targetHost,
+            agentPort: pCtx.agentPort,
+            agentAuthKey: pCtx.agentAuthKey,
+            fitMode: normalized
+        )
+        guard !isStale(gen) else { return }
+
+        if res.ok {
+            privacyBackgroundFitMode = PrivacyBackgroundStore.normalizeFitMode(res.fitMode)
+            privacyBackgroundInfo = AgentPrivacyBackgroundInfoDto(
+                supported: true,
+                hasBackground: res.hasBackground,
+                fileName: res.fileName ?? privacyBackgroundInfo?.fileName,
+                mimeType: res.mimeType ?? privacyBackgroundInfo?.mimeType,
+                fitMode: res.fitMode,
+                sizeBytes: res.sizeBytes > 0 ? res.sizeBytes : (privacyBackgroundInfo?.sizeBytes ?? 0),
+                sha256: res.sha256 ?? privacyBackgroundInfo?.sha256,
+                isAnimated: res.isAnimated,
+                error: nil,
+                message: res.message
+            )
+            showToast("远程防窥背景填充模式已切换为「\(normalized == "contain" ? "完整居中" : "铺满裁剪")」")
+        } else {
+            showToast(res.message ?? "切换远程防窥背景填充模式失败")
+        }
+    }
+
+    public func clearRemotePrivacyBackground() async {
+        guard let pCtx = peerContext, let pClient = peerClient, !isPrivacyBackgroundBusy else { return }
+        let gen = connectionGeneration
+        isPrivacyBackgroundBusy = true
+        defer { isPrivacyBackgroundBusy = false }
+
+        let res = await pClient.clearPrivacyBackground(
+            targetHost: targetHost,
+            agentPort: pCtx.agentPort,
+            agentAuthKey: pCtx.agentAuthKey
+        )
+        guard !isStale(gen) else { return }
+
+        if res.ok {
+            privacyBackgroundInfo = AgentPrivacyBackgroundInfoDto(
+                supported: true,
+                hasBackground: false,
+                fitMode: privacyBackgroundFitMode
+            )
+            showToast(res.message ?? "远程主机已恢复默认纯黑防窥背景")
+        } else {
+            showToast(res.message ?? "恢复默认纯黑失败")
+        }
+    }
+
     public func sendHotkey(_ id: Int32, label: String) {
         activeSession?.sendHotkey(id)
-        activePopover = .none
+        closePopovers()
         showToast("已发送组合键：\(label)")
     }
 
@@ -739,7 +911,7 @@ public final class RemoteSessionController: ObservableObject {
 
         pendingPowerConfirmAction = nil
         powerConfirmTimer?.invalidate()
-        activePopover = .none
+        closePopovers()
         let res = await pClient.executePowerAction(targetHost: targetHost, agentPort: pCtx.agentPort, agentAuthKey: pCtx.agentAuthKey, action: action)
         showToast(res.message ?? (res.ok ? "已发送电源指令：\(label)" : "执行电源指令失败"))
     }
@@ -756,12 +928,15 @@ public final class RemoteSessionController: ObservableObject {
 
     public func chooseAndUploadFiles() {
         guard hasPeerChannel else { return }
+        metalView?.suspendRemoteKeyboard = true
         let panel = NSOpenPanel()
         panel.title = "选择要发送到远程主机的文件（单文件 ≤ 200 MB）"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        if panel.runModal() == .OK, !panel.urls.isEmpty {
+        let result = panel.runModal()
+        metalView?.suspendRemoteKeyboard = (activePopover != .none)
+        if result == .OK, !panel.urls.isEmpty {
             uploadFiles(panel.urls)
         }
     }
@@ -1200,6 +1375,8 @@ private struct RemoteSessionOverlayView: View {
                 switch controller.activePopover {
                 case .quality:
                     qualityPopoverCard
+                case .privacyBackground:
+                    privacyBackgroundPopoverCard
                 case .hotkeys:
                     hotkeysAndPowerPopoverCard
                 case .help:
@@ -1361,6 +1538,17 @@ private struct RemoteSessionOverlayView: View {
             }
             .buttonStyle(RDCapsuleGlassButtonStyle(tone: controller.privacyEnabled ? .warning : .normal))
             .disabled(!controller.hasPeerChannel)
+
+            Button("防窥背景") {
+                controller.togglePopover(.privacyBackground)
+            }
+            .buttonStyle(RDCapsuleGlassButtonStyle(
+                tone: controller.activePopover == .privacyBackground
+                    ? .active
+                    : (controller.privacyBackgroundInfo?.hasBackground == true ? .warning : .normal)
+            ))
+            .disabled(!controller.hasPeerChannel)
+            .help("为远程主机上传自定义防窥图片/GIF 动图或恢复默认纯黑")
 
             Button("热键/电源") {
                 controller.togglePopover(.hotkeys)
@@ -1617,6 +1805,102 @@ private struct RemoteSessionOverlayView: View {
     private func quickPresetBtn(_ label: String, action: @escaping () -> Void) -> some View {
         Button(label, action: action)
             .buttonStyle(RDCapsuleGlassButtonStyle(horizontalPadding: 10, verticalPadding: 5))
+    }
+
+    // MARK: - Remote Privacy Background Popover
+
+    private var privacyBackgroundPopoverCard: some View {
+        let info = controller.privacyBackgroundInfo
+        let unsupported = info != nil && info?.supported == false
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("远程防窥背景（图片 / GIF 动图）")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Color(hex: 0xF5F5F7))
+                Spacer()
+                Button("关闭") { controller.closePopovers() }
+                    .buttonStyle(RDCapsuleGlassButtonStyle(horizontalPadding: 8, verticalPadding: 3))
+            }
+
+            if unsupported {
+                Text(info?.message ?? "当前被控端暂不支持自定义防窥背景。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(hex: 0xFF9F0A))
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color(hex: 0xFF9F0A).opacity(0.14)))
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let info, info.hasBackground {
+                        let sizeMB = Double(info.sizeBytes) / (1024.0 * 1024.0)
+                        let sizeLabel = sizeMB >= 1.0
+                            ? String(format: "%.2f MB", sizeMB)
+                            : "\(max(1, info.sizeBytes / 1024)) KB"
+                        Text("当前背景：\(info.fileName ?? "自定义图片")")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Color(hex: 0xF5F5F7))
+                            .lineLimit(1)
+                        Text("\(info.isAnimated ? "GIF 动图" : (info.mimeType ?? "静态图片")) · \(sizeLabel) · 已持久化到被控端")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(hex: 0x98989D))
+                    } else {
+                        Text("当前状态：默认纯黑")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Color(hex: 0xF5F5F7))
+                        Text("支持 PNG / JPEG / BMP / WebP / GIF（≤ 20 MB），多屏独立渲染且实时热更新。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(hex: 0x98989D))
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.06)))
+
+                HStack(spacing: 8) {
+                    Text("填充模式")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(hex: 0xD1D1D6))
+                    Picker("", selection: Binding(
+                        get: { controller.privacyBackgroundFitMode },
+                        set: { newMode in
+                            Task { await controller.setRemotePrivacyBackgroundFitMode(newMode) }
+                        }
+                    )) {
+                        Text("铺满裁剪").tag(PrivacyBackgroundFitMode.cover.rawValue)
+                        Text("完整居中").tag(PrivacyBackgroundFitMode.contain.rawValue)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .disabled(controller.isPrivacyBackgroundBusy)
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        controller.chooseAndUploadRemotePrivacyBackground()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if controller.isPrivacyBackgroundBusy {
+                                ProgressView().controlSize(.small).tint(.white)
+                            }
+                            Text("上传图片 / 动图")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(RDCapsuleGlassButtonStyle(tone: .active, verticalPadding: 7))
+                    .disabled(controller.isPrivacyBackgroundBusy)
+
+                    Button("恢复默认纯黑") {
+                        Task { await controller.clearRemotePrivacyBackground() }
+                    }
+                    .buttonStyle(RDCapsuleGlassButtonStyle(verticalPadding: 7))
+                    .disabled(controller.isPrivacyBackgroundBusy || info?.hasBackground != true)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 380)
+        .background(popoverGlassBackground)
     }
 
     // MARK: - Hotkeys & Remote Power Popover

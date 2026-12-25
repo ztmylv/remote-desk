@@ -41,7 +41,10 @@ internal sealed class HostSystemOperations : IDisposable
         RestoreDisplayModeAsync: RestoreDisplayModeAsync,
         SetPrivacyScreenAsync: SetPrivacyScreenAsync,
         ExecutePowerActionAsync: ExecutePowerActionAsync,
-        OnSessionEndedAsync: onSessionEndedAsync);
+        OnSessionEndedAsync: onSessionEndedAsync,
+        GetPrivacyBackgroundAsync: GetPrivacyBackgroundAsync,
+        SetPrivacyBackgroundAsync: SetPrivacyBackgroundAsync,
+        ClearPrivacyBackgroundAsync: ClearPrivacyBackgroundAsync);
 
     public async Task CleanupSessionResourcesAsync(
         string reason,
@@ -257,6 +260,126 @@ internal sealed class HostSystemOperations : IDisposable
             ct).ConfigureAwait(false);
         return TryDeserializePayload<AgentPrivacyResultDto>(resp.PayloadJson)
             ?? new AgentPrivacyResultDto(false, false, "BRIDGE_UNAVAILABLE", resp.Error ?? "桌面交互会话不可用，无法启用防窥黑屏。");
+    }
+
+    public async Task<AgentPrivacyBackgroundInfoDto> GetPrivacyBackgroundAsync(CancellationToken ct = default)
+    {
+        var local = WindowsPrivacyBackgroundHelper.GetInfo();
+        if (local.HasBackground || !_isSystemService)
+            return local;
+
+        // If running as LocalSystem and ProgramData has no background, also check the interactive user's fallback store.
+        try
+        {
+            var resp = await SendBridgeDirectOnceAsync(new SessionBridgeRequest("privacy_bg_get"), ct).ConfigureAwait(false);
+            if (resp is { Ok: true })
+            {
+                var bridgeInfo = TryDeserializePayload<AgentPrivacyBackgroundInfoDto>(resp.PayloadJson);
+                if (bridgeInfo is not null)
+                    return bridgeInfo;
+            }
+        }
+        catch
+        {
+        }
+
+        return local;
+    }
+
+    public async Task<AgentPrivacyBackgroundResultDto> SetPrivacyBackgroundAsync(
+        string fileName,
+        byte[] bytes,
+        string sha256,
+        string fitMode,
+        CancellationToken ct = default)
+    {
+        AgentPrivacyBackgroundResultDto result;
+        if ((bytes is null || bytes.Length == 0) && string.IsNullOrWhiteSpace(fileName))
+        {
+            result = WindowsPrivacyBackgroundHelper.UpdateFitMode(fitMode, preferProgramData: _isSystemService);
+        }
+        else
+        {
+            result = WindowsPrivacyBackgroundHelper.SaveBytes(
+                fileName,
+                bytes ?? [],
+                sha256,
+                fitMode,
+                preferProgramData: _isSystemService);
+        }
+
+        if (result.Ok)
+            await NotifyBridgePrivacyBackgroundReloadAsync(cleared: false, ct).ConfigureAwait(false);
+
+        return result;
+    }
+
+    public async Task<AgentPrivacyBackgroundResultDto> SetPrivacyBackgroundFromFileAsync(
+        string sourceFilePath,
+        string? fileName,
+        string? fitMode,
+        string? expectedSha256 = null,
+        CancellationToken ct = default)
+    {
+        var result = WindowsPrivacyBackgroundHelper.SaveFromFile(
+            sourceFilePath,
+            fileName,
+            fitMode,
+            expectedSha256,
+            preferProgramData: _isSystemService);
+
+        if (result.Ok)
+            await NotifyBridgePrivacyBackgroundReloadAsync(cleared: false, ct).ConfigureAwait(false);
+
+        return result;
+    }
+
+    public async Task<AgentPrivacyBackgroundResultDto> UpdatePrivacyBackgroundFitModeAsync(
+        string fitMode,
+        CancellationToken ct = default)
+    {
+        var result = WindowsPrivacyBackgroundHelper.UpdateFitMode(fitMode, preferProgramData: _isSystemService);
+        if (result.Ok)
+            await NotifyBridgePrivacyBackgroundReloadAsync(cleared: false, ct).ConfigureAwait(false);
+
+        return result;
+    }
+
+    public async Task<AgentPrivacyBackgroundResultDto> ClearPrivacyBackgroundAsync(CancellationToken ct = default)
+    {
+        var result = WindowsPrivacyBackgroundHelper.ClearAll();
+        // Also ask the interactive bridge to clear any user-local fallback & reload active curtain.
+        try
+        {
+            var bridgeResp = await SendBridgeDirectOnceAsync(
+                new SessionBridgeRequest("privacy_bg_clear", JsonSerializer.Serialize(new PrivacyBackgroundIpcClearPayload(ReloadOnly: false), JsonOptions)),
+                ct).ConfigureAwait(false);
+            if (!result.Ok && bridgeResp is { Ok: true })
+            {
+                var bridgeRes = TryDeserializePayload<AgentPrivacyBackgroundResultDto>(bridgeResp.PayloadJson);
+                if (bridgeRes is { Ok: true })
+                    return bridgeRes;
+            }
+        }
+        catch
+        {
+        }
+
+        return result;
+    }
+
+    private async Task NotifyBridgePrivacyBackgroundReloadAsync(bool cleared, CancellationToken ct)
+    {
+        try
+        {
+            var req = cleared
+                ? new SessionBridgeRequest("privacy_bg_clear", JsonSerializer.Serialize(new PrivacyBackgroundIpcClearPayload(ReloadOnly: true), JsonOptions))
+                : new SessionBridgeRequest("privacy_bg_set", JsonSerializer.Serialize(new PrivacyBackgroundIpcSetPayload(ReloadOnly: true), JsonOptions));
+            await SendBridgeDirectOnceAsync(req, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
     }
 
     private async Task<AgentPowerResultDto> ExecutePowerActionAsync(string action, CancellationToken ct)

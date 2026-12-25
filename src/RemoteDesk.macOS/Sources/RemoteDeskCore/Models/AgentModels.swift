@@ -9,7 +9,7 @@ public enum AgentIpcConstants {
     public static let serviceDescription = "自动维护 EasyTier 虚拟网卡与 Sunshine 高刷被控端，支持锁屏与无人值守远控。"
     public static let defaultAgentPort = 47999
     public static let errorSunshineReprovisionedRetry = "SUNSHINE_REPROVISIONED_RETRY"
-    public static let agentVersion = "2.2.8"
+    public static let agentVersion = "2.2.9"
 
     public static func getUserApplicationSupportDirectory() -> URL {
         #if os(macOS)
@@ -609,6 +609,130 @@ public struct AgentPrivacyResultDto: Codable, Equatable, Sendable {
         self.enabled = enabled
         self.error = error
         self.message = message
+    }
+}
+
+public struct AgentPrivacyBackgroundInfoDto: Codable, Equatable, Sendable {
+    public var supported: Bool
+    public var hasBackground: Bool
+    public var fileName: String?
+    public var mimeType: String?
+    public var fitMode: String
+    public var sizeBytes: Int64
+    public var sha256: String?
+    public var isAnimated: Bool
+    public var error: String?
+    public var message: String?
+
+    public init(
+        supported: Bool,
+        hasBackground: Bool,
+        fileName: String? = nil,
+        mimeType: String? = nil,
+        fitMode: String = "cover",
+        sizeBytes: Int64 = 0,
+        sha256: String? = nil,
+        isAnimated: Bool = false,
+        error: String? = nil,
+        message: String? = nil
+    ) {
+        self.supported = supported
+        self.hasBackground = hasBackground
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.fitMode = fitMode
+        self.sizeBytes = sizeBytes
+        self.sha256 = sha256
+        self.isAnimated = isAnimated
+        self.error = error
+        self.message = message
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case supported, hasBackground, fileName, mimeType, fitMode, sizeBytes, sha256, isAnimated, error, message
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.supported = try c.decodeIfPresent(Bool.self, forKey: .supported) ?? false
+        self.hasBackground = try c.decodeIfPresent(Bool.self, forKey: .hasBackground) ?? false
+        self.fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
+        self.mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType)
+        self.fitMode = try c.decodeIfPresent(String.self, forKey: .fitMode) ?? "cover"
+        self.sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes) ?? 0
+        self.sha256 = try c.decodeIfPresent(String.self, forKey: .sha256)
+        self.isAnimated = try c.decodeIfPresent(Bool.self, forKey: .isAnimated) ?? false
+        self.error = try c.decodeIfPresent(String.self, forKey: .error)
+        self.message = try c.decodeIfPresent(String.self, forKey: .message)
+    }
+}
+
+public struct AgentPrivacyBackgroundResultDto: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var hasBackground: Bool
+    public var fileName: String?
+    public var mimeType: String?
+    public var fitMode: String
+    public var sizeBytes: Int64
+    public var sha256: String?
+    public var isAnimated: Bool
+    public var error: String?
+    public var message: String?
+
+    public init(
+        ok: Bool,
+        hasBackground: Bool,
+        fileName: String? = nil,
+        mimeType: String? = nil,
+        fitMode: String = "cover",
+        sizeBytes: Int64 = 0,
+        sha256: String? = nil,
+        isAnimated: Bool = false,
+        error: String? = nil,
+        message: String? = nil
+    ) {
+        self.ok = ok
+        self.hasBackground = hasBackground
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.fitMode = fitMode
+        self.sizeBytes = sizeBytes
+        self.sha256 = sha256
+        self.isAnimated = isAnimated
+        self.error = error
+        self.message = message
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok, hasBackground, fileName, mimeType, fitMode, sizeBytes, sha256, isAnimated, error, message
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.hasBackground = try c.decodeIfPresent(Bool.self, forKey: .hasBackground) ?? false
+        self.fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
+        self.mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType)
+        self.fitMode = try c.decodeIfPresent(String.self, forKey: .fitMode) ?? "cover"
+        self.sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes) ?? 0
+        self.sha256 = try c.decodeIfPresent(String.self, forKey: .sha256)
+        self.isAnimated = try c.decodeIfPresent(Bool.self, forKey: .isAnimated) ?? false
+        self.error = try c.decodeIfPresent(String.self, forKey: .error)
+        self.message = try c.decodeIfPresent(String.self, forKey: .message)
+    }
+}
+
+public struct AgentPrivacyBackgroundIpcSetPayload: Codable, Equatable, Sendable {
+    public var filePath: String
+    public var fileName: String
+    public var fitMode: String
+    public var sha256: String?
+
+    public init(filePath: String, fileName: String, fitMode: String = "cover", sha256: String? = nil) {
+        self.filePath = filePath
+        self.fileName = fileName
+        self.fitMode = fitMode
+        self.sha256 = sha256
     }
 }
 

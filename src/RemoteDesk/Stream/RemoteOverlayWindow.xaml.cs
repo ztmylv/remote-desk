@@ -52,6 +52,7 @@ public partial class RemoteOverlayWindow : Window
     internal event Action? ClipboardSyncToggleRequested;
     internal event Action? RefreshRequested;
     internal event Action? PrivacyToggleRequested;
+    internal event Action<FrameworkElement>? PrivacyBackgroundMenuRequested;
     internal event Action<string[]>? FilesDropped;
     internal event Action? MuteToggleRequested;
     internal event Action? TelemetryHudToggleRequested;
@@ -172,6 +173,7 @@ public partial class RemoteOverlayWindow : Window
         FsFilesBtn.IsEnabled = available;
         FsClipboardBtn.IsEnabled = available;
         FsPrivacyBtn.IsEnabled = available;
+        FsPrivacyBgBtn.IsEnabled = available;
     }
 
     public void SetClipboardSyncEnabled(bool enabled)
@@ -184,6 +186,7 @@ public partial class RemoteOverlayWindow : Window
     {
         FsRefreshBtn.IsEnabled = canRefresh;
         FsPrivacyBtn.IsEnabled = canTogglePrivacy;
+        FsPrivacyBgBtn.IsEnabled = canTogglePrivacy;
     }
 
     internal void SetPrivacyState(PrivacyScreenState state)
@@ -395,6 +398,7 @@ public partial class RemoteOverlayWindow : Window
     private void ClipboardSyncClicked(object sender, RoutedEventArgs e) => ClipboardSyncToggleRequested?.Invoke();
     private void RefreshClicked(object sender, RoutedEventArgs e) => RefreshRequested?.Invoke();
     private void PrivacyClicked(object sender, RoutedEventArgs e) => PrivacyToggleRequested?.Invoke();
+    private void PrivacyBgClicked(object sender, RoutedEventArgs e) => PrivacyBackgroundMenuRequested?.Invoke(FsPrivacyBgBtn);
     private void MuteClicked(object sender, RoutedEventArgs e) => MuteToggleRequested?.Invoke();
     private void ToggleHudClicked(object sender, RoutedEventArgs e) => TelemetryHudToggleRequested?.Invoke();
     private void ExitFullscreenClicked(object sender, RoutedEventArgs e) => ExitFullscreenRequested?.Invoke();

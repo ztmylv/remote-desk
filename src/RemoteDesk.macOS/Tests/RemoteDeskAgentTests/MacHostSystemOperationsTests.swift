@@ -432,4 +432,91 @@ final class MacHostSystemOperationsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir))
         XCTAssertTrue(isDir.boolValue)
     }
+
+    func testPrivacyBackgroundStoreMagicBytesSizeLimitAndRoundtrip() async {
+        let bgDir = tempDir.appendingPathComponent("privacy-bg", isDirectory: true)
+        let store = PrivacyBackgroundStore(directory: bgDir)
+
+        // Magic bytes validation for all 5 supported formats + rejection of invalid bytes
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01])
+        let jpegBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        let bmpBytes = Data([0x42, 0x4D, 0x36, 0x00, 0x00, 0x00])
+        let webpBytes = Data([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50])
+        let gifBytes = Data([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00])
+        let badBytes = Data("not-an-image-at-all".utf8)
+
+        XCTAssertEqual(PrivacyBackgroundStore.detectFormat(data: pngBytes)?.mimeType, "image/png")
+        XCTAssertEqual(PrivacyBackgroundStore.detectFormat(data: pngBytes)?.isAnimated, false)
+        XCTAssertEqual(PrivacyBackgroundStore.detectFormat(data: jpegBytes)?.mimeType, "image/jpeg")
+        XCTAssertEqual(PrivacyBackgroundStore.detectFormat(data: bmpBytes)?.mimeType, "image/bmp")
+        XCTAssertEqual(PrivacyBackgroundStore.detectFormat(data: webpBytes)?.mimeType, "image/webp")
+        XCTAssertEqual(PrivacyBackgroundStore.detectFormat(data: gifBytes)?.mimeType, "image/gif")
+        XCTAssertEqual(PrivacyBackgroundStore.detectFormat(data: gifBytes)?.isAnimated, true)
+        XCTAssertNil(PrivacyBackgroundStore.detectFormat(data: badBytes))
+
+        // Fit mode normalization
+        XCTAssertEqual(PrivacyBackgroundStore.tryNormalizeFitMode(nil), "cover")
+        XCTAssertEqual(PrivacyBackgroundStore.tryNormalizeFitMode("cover"), "cover")
+        XCTAssertEqual(PrivacyBackgroundStore.tryNormalizeFitMode("CONTAIN"), "contain")
+        XCTAssertNil(PrivacyBackgroundStore.tryNormalizeFitMode("stretch"))
+
+        // Reject invalid bytes
+        let invalidRes = store.save(fileName: "evil.png", data: badBytes, fitMode: "cover").result
+        XCTAssertFalse(invalidRes.ok)
+        XCTAssertEqual(invalidRes.error, PrivacyBackgroundStore.errorInvalidFormat)
+
+        // Reject > 20 MB payload
+        var oversized = Data(count: Int(PrivacyBackgroundStore.maxFileSizeBytes) + 1)
+        oversized.replaceSubrange(0..<pngBytes.count, with: pngBytes)
+        let tooLargeRes = store.save(fileName: "huge.png", data: oversized, fitMode: "cover").result
+        XCTAssertFalse(tooLargeRes.ok)
+        XCTAssertEqual(tooLargeRes.error, PrivacyBackgroundStore.errorFileTooLarge)
+
+        // Save, load, updateFitMode, clear via MacHostSystemOperations
+        let curtain = MacPrivacyCurtainController(headlessMode: true)
+        let ops = MacHostSystemOperations(
+            clipboardBackend: InMemoryClipboardBackend(),
+            displayBackend: MockDisplayBackend(current: DisplayModeInfo(width: 1920, height: 1080, refreshRate: 60), supported: []),
+            commandRunner: RecordingCommandRunner(),
+            privacyCurtain: curtain,
+            uploadDirectoryOverride: tempDir.appendingPathComponent("uploads"),
+            displayRestoreStateURL: tempDir.appendingPathComponent("display.json"),
+            privacyBackgroundDirectoryOverride: bgDir
+        )
+
+        let emptyInfo = await ops.getPrivacyBackground()
+        XCTAssertTrue(emptyInfo.supported)
+        XCTAssertFalse(emptyInfo.hasBackground)
+
+        let gifSha = CryptoHexHelpers.sha256Hex(gifBytes)
+        let saveRes = await ops.setPrivacyBackground(fileName: "猫猫动图.gif", data: gifBytes, sha256: gifSha, fitMode: "cover")
+        XCTAssertTrue(saveRes.ok)
+        XCTAssertTrue(saveRes.hasBackground)
+        XCTAssertEqual(saveRes.fileName, "猫猫动图.gif")
+        XCTAssertEqual(saveRes.mimeType, "image/gif")
+        XCTAssertEqual(saveRes.fitMode, "cover")
+        XCTAssertTrue(saveRes.isAnimated)
+        XCTAssertEqual(curtain.currentBackground?.mimeType, "image/gif")
+        XCTAssertEqual(curtain.currentBackground?.fitMode, "cover")
+
+        // Fit-mode-only hot update
+        let fitRes = await ops.setPrivacyBackground(fileName: "", data: Data(), sha256: CryptoHexHelpers.sha256Hex(Data()), fitMode: "contain")
+        XCTAssertTrue(fitRes.ok)
+        XCTAssertEqual(fitRes.fitMode, "contain")
+        XCTAssertEqual(curtain.currentBackground?.fitMode, "contain")
+
+        // Persisted across restart
+        let infoAfter = await ops.getPrivacyBackground()
+        XCTAssertTrue(infoAfter.hasBackground)
+        XCTAssertEqual(infoAfter.fitMode, "contain")
+        XCTAssertEqual(infoAfter.sha256, gifSha)
+
+        // Clear restores default pure black
+        let clearRes = await ops.clearPrivacyBackground()
+        XCTAssertTrue(clearRes.ok)
+        XCTAssertFalse(clearRes.hasBackground)
+        XCTAssertNil(curtain.currentBackground)
+        let infoCleared = await ops.getPrivacyBackground()
+        XCTAssertFalse(infoCleared.hasBackground)
+    }
 }

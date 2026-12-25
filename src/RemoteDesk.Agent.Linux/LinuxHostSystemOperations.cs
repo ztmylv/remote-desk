@@ -498,6 +498,9 @@ internal sealed class LinuxHostSystemOperations : IDisposable
     private readonly Action<string>? _logger;
     private readonly string? _sessionBridgeSocketOverride;
     private readonly string _displayStatePath;
+    private readonly LinuxPrivacyScreenController _privacyController;
+    private CancellationTokenSource? _bridgePrivacySyncCts;
+    private volatile bool _bridgePrivacyActive;
 
     private readonly SemaphoreSlim _bridgeLaunchLock = new(1, 1);
     private readonly SemaphoreSlim _displayOpLock = new(1, 1);
@@ -519,7 +522,8 @@ internal sealed class LinuxHostSystemOperations : IDisposable
         bool isSystemService,
         Action<string>? logger = null,
         string? sessionBridgeSocketOverride = null,
-        string? displayStatePathOverride = null)
+        string? displayStatePathOverride = null,
+        string? privacyStatePathOverride = null)
     {
         _isSystemService = isSystemService;
         _logger = logger;
@@ -527,10 +531,19 @@ internal sealed class LinuxHostSystemOperations : IDisposable
         _displayStatePath = string.IsNullOrWhiteSpace(displayStatePathOverride)
             ? DisplayOverrideStateStore.GetDefaultStatePath(AgentIpcConstants.GetProgramDataDirectory())
             : Path.GetFullPath(displayStatePathOverride);
+        _privacyController = new LinuxPrivacyScreenController(
+            statePathOverride: privacyStatePathOverride,
+            logger: logger,
+            onEmergencyDismissedAsync: isSystemService ? NotifyBridgeEmergencyPrivacyDismissAsync : null);
 
         if (!_isSystemService)
             HydrateDisplayOverrideFromStoreUnsafe();
     }
+
+    internal bool IsPrivacyEnabled => _privacyController.IsEnabled || _bridgePrivacyActive;
+
+    internal Task<bool> RecoverPersistedPrivacyStateAsync(CancellationToken ct = default) =>
+        _privacyController.RecoverLeftoverSnapshotAsync(ct);
 
     public AgentPeerFeatureHandlers CreatePeerFeatureHandlers() => new(
         GetClipboardAsync: GetClipboardAsync,
@@ -540,11 +553,25 @@ internal sealed class LinuxHostSystemOperations : IDisposable
         ApplyDisplayModeAsync: ApplyDisplayModeAsync,
         RestoreDisplayModeAsync: RestoreDisplayModeAsync,
         SetPrivacyScreenAsync: SetPrivacyScreenAsync,
-        ExecutePowerActionAsync: ExecutePowerActionAsync);
+        ExecutePowerActionAsync: ExecutePowerActionAsync,
+        GetPrivacyBackgroundAsync: GetPrivacyBackgroundAsync,
+        SetPrivacyBackgroundAsync: SetPrivacyBackgroundAsync,
+        ClearPrivacyBackgroundAsync: ClearPrivacyBackgroundAsync);
 
     public async Task CleanupOnStopAsync()
     {
         CancelPendingPowerAction();
+        StopBridgePrivacySyncMonitor();
+
+        try
+        {
+            using var privacyCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2500));
+            // Never spawn a new session bridge process during daemon shutdown.
+            await SetPrivacyScreenAsync(enabled: false, privacyCts.Token, allowSpawnBridge: false).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
 
         try
         {
@@ -563,6 +590,8 @@ internal sealed class LinuxHostSystemOperations : IDisposable
             return;
         _disposed = true;
         CancelPendingPowerAction();
+        StopBridgePrivacySyncMonitor();
+        _privacyController.Dispose();
         _bridgeLaunchLock.Dispose();
         _displayOpLock.Dispose();
     }
@@ -657,10 +686,13 @@ internal sealed class LinuxHostSystemOperations : IDisposable
             {
                 var dto = TryDeserializePayload<AgentDisplayStateDto>(resp.PayloadJson);
                 if (dto is not null)
-                    return dto;
+                {
+                    var effectivePrivacy = (dto.PrivacyEnabled == true) || _privacyController.IsEnabled;
+                    return dto with { PrivacyEnabled = effectivePrivacy };
+                }
             }
 
-            return new AgentDisplayStateDto(new DisplayModeInfo(1920, 1080, 60), [], false, null);
+            return new AgentDisplayStateDto(new DisplayModeInfo(1920, 1080, 60), [], false, null, PrivacyEnabled: _privacyController.IsEnabled);
         }
 
         return await GetLocalDisplayStateAsync(ct).ConfigureAwait(false);
@@ -703,11 +735,213 @@ internal sealed class LinuxHostSystemOperations : IDisposable
     }
 
     internal Task<AgentPrivacyResultDto> SetPrivacyScreenAsync(bool enabled, CancellationToken ct) =>
-        Task.FromResult(new AgentPrivacyResultDto(
+        SetPrivacyScreenAsync(enabled, ct, allowSpawnBridge: true, includeDdcAndBacklight: true);
+
+    internal async Task<AgentPrivacyResultDto> SetPrivacyScreenAsync(
+        bool enabled,
+        CancellationToken ct,
+        bool allowSpawnBridge,
+        bool includeDdcAndBacklight = true)
+    {
+        if (!_isSystemService)
+            return await _privacyController.SetPrivacyAsync(enabled, includeDdcAndBacklight: includeDdcAndBacklight, ct: ct).ConfigureAwait(false);
+
+        if (!enabled)
+        {
+            StopBridgePrivacySyncMonitor();
+
+            AgentPrivacyResultDto? bridgeRes = null;
+            if (_bridgePrivacyActive || allowSpawnBridge)
+            {
+                var resp = await SendToSessionBridgeAsync(
+                    new SessionBridgeRequest("privacy_set", JsonSerializer.Serialize(new AgentPrivacyRequestDto(false), JsonOptions)),
+                    ct,
+                    allowSpawn: false).ConfigureAwait(false);
+                if (resp.Ok)
+                    bridgeRes = TryDeserializePayload<AgentPrivacyResultDto>(resp.PayloadJson);
+            }
+            _bridgePrivacyActive = false;
+
+            var rootRes = await _privacyController.SetPrivacyAsync(false, ct: ct).ConfigureAwait(false);
+            return bridgeRes is { Ok: true } ? bridgeRes : rootRes;
+        }
+
+        // System service (root daemon) enable path:
+        // - On X11: forward X11-only xrandr brightness=0 & X11 hotkey watcher to user session bridge,
+        //   while root daemon exclusively controls /sys/class/backlight + ddcutil + root evdev Ctrl+Alt+End watcher.
+        // - On Wayland: root daemon directly controls /sys/class/backlight & ddcutil + evdev Ctrl+Alt+End watcher
+        //   (never forces DPMS off).
+        var activeSession = LinuxUserSessionDiscovery.DiscoverActiveUserSession();
+        var isWaylandSession = activeSession is not null &&
+            string.Equals(activeSession.SessionType, "wayland", StringComparison.OrdinalIgnoreCase);
+
+        if (isWaylandSession)
+        {
+            _bridgePrivacyActive = false;
+            return await _privacyController.SetPrivacyAsync(
+                enabled: true,
+                hardwareOnly: true,
+                includeDdcAndBacklight: true,
+                startEmergencyHotkey: true,
+                ct: ct).ConfigureAwait(false);
+        }
+
+        // X11 (or unknown session type): attempt session bridge X11-only xrandr first so root owns backlight/DDC exclusively.
+        var bridgeEnableResp = await SendToSessionBridgeAsync(
+            new SessionBridgeRequest("privacy_set_x11", JsonSerializer.Serialize(new AgentPrivacyRequestDto(true), JsonOptions)),
+            ct,
+            allowSpawn: allowSpawnBridge).ConfigureAwait(false);
+        var bridgedResult = TryDeserializePayload<AgentPrivacyResultDto>(bridgeEnableResp.PayloadJson);
+
+        if (bridgeEnableResp.Ok && bridgedResult is { Ok: true, Enabled: true })
+        {
+            _bridgePrivacyActive = true;
+            // Best-effort root hardware blackout (backlight + ddcutil) & evdev emergency hotkey.
+            // Failure here is non-fatal because X11 xrandr blackout is already active.
+            var hwSupplement = await _privacyController.SetPrivacyAsync(
+                enabled: true,
+                hardwareOnly: true,
+                includeDdcAndBacklight: true,
+                startEmergencyHotkey: true,
+                ct: ct).ConfigureAwait(false);
+
+            if (hwSupplement.Ok && hwSupplement.Enabled && !_privacyController.HasEvdevHotkeyWatcher)
+                StartBridgePrivacySyncMonitor();
+
+            return bridgedResult;
+        }
+
+        // If bridge explicitly reported Wayland no-backlight (e.g. loginctl unavailable and bridge detected Wayland),
+        // retry directly as root because root daemon has write access to /sys/class/backlight & /dev/i2c-*.
+        if (bridgedResult is { Error: LinuxPrivacyScreenController.WaylandNoBacklightError } || !bridgeEnableResp.Ok)
+        {
+            var rootHwResult = await _privacyController.SetPrivacyAsync(
+                enabled: true,
+                hardwareOnly: true,
+                includeDdcAndBacklight: true,
+                startEmergencyHotkey: true,
+                ct: ct).ConfigureAwait(false);
+
+            if (rootHwResult.Ok && rootHwResult.Enabled)
+            {
+                _bridgePrivacyActive = false;
+                return rootHwResult;
+            }
+
+            if (bridgedResult is not null)
+                return bridgedResult;
+
+            return rootHwResult;
+        }
+
+        return bridgedResult ?? new AgentPrivacyResultDto(
             Ok: false,
             Enabled: false,
-            Error: PrivacyUnsupportedError,
-            Message: PrivacyUnsupportedMessage));
+            Error: "BRIDGE_UNAVAILABLE",
+            Message: bridgeEnableResp.Error ?? "桌面交互会话桥接不可用，无法开启防窥黑屏。");
+    }
+
+    private async Task NotifyBridgeEmergencyPrivacyDismissAsync()
+    {
+        StopBridgePrivacySyncMonitor();
+        if (!_bridgePrivacyActive || _disposed)
+            return;
+
+        _bridgePrivacyActive = false;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2000));
+            _ = await SendToSessionBridgeAsync(
+                new SessionBridgeRequest("privacy_set", JsonSerializer.Serialize(new AgentPrivacyRequestDto(false), JsonOptions)),
+                cts.Token,
+                allowSpawn: false).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    private void StartBridgePrivacySyncMonitor()
+    {
+        StopBridgePrivacySyncMonitor();
+        var cts = new CancellationTokenSource();
+        _bridgePrivacySyncCts = cts;
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!token.IsCancellationRequested && !_disposed && _bridgePrivacyActive && _privacyController.IsEnabled)
+                {
+                    await Task.Delay(800, token).ConfigureAwait(false);
+                    var statusResp = await SendToSessionBridgeAsync(
+                        new SessionBridgeRequest("privacy_status"),
+                        token,
+                        allowSpawn: false).ConfigureAwait(false);
+                    var status = TryDeserializePayload<AgentPrivacyResultDto>(statusResp.PayloadJson);
+                    if (statusResp.Ok && status is { Enabled: false })
+                    {
+                        _bridgePrivacyActive = false;
+                        await _privacyController.SetPrivacyAsync(false, ct: CancellationToken.None).ConfigureAwait(false);
+                        return;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch
+            {
+            }
+        }, token);
+    }
+
+    private void StopBridgePrivacySyncMonitor()
+    {
+        var cts = Interlocked.Exchange(ref _bridgePrivacySyncCts, null);
+        try { cts?.Cancel(); } catch { }
+        try { cts?.Dispose(); } catch { }
+    }
+
+    internal Task<AgentPrivacyBackgroundInfoDto> GetPrivacyBackgroundAsync(CancellationToken ct)
+    {
+        _ = ct;
+        return Task.FromResult(new AgentPrivacyBackgroundInfoDto(
+            Supported: false,
+            HasBackground: false,
+            Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
+            Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage));
+    }
+
+    internal Task<AgentPrivacyBackgroundResultDto> SetPrivacyBackgroundAsync(
+        string fileName,
+        byte[] bytes,
+        string sha256,
+        string fitMode,
+        CancellationToken ct)
+    {
+        _ = fileName;
+        _ = bytes;
+        _ = sha256;
+        _ = fitMode;
+        _ = ct;
+        return Task.FromResult(new AgentPrivacyBackgroundResultDto(
+            Ok: false,
+            HasBackground: false,
+            Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
+            Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage));
+    }
+
+    internal Task<AgentPrivacyBackgroundResultDto> ClearPrivacyBackgroundAsync(CancellationToken ct)
+    {
+        _ = ct;
+        return Task.FromResult(new AgentPrivacyBackgroundResultDto(
+            Ok: false,
+            HasBackground: false,
+            Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
+            Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage));
+    }
 
     internal async Task<AgentPowerResultDto> ExecutePowerActionAsync(string action, CancellationToken ct)
     {
@@ -1061,7 +1295,8 @@ internal sealed class LinuxHostSystemOperations : IDisposable
                         parsed.CurrentMode,
                         parsed.SupportedModes,
                         _displayOverrideActive,
-                        _originalDisplayMode);
+                        _originalDisplayMode,
+                        PrivacyEnabled: _privacyController.IsEnabled);
                 }
             }
 
@@ -1069,7 +1304,8 @@ internal sealed class LinuxHostSystemOperations : IDisposable
                 new DisplayModeInfo(1920, 1080, 60),
                 [],
                 _displayOverrideActive,
-                _originalDisplayMode);
+                _originalDisplayMode,
+                PrivacyEnabled: _privacyController.IsEnabled);
         }
         finally
         {

@@ -76,6 +76,11 @@ internal sealed class LinuxSessionBridgeServer : IDisposable
         IsListening = true;
         if (_hostOps.ReloadPersistedDisplayState())
             _logger?.Invoke("Recovered persisted display override snapshot on session bridge startup.");
+        _ = Task.Run(async () =>
+        {
+            if (await _hostOps.RecoverPersistedPrivacyStateAsync().ConfigureAwait(false))
+                _logger?.Invoke("Recovered persisted privacy override snapshot on session bridge startup.");
+        });
         _acceptLoopTask = Task.Run(() => AcceptLoopAsync(socket, _cts.Token));
         _logger?.Invoke($"LinuxSessionBridgeServer listening on {_socketPath}.");
     }
@@ -259,7 +264,13 @@ internal sealed class LinuxSessionBridgeServer : IDisposable
                 var res = await _hostOps.RestoreDisplayModeAsync(ct).ConfigureAwait(false);
                 return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
             }
+            case "privacy_status":
+            {
+                var status = new AgentPrivacyResultDto(true, _hostOps.IsPrivacyEnabled);
+                return new SessionBridgeResponse(true, JsonSerializer.Serialize(status, JsonOptions));
+            }
             case "privacy_set":
+            case "privacy_set_x11":
             {
                 AgentPrivacyRequestDto? payload = null;
                 if (!string.IsNullOrWhiteSpace(req.PayloadJson))
@@ -276,7 +287,12 @@ internal sealed class LinuxSessionBridgeServer : IDisposable
                 if (payload is null)
                     return new SessionBridgeResponse(false, Error: "缺少防窥开关参数。");
 
-                var res = await _hostOps.SetPrivacyScreenAsync(payload.Enabled, ct).ConfigureAwait(false);
+                var includeHw = !string.Equals(req.Command, "privacy_set_x11", StringComparison.Ordinal);
+                var res = await _hostOps.SetPrivacyScreenAsync(
+                    payload.Enabled,
+                    ct,
+                    allowSpawnBridge: false,
+                    includeDdcAndBacklight: includeHw).ConfigureAwait(false);
                 return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
             }
             case "power_lock":

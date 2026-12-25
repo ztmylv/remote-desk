@@ -38,6 +38,7 @@ final class AgentRuntimeIntegrationTests: XCTestCase {
             privacyCurtain: MacPrivacyCurtainController(headlessMode: true),
             uploadDirectoryOverride: uploadDir,
             displayRestoreStateURL: tempDir.appendingPathComponent("display-restore.json"),
+            privacyBackgroundDirectoryOverride: tempDir.appendingPathComponent("privacy-bg", isDirectory: true),
             powerActionDelaySeconds: 2.0,
             isRootProvider: { false }
         )
@@ -202,7 +203,8 @@ final class AgentRuntimeIntegrationTests: XCTestCase {
             commandRunner: bridgePowerRunner,
             privacyCurtain: MacPrivacyCurtainController(headlessMode: true),
             uploadDirectoryOverride: bridgeUploadDir,
-            displayRestoreStateURL: tempDir.appendingPathComponent("bridge-display.json")
+            displayRestoreStateURL: tempDir.appendingPathComponent("bridge-display.json"),
+            privacyBackgroundDirectoryOverride: tempDir.appendingPathComponent("bridge-user-bg", isDirectory: true)
         )
 
         let bridge = MacSessionBridgeServer(socketPathOverride: bridgeSocket, hostOps: userHostOps)
@@ -220,6 +222,7 @@ final class AgentRuntimeIntegrationTests: XCTestCase {
             commandRunner: RecordingCommandRunner(),
             privacyCurtain: MacPrivacyCurtainController(headlessMode: true),
             displayRestoreStateURL: tempDir.appendingPathComponent("daemon-display.json"),
+            privacyBackgroundDirectoryOverride: tempDir.appendingPathComponent("bridge-daemon-bg", isDirectory: true),
             sessionBridgeSocketOverride: bridgeSocket
         )
 
@@ -244,6 +247,23 @@ final class AgentRuntimeIntegrationTests: XCTestCase {
         XCTAssertTrue(userHostOps.isPrivacyCurtainEnabled)
         let bridgedPrivacy = await daemonHostOps.getDisplayState()
         XCTAssertEqual(bridgedPrivacy.privacyEnabled, true)
+
+        // Custom privacy background forwarded across session bridge
+        let bgBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02])
+        let bgSha = CryptoHexHelpers.sha256Hex(bgBytes)
+        let bgSetRes = await daemonHostOps.setPrivacyBackground(fileName: "bridge-bg.png", data: bgBytes, sha256: bgSha, fitMode: "contain")
+        XCTAssertTrue(bgSetRes.ok, bgSetRes.message ?? "")
+        XCTAssertTrue(bgSetRes.hasBackground)
+        XCTAssertEqual(bgSetRes.fitMode, "contain")
+
+        let bgInfo = await daemonHostOps.getPrivacyBackground()
+        XCTAssertTrue(bgInfo.supported)
+        XCTAssertTrue(bgInfo.hasBackground)
+        XCTAssertEqual(bgInfo.fileName, "bridge-bg.png")
+
+        let bgClearRes = await daemonHostOps.clearPrivacyBackground()
+        XCTAssertTrue(bgClearRes.ok)
+        XCTAssertFalse(bgClearRes.hasBackground)
 
         // Power lock forwarded to user session
         let lockRes = await daemonHostOps.executePowerAction("lock")

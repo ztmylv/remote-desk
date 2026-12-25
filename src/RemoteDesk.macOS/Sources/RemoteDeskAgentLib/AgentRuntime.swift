@@ -134,6 +134,23 @@ public final class MacSessionBridgeServer: @unchecked Sendable {
             let res = await hostOps.setPrivacyScreen(enabled: payload.enabled)
             return encodeResult(ok: res.ok, value: res, error: res.message)
 
+        case "privacy_bg_get":
+            let info = await hostOps.getPrivacyBackground()
+            return encodeOk(info)
+
+        case "privacy_bg_set":
+            guard let json = req.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let payload = try? decoder.decode(AgentPrivacyBackgroundIpcSetPayload.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "防窥背景参数 JSON 无效。")
+            }
+            let res = await Self.applyPrivacyBackgroundFromIpcPayload(payload, hostOps: hostOps)
+            return encodeResult(ok: res.ok, value: res, error: res.message)
+
+        case "privacy_bg_clear":
+            let res = await hostOps.clearPrivacyBackground()
+            return encodeResult(ok: res.ok, value: res, error: res.message)
+
         case "power_lock":
             let res = await hostOps.executePowerAction("lock")
             return encodeResult(ok: res.ok, value: res, error: res.message)
@@ -154,6 +171,68 @@ public final class MacSessionBridgeServer: @unchecked Sendable {
     private func encodeResult<T: Encodable>(ok: Bool, value: T, error: String?) -> AgentIpcResponse {
         let json = (try? encoder.encode(value)).flatMap { String(data: $0, encoding: .utf8) }
         return AgentIpcResponse(ok: ok, payloadJson: json, error: ok ? nil : error)
+    }
+
+    internal static func applyPrivacyBackgroundFromIpcPayload(
+        _ payload: AgentPrivacyBackgroundIpcSetPayload,
+        hostOps: any HostSystemOperationsProtocol
+    ) async -> AgentPrivacyBackgroundResultDto {
+        let trimmedPath = payload.filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedPath.isEmpty {
+            return await hostOps.setPrivacyBackground(
+                fileName: "",
+                data: Data(),
+                sha256: CryptoHexHelpers.sha256Hex(Data()),
+                fitMode: payload.fitMode
+            )
+        }
+
+        let fileURL = URL(fileURLWithPath: trimmedPath)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: fileURL.path) else {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                fitMode: PrivacyBackgroundStore.normalizeFitMode(payload.fitMode),
+                error: "FILE_NOT_FOUND",
+                message: "找不到指定的防窥背景图片文件。"
+            )
+        }
+
+        do {
+            let attrs = try fm.attributesOfItem(atPath: fileURL.path)
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            guard size <= PrivacyBackgroundStore.maxFileSizeBytes else {
+                return AgentPrivacyBackgroundResultDto(
+                    ok: false,
+                    hasBackground: false,
+                    fitMode: PrivacyBackgroundStore.normalizeFitMode(payload.fitMode),
+                    error: PrivacyBackgroundStore.errorFileTooLarge,
+                    message: "防窥背景文件不能超过 20 MB。"
+                )
+            }
+            let bytes = try Data(contentsOf: fileURL)
+            let sha = (payload.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? payload.sha256!
+                : CryptoHexHelpers.sha256Hex(bytes)
+            let name = payload.fileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? fileURL.lastPathComponent
+                : payload.fileName
+            return await hostOps.setPrivacyBackground(
+                fileName: name,
+                data: bytes,
+                sha256: sha,
+                fitMode: payload.fitMode
+            )
+        } catch {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                fitMode: PrivacyBackgroundStore.normalizeFitMode(payload.fitMode),
+                error: "IO_ERROR",
+                message: "读取防窥背景图片失败：\(error.localizedDescription)"
+            )
+        }
     }
 }
 
@@ -549,6 +628,25 @@ public final class AgentRuntime: @unchecked Sendable {
             log("Received reset_session_locks command via IPC (hadIncoming=\(hadIncoming)).")
             await runHostSessionEndedCleanup(reason: "reset_session_locks")
             return AgentIpcResponse(ok: true)
+
+        case .getPrivacyBackground:
+            let info = await hostOps.getPrivacyBackground()
+            return encodeOk(info)
+
+        case .setPrivacyBackground:
+            guard let json = request.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let payload = try? decoder.decode(AgentPrivacyBackgroundIpcSetPayload.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "防窥背景载荷 JSON 无效或缺失。")
+            }
+            let res = await MacSessionBridgeServer.applyPrivacyBackgroundFromIpcPayload(payload, hostOps: hostOps)
+            let resJson = (try? encoder.encode(res)).flatMap { String(data: $0, encoding: .utf8) }
+            return AgentIpcResponse(ok: res.ok, payloadJson: resJson, error: res.ok ? nil : res.message)
+
+        case .clearPrivacyBackground:
+            let res = await hostOps.clearPrivacyBackground()
+            let resJson = (try? encoder.encode(res)).flatMap { String(data: $0, encoding: .utf8) }
+            return AgentIpcResponse(ok: res.ok, payloadJson: resJson, error: res.ok ? nil : res.message)
 
         case .stopSelf:
             log("Received graceful stop_self command via IPC.")

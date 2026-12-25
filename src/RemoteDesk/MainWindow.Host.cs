@@ -4,16 +4,22 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using Microsoft.Win32;
 using RemoteDesk.UI;
+using Path = System.IO.Path;
 
 namespace RemoteDesk;
 
 public partial class MainWindow
 {
     private bool isSyncingSecurityPinToggle;
+    private bool isSyncingHostPrivacyBgUi;
     private bool? lastDaemonSunshineRunningAsSystem;
     private int hostDaemonPrivilegeRefreshInFlight;
+    private string? lastHostPrivacyBgPreviewKey;
 
     private void RefreshHostAndNetworkInfo()
     {
@@ -225,6 +231,7 @@ public partial class MainWindow
         }
 
         RefreshDaemonServiceUi();
+        RefreshHostPrivacyBackgroundUi();
 
         var (daemonInstalled, daemonRunning) = OperatingSystem.IsWindows()
             ? WindowsServiceInstaller.GetServiceStatus()
@@ -712,5 +719,296 @@ public partial class MainWindow
         text.Text = label;
         badge.SetResourceReference(Border.BackgroundProperty, backgroundKey);
         text.SetResourceReference(TextBlock.ForegroundProperty, foregroundKey);
+    }
+
+    private void RefreshHostPrivacyBackgroundUi()
+    {
+        if (!OperatingSystem.IsWindows() || HostPrivacyBgCard is null)
+            return;
+
+        var active = WindowsPrivacyBackgroundHelper.LoadActiveItem();
+        isSyncingHostPrivacyBgUi = true;
+        try
+        {
+            if (active is null)
+            {
+                lastHostPrivacyBgPreviewKey = null;
+                HostPrivacyBgPreviewImage.Source = null;
+                HostPrivacyBgEmptyLabel.Visibility = Visibility.Visible;
+                HostPrivacyBgFileNameText.Text = "未设置自定义防窥背景（开启防窥时显示纯黑遮罩）";
+                HostPrivacyBgMetaText.Text = "支持 PNG、JPEG、BMP、WebP 与 GIF 动图（最大 20 MB）；多显示器每屏独立铺满，防窥开启中更换可即时生效。";
+                HostPrivacyBgFitCoverRadio.IsChecked = true;
+                HostPrivacyBgFitContainRadio.IsChecked = false;
+                ClearHostPrivacyBgButton.IsEnabled = false;
+                SetHostBadge(HostPrivacyBgBadge, HostPrivacyBgBadgeText, "默认纯黑", "SurfaceSubtle", "Muted");
+                return;
+            }
+
+            var meta = active.Metadata;
+            var isContain = string.Equals(meta.FitMode, PrivacyBackgroundConstants.FitModeContain, StringComparison.OrdinalIgnoreCase);
+            HostPrivacyBgFitCoverRadio.IsChecked = !isContain;
+            HostPrivacyBgFitContainRadio.IsChecked = isContain;
+            HostPrivacyBgPreviewImage.Stretch = isContain ? Stretch.Uniform : Stretch.UniformToFill;
+            HostPrivacyBgEmptyLabel.Visibility = Visibility.Collapsed;
+            ClearHostPrivacyBgButton.IsEnabled = true;
+
+            var formatLabel = FormatPrivacyBgMime(meta.MimeType, meta.IsAnimated);
+            var sizeLabel = FormatBytesHuman(meta.SizeBytes);
+            HostPrivacyBgFileNameText.Text = meta.FileName;
+            HostPrivacyBgMetaText.Text = $"{formatLabel} · {sizeLabel} · 填充模式：{(isContain ? "完整居中" : "铺满裁剪")}（控制端开启防窥时自动显示）";
+            SetHostBadge(
+                HostPrivacyBgBadge,
+                HostPrivacyBgBadgeText,
+                meta.IsAnimated ? "GIF 动图" : "自定义图片",
+                "ReadySoft",
+                "Ready");
+
+            var previewKey = $"{meta.Sha256}:{active.FilePath}";
+            if (!string.Equals(lastHostPrivacyBgPreviewKey, previewKey, StringComparison.Ordinal))
+            {
+                HostPrivacyBgPreviewImage.Source = TryLoadHostPrivacyThumbnail(active.FilePath);
+                lastHostPrivacyBgPreviewKey = previewKey;
+            }
+        }
+        finally
+        {
+            isSyncingHostPrivacyBgUi = false;
+        }
+    }
+
+    private async void UploadHostPrivacyBackgroundClicked(object sender, RoutedEventArgs e)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择防窥背景图片或 GIF 动图",
+            Filter = "图片与动图 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif",
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+        if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FileName))
+            return;
+
+        var sourcePath = dialog.FileName;
+        var fi = new FileInfo(sourcePath);
+        if (fi.Length <= 0)
+        {
+            ShowStatus("所选图片文件为空，请重新选择。", warning: true);
+            return;
+        }
+
+        if (fi.Length > PrivacyBackgroundConstants.MaxFileSizeBytes)
+        {
+            ShowStatus("防窥背景图片不能超过 20 MB，请压缩后重试。", warning: true);
+            return;
+        }
+
+        try
+        {
+            var header = new byte[12];
+            int read;
+            await using (var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                read = await fs.ReadAsync(header);
+            if (!PrivacyBackgroundStore.TryDetectFormat(header.AsSpan(0, read), out _))
+            {
+                ShowStatus("不支持的图片格式，仅支持 PNG、JPEG、BMP、WebP 与 GIF。", warning: true);
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"无法读取所选文件：{ex.Message}", warning: true);
+            return;
+        }
+
+        var fitMode = HostPrivacyBgFitContainRadio.IsChecked == true
+            ? PrivacyBackgroundConstants.FitModeContain
+            : PrivacyBackgroundConstants.FitModeCover;
+
+        UploadHostPrivacyBgButton.IsEnabled = false;
+        ClearHostPrivacyBgButton.IsEnabled = false;
+        string? stagedTemp = null;
+        try
+        {
+            AgentPrivacyBackgroundResultDto result;
+            if (WindowsServiceInstaller.GetServiceStatus().Running)
+            {
+                // Stage to local temp so LocalSystem can read even if the source is on a mapped network drive.
+                stagedTemp = Path.Combine(Path.GetTempPath(), $"rd-privacy-bg-{Guid.NewGuid():N}{fi.Extension}");
+                File.Copy(sourcePath, stagedTemp, overwrite: true);
+                result = await AgentIpcClient.SetPrivacyBackgroundAsync(stagedTemp, fi.Name, fitMode);
+            }
+            else if (localHostPeerHost is not null)
+            {
+                result = await localHostPeerHost.SetPrivacyBackgroundFromFileAsync(sourcePath, fi.Name, fitMode);
+            }
+            else
+            {
+                result = WindowsPrivacyBackgroundHelper.SaveFromFile(sourcePath, fi.Name, fitMode, expectedSha256: null, preferProgramData: false);
+                if (result.Ok)
+                    await NotifyLocalSessionBridgePrivacyReloadAsync(cleared: false);
+            }
+
+            RefreshHostPrivacyBackgroundUi();
+            ShowStatus(
+                result.Message ?? (result.Ok ? "已保存自定义防窥背景。" : "保存防窥背景失败。"),
+                warning: !result.Ok);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"保存防窥背景失败：{ex.Message}", warning: true);
+        }
+        finally
+        {
+            if (stagedTemp is not null && File.Exists(stagedTemp))
+            {
+                try { File.Delete(stagedTemp); } catch { }
+            }
+            UploadHostPrivacyBgButton.IsEnabled = true;
+            RefreshHostPrivacyBackgroundUi();
+        }
+    }
+
+    private async void HostPrivacyBgFitModeChanged(object sender, RoutedEventArgs e)
+    {
+        if (isSyncingHostPrivacyBgUi || !OperatingSystem.IsWindows())
+            return;
+
+        var fitMode = HostPrivacyBgFitContainRadio.IsChecked == true
+            ? PrivacyBackgroundConstants.FitModeContain
+            : PrivacyBackgroundConstants.FitModeCover;
+
+        HostPrivacyBgPreviewImage.Stretch = fitMode == PrivacyBackgroundConstants.FitModeContain
+            ? Stretch.Uniform
+            : Stretch.UniformToFill;
+
+        if (WindowsPrivacyBackgroundHelper.LoadActiveItem() is null)
+            return;
+
+        AgentPrivacyBackgroundResultDto result;
+        if (WindowsServiceInstaller.GetServiceStatus().Running)
+        {
+            result = await AgentIpcClient.UpdatePrivacyBackgroundFitModeAsync(fitMode);
+        }
+        else if (localHostPeerHost is not null)
+        {
+            result = await localHostPeerHost.UpdatePrivacyBackgroundFitModeAsync(fitMode);
+        }
+        else
+        {
+            result = WindowsPrivacyBackgroundHelper.UpdateFitMode(fitMode, preferProgramData: false);
+            if (result.Ok)
+                await NotifyLocalSessionBridgePrivacyReloadAsync(cleared: false);
+        }
+
+        RefreshHostPrivacyBackgroundUi();
+        ShowStatus(result.Message ?? (result.Ok ? "已更新防窥背景填充模式。" : "更新填充模式失败。"), warning: !result.Ok);
+    }
+
+    private async void ClearHostPrivacyBackgroundClicked(object sender, RoutedEventArgs e)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        ClearHostPrivacyBgButton.IsEnabled = false;
+        try
+        {
+            AgentPrivacyBackgroundResultDto result;
+            if (WindowsServiceInstaller.GetServiceStatus().Running)
+            {
+                result = await AgentIpcClient.ClearPrivacyBackgroundAsync();
+            }
+            else if (localHostPeerHost is not null)
+            {
+                result = await localHostPeerHost.ClearPrivacyBackgroundAsync();
+            }
+            else
+            {
+                result = WindowsPrivacyBackgroundHelper.ClearAll();
+                if (result.Ok)
+                    await NotifyLocalSessionBridgePrivacyReloadAsync(cleared: true);
+            }
+
+            RefreshHostPrivacyBackgroundUi();
+            ShowStatus(result.Message ?? (result.Ok ? "已恢复默认纯黑防窥背景。" : "清除防窥背景失败。"), warning: !result.Ok);
+        }
+        finally
+        {
+            RefreshHostPrivacyBackgroundUi();
+        }
+    }
+
+    private static async Task NotifyLocalSessionBridgePrivacyReloadAsync(bool cleared)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var jsonOptions = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+            var req = cleared
+                ? new SessionBridgeRequest("privacy_bg_clear", System.Text.Json.JsonSerializer.Serialize(new PrivacyBackgroundIpcClearPayload(ReloadOnly: true), jsonOptions))
+                : new SessionBridgeRequest("privacy_bg_set", System.Text.Json.JsonSerializer.Serialize(new PrivacyBackgroundIpcSetPayload(ReloadOnly: true), jsonOptions));
+            await SessionBridgePipe.TrySendAsync(AgentIpcConstants.SessionBridgePipeName, req, cts.Token);
+        }
+        catch
+        {
+        }
+    }
+
+    private static ImageSource? TryLoadHostPrivacyThumbnail(string filePath)
+    {
+        try
+        {
+            var bytes = File.ReadAllBytes(filePath);
+            using var ms = new MemoryStream(bytes, writable: false);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+            bmp.DecodePixelWidth = 320;
+            bmp.StreamSource = ms;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            try
+            {
+                var bytes = File.ReadAllBytes(filePath);
+                using var ms = new MemoryStream(bytes, writable: false);
+                var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                if (decoder.Frames.Count == 0)
+                    return null;
+                var frame = decoder.Frames[0];
+                if (frame.CanFreeze)
+                    frame.Freeze();
+                return frame;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    private static string FormatPrivacyBgMime(string? mime, bool isAnimated) => mime?.ToLowerInvariant() switch
+    {
+        "image/png" => "PNG",
+        "image/jpeg" => "JPEG",
+        "image/bmp" => "BMP",
+        "image/webp" => "WebP",
+        "image/gif" => isAnimated ? "GIF 动图" : "GIF",
+        _ => "图片",
+    };
+
+    private static string FormatBytesHuman(long bytes)
+    {
+        if (bytes < 1024)
+            return $"{bytes} B";
+        if (bytes < 1024 * 1024)
+            return $"{bytes / 1024.0:0.0} KB";
+        return $"{bytes / (1024.0 * 1024.0):0.00} MB";
     }
 }

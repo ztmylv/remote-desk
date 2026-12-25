@@ -420,6 +420,7 @@ internal sealed class AgentHmacAuth
     public const string HeaderSignature = "X-RD-Signature";
     public const string HeaderFileSha256 = "X-RD-File-Sha256";
     public const string HeaderFileName = "X-RD-File-Name";
+    public const string HeaderPrivacyFit = "X-RD-Privacy-Fit";
     private const long MaxClockSkewSeconds = 60;
 
     private readonly ConcurrentDictionary<string, long> _seenNonces = new(StringComparer.Ordinal);

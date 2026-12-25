@@ -52,6 +52,7 @@ internal sealed class AgentDaemonRuntime : IDisposable
     {
         Directory.CreateDirectory(AgentIpcConstants.GetProgramDataDirectory());
         Directory.CreateDirectory(Path.GetDirectoryName(AgentIpcConstants.GetAgentLogPath())!);
+        WindowsPrivacyBackgroundHelper.EnsureSharedDirectoryReady();
         Log($"AgentDaemonRuntime starting (systemService={_isSystemService}).");
 
         _cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
@@ -609,6 +610,54 @@ internal sealed class AgentDaemonRuntime : IDisposable
                 _sessionTracker.ForceResetAll();
                 await CleanupHostSessionResourcesAsync("ipc_reset_session_locks", ct).ConfigureAwait(false);
                 return new AgentIpcResponse(true);
+            }
+            case "privacy_bg_get":
+            {
+                var info = await _hostOps.GetPrivacyBackgroundAsync(ct).ConfigureAwait(false);
+                return new AgentIpcResponse(true, JsonSerializer.Serialize(info, IpcJsonOptions));
+            }
+            case "privacy_bg_set":
+            {
+                PrivacyBackgroundIpcSetPayload? payload;
+                try
+                {
+                    payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                        ? null
+                        : JsonSerializer.Deserialize<PrivacyBackgroundIpcSetPayload>(req.PayloadJson, IpcJsonOptions);
+                }
+                catch (JsonException)
+                {
+                    return new AgentIpcResponse(false, null, "防窥背景载荷 JSON 无效。");
+                }
+
+                if (payload is null)
+                    return new AgentIpcResponse(false, null, "缺少防窥背景参数。");
+
+                AgentPrivacyBackgroundResultDto res;
+                if (!string.IsNullOrWhiteSpace(payload.SourceFilePath))
+                {
+                    res = await _hostOps.SetPrivacyBackgroundFromFileAsync(
+                        payload.SourceFilePath,
+                        payload.FileName,
+                        payload.FitMode,
+                        payload.Sha256,
+                        ct).ConfigureAwait(false);
+                }
+                else if (!string.IsNullOrWhiteSpace(payload.FitMode))
+                {
+                    res = await _hostOps.UpdatePrivacyBackgroundFitModeAsync(payload.FitMode, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    res = new AgentPrivacyBackgroundResultDto(false, false, Error: "INVALID_REQUEST", Message: "缺少防窥背景图片路径或填充模式。");
+                }
+
+                return new AgentIpcResponse(res.Ok, JsonSerializer.Serialize(res, IpcJsonOptions), res.Message);
+            }
+            case "privacy_bg_clear":
+            {
+                var res = await _hostOps.ClearPrivacyBackgroundAsync(ct).ConfigureAwait(false);
+                return new AgentIpcResponse(res.Ok, JsonSerializer.Serialize(res, IpcJsonOptions), res.Message);
             }
             case "stop_self":
             {

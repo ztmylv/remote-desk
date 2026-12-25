@@ -273,4 +273,113 @@ final class AgentPeerLoopbackTests: XCTestCase {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: uploadDir.path)) ?? []
         XCTAssertTrue(files.isEmpty, "Temp files should be cleaned up, found: \(files)")
     }
+
+    func testAgentPeerPrivacyBackgroundHttpEndpointsRoundtrip() async throws {
+        let authKey = "privacy-bg-loopback-key"
+        let bgDir = tempDir.appendingPathComponent("PeerPrivacyBg", isDirectory: true)
+        let store = PrivacyBackgroundStore(directory: bgDir)
+
+        let handlers = AgentPeerFeatureHandlers(
+            getPrivacyBackground: { store.getInfo() },
+            setPrivacyBackground: { fileName, data, sha256, fitMode in
+                if data.isEmpty {
+                    return store.updateFitMode(fitMode)
+                }
+                return store.save(fileName: fileName, data: data, declaredSha256: sha256, fitMode: fitMode).result
+            },
+            clearPrivacyBackground: { store.clear() }
+        )
+
+        let server = AgentPeerServer(
+            getState: {
+                AgentPeerServerState(deviceKey: "mac-bg", hostname: "mac", sunshineReady: true, agentAuthKey: authKey)
+            },
+            submitPinCallback: { _, _, _ in (true, "ok", nil) },
+            featureHandlers: handlers
+        )
+        try server.start(bindHost: "127.0.0.1", port: 0)
+        defer { server.stop() }
+
+        let port = server.boundPort
+        let client = AgentPeerClient()
+
+        // 1. Initial GET returns supported=true, hasBackground=false
+        let (ok0, info0, err0) = await client.getPrivacyBackground(targetHost: "127.0.0.1", agentPort: port, agentAuthKey: authKey)
+        XCTAssertTrue(ok0, err0 ?? "")
+        XCTAssertEqual(info0?.supported, true)
+        XCTAssertEqual(info0?.hasBackground, false)
+
+        // 2. POST valid PNG with UTF-8 filename & contain fitMode
+        let pngBytes = Data([
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        ])
+        let setRes = await client.setPrivacyBackground(
+            targetHost: "127.0.0.1",
+            agentPort: port,
+            agentAuthKey: authKey,
+            fileName: "防窥壁纸.png",
+            data: pngBytes,
+            fitMode: "contain"
+        )
+        XCTAssertTrue(setRes.ok, setRes.message ?? "")
+        XCTAssertTrue(setRes.hasBackground)
+        XCTAssertEqual(setRes.fileName, "防窥壁纸.png")
+        XCTAssertEqual(setRes.mimeType, "image/png")
+        XCTAssertEqual(setRes.fitMode, "contain")
+        XCTAssertEqual(setRes.sizeBytes, Int64(pngBytes.count))
+        XCTAssertEqual(setRes.sha256, CryptoHexHelpers.sha256Hex(pngBytes))
+
+        // 3. POST fit-mode-only update switches contain -> cover
+        let fitRes = await client.setPrivacyBackgroundFitMode(
+            targetHost: "127.0.0.1",
+            agentPort: port,
+            agentAuthKey: authKey,
+            fitMode: "cover"
+        )
+        XCTAssertTrue(fitRes.ok, fitRes.message ?? "")
+        XCTAssertEqual(fitRes.fitMode, "cover")
+
+        let (ok1, info1, _) = await client.getPrivacyBackground(targetHost: "127.0.0.1", agentPort: port, agentAuthKey: authKey)
+        XCTAssertTrue(ok1)
+        XCTAssertEqual(info1?.hasBackground, true)
+        XCTAssertEqual(info1?.fitMode, "cover")
+        XCTAssertEqual(info1?.fileName, "防窥壁纸.png")
+
+        // 4. DELETE clears custom background
+        let delRes = await client.clearPrivacyBackground(targetHost: "127.0.0.1", agentPort: port, agentAuthKey: authKey)
+        XCTAssertTrue(delRes.ok, delRes.message ?? "")
+        XCTAssertFalse(delRes.hasBackground)
+
+        let (ok2, info2, _) = await client.getPrivacyBackground(targetHost: "127.0.0.1", agentPort: port, agentAuthKey: authKey)
+        XCTAssertTrue(ok2)
+        XCTAssertEqual(info2?.hasBackground, false)
+    }
+
+    func testNetworkHelpContentIsCompleteAndNonEmpty() {
+        XCTAssertEqual(
+            NetworkHelpContent.fullAliyunGuideURL,
+            "https://github.com/zhengbaiyang/remote-desk/blob/main/docs/aliyun-server-guide.md"
+        )
+        XCTAssertEqual(NetworkHelpContent.tutorialSteps.count, 4)
+        XCTAssertEqual(NetworkHelpContent.prompts.count, 2)
+
+        let allStepText = NetworkHelpContent.tutorialSteps
+            .map { $0.title + " " + $0.summary + " " + $0.highlights.joined(separator: " ") }
+            .joined(separator: "\n")
+        XCTAssertTrue(allStepText.contains("11020"))
+        XCTAssertTrue(allStepText.contains("11010"))
+        XCTAssertTrue(allStepText.contains("11011"))
+        XCTAssertTrue(allStepText.contains("server/deploy.sh"))
+
+        XCTAssertFalse(NetworkHelpContent.existingServerDeployTitle.isEmpty)
+        XCTAssertFalse(NetworkHelpContent.existingServerDeployPrompt.isEmpty)
+        XCTAssertTrue(NetworkHelpContent.existingServerDeployPrompt.contains("SYNC_INVITE_CODE"))
+        XCTAssertTrue(NetworkHelpContent.existingServerDeployPrompt.contains("/api/v1/health"))
+
+        XCTAssertFalse(NetworkHelpContent.zeroToHeroAliyunTitle.isEmpty)
+        XCTAssertFalse(NetworkHelpContent.zeroToHeroAliyunPrompt.isEmpty)
+        XCTAssertTrue(NetworkHelpContent.zeroToHeroAliyunPrompt.contains("300"))
+        XCTAssertTrue(NetworkHelpContent.zeroToHeroAliyunPrompt.contains("11020"))
+    }
 }

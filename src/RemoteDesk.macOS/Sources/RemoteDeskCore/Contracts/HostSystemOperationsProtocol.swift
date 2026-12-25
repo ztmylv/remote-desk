@@ -11,6 +11,9 @@ public protocol HostSystemOperationsProtocol: AnyObject, Sendable {
     func applyDisplayMode(_ request: AgentDisplayApplyRequestDto) async -> AgentDisplayApplyResultDto
     func restoreDisplayMode() async -> AgentDisplayApplyResultDto
     func setPrivacyScreen(enabled: Bool) async -> AgentPrivacyResultDto
+    func getPrivacyBackground() async -> AgentPrivacyBackgroundInfoDto
+    func setPrivacyBackground(fileName: String, data: Data, sha256: String, fitMode: String) async -> AgentPrivacyBackgroundResultDto
+    func clearPrivacyBackground() async -> AgentPrivacyBackgroundResultDto
     func executePowerAction(_ action: String) async -> AgentPowerResultDto
     func detectGpuEncoders() -> [GpuEncoderInfo]
     func checkPermissions() -> MacPermissionStatus
@@ -18,6 +21,34 @@ public protocol HostSystemOperationsProtocol: AnyObject, Sendable {
 }
 
 public extension HostSystemOperationsProtocol {
+    func getPrivacyBackground() async -> AgentPrivacyBackgroundInfoDto {
+        AgentPrivacyBackgroundInfoDto(
+            supported: false,
+            hasBackground: false,
+            error: "NOT_IMPLEMENTED",
+            message: "当前节点不支持自定义防窥背景。"
+        )
+    }
+
+    func setPrivacyBackground(fileName: String, data: Data, sha256: String, fitMode: String) async -> AgentPrivacyBackgroundResultDto {
+        AgentPrivacyBackgroundResultDto(
+            ok: false,
+            hasBackground: false,
+            fitMode: PrivacyBackgroundStore.normalizeFitMode(fitMode),
+            error: "NOT_IMPLEMENTED",
+            message: "当前节点不支持自定义防窥背景。"
+        )
+    }
+
+    func clearPrivacyBackground() async -> AgentPrivacyBackgroundResultDto {
+        AgentPrivacyBackgroundResultDto(
+            ok: false,
+            hasBackground: false,
+            error: "NOT_IMPLEMENTED",
+            message: "当前节点不支持自定义防窥背景。"
+        )
+    }
+
     func createPeerFeatureHandlers(onSessionEnded: (@Sendable (String) async -> Void)? = nil) -> AgentPeerFeatureHandlers {
         AgentPeerFeatureHandlers(
             getClipboard: { [weak self] in
@@ -65,6 +96,24 @@ public extension HostSystemOperationsProtocol {
                     return AgentPrivacyResultDto(ok: false, enabled: false, error: "UNAVAILABLE", message: "宿主服务不可用。")
                 }
                 return await self.setPrivacyScreen(enabled: enabled)
+            },
+            getPrivacyBackground: { [weak self] in
+                guard let self else {
+                    return AgentPrivacyBackgroundInfoDto(supported: false, hasBackground: false, error: "UNAVAILABLE", message: "宿主服务不可用。")
+                }
+                return await self.getPrivacyBackground()
+            },
+            setPrivacyBackground: { [weak self] fileName, data, sha256, fitMode in
+                guard let self else {
+                    return AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, fitMode: fitMode, error: "UNAVAILABLE", message: "宿主服务不可用。")
+                }
+                return await self.setPrivacyBackground(fileName: fileName, data: data, sha256: sha256, fitMode: fitMode)
+            },
+            clearPrivacyBackground: { [weak self] in
+                guard let self else {
+                    return AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, error: "UNAVAILABLE", message: "宿主服务不可用。")
+                }
+                return await self.clearPrivacyBackground()
             },
             executePowerAction: { [weak self] action in
                 guard let self else {

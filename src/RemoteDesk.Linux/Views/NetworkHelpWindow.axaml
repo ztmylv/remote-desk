@@ -1,0 +1,147 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="RemoteDesk.Linux.Views.NetworkHelpWindow"
+        Title="自建组网帮助与 AI 一键部署"
+        Width="860"
+        Height="740"
+        MinWidth="700"
+        MinHeight="560"
+        WindowStartupLocation="CenterOwner"
+        Icon="avares://remotedesk/Assets/remotedesk.png">
+    <Grid RowDefinitions="Auto,*,Auto" Margin="22,18,22,18">
+        <!-- Header -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
+            <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,12,0">
+                <TextBlock x:Name="DialogTitleText" Text="自建组网帮助与 AI 一键部署" FontSize="19" FontWeight="Bold" />
+                <TextBlock x:Name="DialogSubtitleText" FontSize="12.5" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+            <Button Grid.Column="1"
+                    x:Name="OpenAliyunGuideButton"
+                    Classes="quiet"
+                    VerticalAlignment="Top"
+                    Padding="12,8"
+                    Content="打开完整阿里云教程"
+                    Click="OpenAliyunGuideClicked" />
+        </Grid>
+
+        <!-- Main Scrollable Body -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
+            <StackPanel Spacing="14">
+                <!-- Tutorial Steps Card -->
+                <Border Classes="card">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="四步快速自建私有组网与账号同步节点" FontSize="15" FontWeight="SemiBold" />
+                        <ItemsControl x:Name="TutorialStepsList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Classes="card-subtle" Margin="0,0,0,8" Padding="12,10">
+                                        <Grid ColumnDefinitions="Auto,*">
+                                            <Border Grid.Column="0"
+                                                    Width="26" Height="26"
+                                                    CornerRadius="13"
+                                                    Background="{DynamicResource AccentSoft}"
+                                                    VerticalAlignment="Top"
+                                                    Margin="0,1,12,0">
+                                                <TextBlock Text="{Binding StepNumber}"
+                                                           Foreground="{DynamicResource Accent}"
+                                                           FontSize="12.5"
+                                                           FontWeight="Bold"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Spacing="4">
+                                                <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding Summary}" FontSize="12" Classes="muted" TextWrapping="Wrap" />
+                                                <Border IsVisible="{Binding HasDetail}"
+                                                        Background="{DynamicResource SurfaceSubtle}"
+                                                        BorderBrush="{DynamicResource Line}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="8"
+                                                        Padding="10,6"
+                                                        Margin="0,2,0,0">
+                                                    <TextBlock Text="{Binding CommandOrDetail}"
+                                                               FontFamily="JetBrains Mono, Cascadia Mono, Ubuntu Mono, monospace"
+                                                               FontSize="11.5"
+                                                               TextWrapping="Wrap" />
+                                                </Border>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- AI Agent Dual-Scenario Prompt Card -->
+                <Border Classes="card">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="AI Agent 一键部署 / 手把手带教提示词" FontSize="15" FontWeight="SemiBold" />
+                                <TextBlock Text="复制后直接发给 Codex / Claude Code / OpenCode / Cursor / 通义千问等 AI 助手" FontSize="12" Classes="muted" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Border Grid.Column="1" Background="{DynamicResource SurfaceSubtle}" CornerRadius="10" Padding="3" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="2">
+                                    <Button x:Name="ScenarioExistingBtn"
+                                            Classes="seg-btn"
+                                            Tag="Selected"
+                                            Content="已有服务器 · 一键托管部署"
+                                            Click="SelectExistingScenarioClicked" />
+                                    <Button x:Name="ScenarioZeroHeroBtn"
+                                            Classes="seg-btn"
+                                            Content="从零开始 · 阿里云 300 元券带教"
+                                            Click="SelectZeroHeroScenarioClicked" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <TextBlock x:Name="ScenarioSubtitleText" FontSize="12" Classes="muted" TextWrapping="Wrap" />
+
+                        <TextBox x:Name="PromptPreviewBox"
+                                 IsReadOnly="True"
+                                 AcceptsReturn="True"
+                                 TextWrapping="Wrap"
+                                 Height="210"
+                                 FontFamily="JetBrains Mono, Cascadia Mono, Ubuntu Mono, monospace"
+                                 FontSize="12"
+                                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
+
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Button Grid.Column="0"
+                                    x:Name="CopyPromptButton"
+                                    Classes="primary"
+                                    Padding="16,9"
+                                    Content="一键复制提示词"
+                                    Click="CopyPromptClicked" />
+                            <Border Grid.Column="2"
+                                    x:Name="CopyFeedbackBadge"
+                                    IsVisible="False"
+                                    Classes="badge"
+                                    Background="{DynamicResource ReadySoft}"
+                                    VerticalAlignment="Center">
+                                <TextBlock x:Name="CopyFeedbackText"
+                                           Text="已复制到剪贴板"
+                                           Foreground="{DynamicResource Ready}"
+                                           FontSize="12"
+                                           FontWeight="SemiBold" />
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Footer -->
+        <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,14,0,0">
+            <TextBlock Grid.Column="0"
+                       x:Name="FooterHintText"
+                       Text="提示：部署完成后请务必备份服务器上的 server/.env 与 server/data/sync/ 目录。"
+                       FontSize="11.5"
+                       Classes="muted"
+                       VerticalAlignment="Center"
+                       TextWrapping="Wrap" />
+            <Button Grid.Column="1" Classes="quiet" Padding="18,8" Content="关闭" Click="CloseClicked" />
+        </Grid>
+    </Grid>
+</Window>

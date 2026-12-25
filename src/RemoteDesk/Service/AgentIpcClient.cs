@@ -112,6 +112,97 @@ internal static class AgentIpcClient
         return resp.Ok;
     }
 
+    public static async Task<AgentPrivacyBackgroundInfoDto?> TryGetPrivacyBackgroundAsync(CancellationToken ct = default)
+    {
+        var resp = await SendAsync(new AgentIpcRequest("privacy_bg_get"), ct).ConfigureAwait(false);
+        if (!resp.Ok || string.IsNullOrWhiteSpace(resp.PayloadJson))
+            return null;
+
+        try
+        {
+            return JsonSerializer.Deserialize<AgentPrivacyBackgroundInfoDto>(resp.PayloadJson, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static async Task<AgentPrivacyBackgroundResultDto> SetPrivacyBackgroundAsync(
+        string sourceFilePath,
+        string? fileName,
+        string fitMode,
+        CancellationToken ct = default)
+    {
+        var payload = new PrivacyBackgroundIpcSetPayload(
+            SourceFilePath: sourceFilePath,
+            FileName: fileName,
+            FitMode: fitMode);
+        var resp = await SendAsync(
+            new AgentIpcRequest("privacy_bg_set", JsonSerializer.Serialize(payload, JsonOptions)),
+            ct,
+            TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(resp.PayloadJson))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<AgentPrivacyBackgroundResultDto>(resp.PayloadJson, JsonOptions);
+                if (parsed is not null)
+                    return parsed;
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return new AgentPrivacyBackgroundResultDto(resp.Ok, false, Error: resp.Ok ? null : "IPC_ERROR", Message: resp.Error);
+    }
+
+    public static async Task<AgentPrivacyBackgroundResultDto> UpdatePrivacyBackgroundFitModeAsync(
+        string fitMode,
+        CancellationToken ct = default)
+    {
+        var payload = new PrivacyBackgroundIpcSetPayload(FitMode: fitMode);
+        var resp = await SendAsync(
+            new AgentIpcRequest("privacy_bg_set", JsonSerializer.Serialize(payload, JsonOptions)),
+            ct).ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(resp.PayloadJson))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<AgentPrivacyBackgroundResultDto>(resp.PayloadJson, JsonOptions);
+                if (parsed is not null)
+                    return parsed;
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return new AgentPrivacyBackgroundResultDto(resp.Ok, false, Error: resp.Ok ? null : "IPC_ERROR", Message: resp.Error);
+    }
+
+    public static async Task<AgentPrivacyBackgroundResultDto> ClearPrivacyBackgroundAsync(CancellationToken ct = default)
+    {
+        var resp = await SendAsync(new AgentIpcRequest("privacy_bg_clear"), ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(resp.PayloadJson))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<AgentPrivacyBackgroundResultDto>(resp.PayloadJson, JsonOptions);
+                if (parsed is not null)
+                    return parsed;
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return new AgentPrivacyBackgroundResultDto(resp.Ok, false, Error: resp.Ok ? null : "IPC_ERROR", Message: resp.Error);
+    }
+
     public static async Task<bool> TryRequestServiceStopAsync(CancellationToken ct = default)
     {
         var resp = await SendAsync(new AgentIpcRequest("stop_self"), ct).ConfigureAwait(false);

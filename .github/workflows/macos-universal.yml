@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Override release version (optional, e.g. 2.2.8)'
+        description: 'Override release version (optional, e.g. 2.2.9)'
         required: false
         default: ''
 
@@ -48,7 +48,7 @@ jobs:
           fi
           ver="${ver#v}"
           if [[ -z "$ver" ]]; then
-            ver="2.2.8"
+            ver="2.2.9"
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "Resolved macOS build version: $ver"

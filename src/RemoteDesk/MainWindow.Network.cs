@@ -651,10 +651,21 @@ public partial class MainWindow
             CopyTextToClipboard(currentEasyTierVirtualIpv4, "虚拟 IPv4");
     }
 
-    private void OpenAliyunGuideClicked(object sender, RoutedEventArgs e)
+    private void OpenNetworkHelpClicked(object sender, RoutedEventArgs e)
+    {
+        var dialog = new NetworkHelpDialog(settings.UseDarkTheme, OpenAliyunGuideExternal)
+        {
+            Owner = this,
+        };
+        dialog.ShowDialog();
+    }
+
+    private void OpenAliyunGuideClicked(object sender, RoutedEventArgs e) => OpenNetworkHelpClicked(sender, e);
+
+    private void OpenAliyunGuideExternal()
     {
         var localGuidePath = FindLocalAliyunGuidePath();
-        var target = localGuidePath ?? $"https://github.com/{GetEffectiveUpdateRepository()}/blob/main/docs/aliyun-server-guide.md";
+        var target = localGuidePath ?? NetworkHelpContent.FullAliyunGuideUrl;
 
         try
         {

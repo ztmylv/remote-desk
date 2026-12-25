@@ -344,7 +344,9 @@ try
         .Concat(LinuxSupportChecks.CreateTests(location))
         .Concat(SunshinePrivilegePolicyChecks.CreateTests(location))
         .Concat(SessionLockAndDisplayRestoreChecks.CreateTests(location))
-        .Concat(PrivacyCursorSuppressionChecks.CreateTests());
+        .Concat(PrivacyCursorSuppressionChecks.CreateTests())
+        .Concat(PrivacyBackgroundAndHelpChecks.CreateTests(location))
+        .Concat(LinuxPrivacyScreenChecks.CreateTests(location));
 
     var failed = 0;
     foreach (var (name, run) in allTests)

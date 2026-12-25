@@ -28,7 +28,10 @@ internal sealed record AgentPeerFeatureHandlers(
     Func<CancellationToken, Task<AgentDisplayApplyResultDto>>? RestoreDisplayModeAsync = null,
     Func<bool, CancellationToken, Task<AgentPrivacyResultDto>>? SetPrivacyScreenAsync = null,
     Func<string, CancellationToken, Task<AgentPowerResultDto>>? ExecutePowerActionAsync = null,
-    Func<string, CancellationToken, Task>? OnSessionEndedAsync = null);
+    Func<string, CancellationToken, Task>? OnSessionEndedAsync = null,
+    Func<CancellationToken, Task<AgentPrivacyBackgroundInfoDto>>? GetPrivacyBackgroundAsync = null,
+    Func<string, byte[], string, string, CancellationToken, Task<AgentPrivacyBackgroundResultDto>>? SetPrivacyBackgroundAsync = null,
+    Func<CancellationToken, Task<AgentPrivacyBackgroundResultDto>>? ClearPrivacyBackgroundAsync = null);
 
 internal sealed class AgentPeerServer : IDisposable
 {
@@ -216,6 +219,12 @@ internal sealed class AgentPeerServer : IDisposable
         if (method == "POST" && path == "/agent/v1/files/upload")
         {
             await HandleFileUploadAsync(stream, headers, state, path, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "POST" && path == "/agent/v1/privacy/background")
+        {
+            await HandlePrivacyBackgroundUploadAsync(stream, headers, state, path, ct).ConfigureAwait(false);
             return;
         }
 
@@ -452,6 +461,43 @@ internal sealed class AgentPeerServer : IDisposable
             return;
         }
 
+        if (method == "GET" && path == "/agent/v1/privacy/background")
+        {
+            if (_featureHandlers.GetPrivacyBackgroundAsync is null)
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    501,
+                    "Not Implemented",
+                    new AgentPrivacyBackgroundInfoDto(false, false, Error: "NOT_IMPLEMENTED", Message: "当前节点不支持自定义防窥背景。"),
+                    effectiveCt).ConfigureAwait(false);
+                return;
+            }
+
+            var info = await _featureHandlers.GetPrivacyBackgroundAsync(effectiveCt).ConfigureAwait(false);
+            await WriteJsonResponseAsync(stream, 200, "OK", info, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "DELETE" && path == "/agent/v1/privacy/background")
+        {
+            if (_featureHandlers.ClearPrivacyBackgroundAsync is null)
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    501,
+                    "Not Implemented",
+                    new AgentPrivacyBackgroundResultDto(false, false, Error: "NOT_IMPLEMENTED", Message: "当前节点不支持自定义防窥背景。"),
+                    effectiveCt).ConfigureAwait(false);
+                return;
+            }
+
+            var res = await _featureHandlers.ClearPrivacyBackgroundAsync(effectiveCt).ConfigureAwait(false);
+            var (code, reason) = MapPrivacyBackgroundStatusCode(res);
+            await WriteJsonResponseAsync(stream, code, reason, res, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
         if (method == "POST" && path == "/agent/v1/power")
         {
             var req = TryDeserialize<AgentPowerRequestDto>(body);
@@ -648,6 +694,145 @@ internal sealed class AgentPeerServer : IDisposable
                 try { File.Delete(tempPath); } catch { }
             }
         }
+    }
+
+    private async Task HandlePrivacyBackgroundUploadAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        AgentPeerServerState state,
+        string path,
+        CancellationToken ct)
+    {
+        using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        uploadCts.CancelAfter(UploadTimeout);
+        var uploadCt = uploadCts.Token;
+
+        if (!headers.TryGetValue("Content-Length", out var rawLen) ||
+            !long.TryParse(rawLen, NumberStyles.Integer, CultureInfo.InvariantCulture, out var contentLength) ||
+            contentLength < 0)
+        {
+            await WriteJsonResponseAsync(stream, 400, "Bad Request", new AgentPrivacyBackgroundResultDto(false, false, Error: "INVALID_LENGTH", Message: "缺少有效的 Content-Length 请求头。"), uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (contentLength > PrivacyBackgroundConstants.MaxFileSizeBytes)
+        {
+            await WriteJsonResponseAsync(stream, 413, "Payload Too Large", new AgentPrivacyBackgroundResultDto(false, false, Error: PrivacyBackgroundConstants.ErrorFileTooLarge, Message: "防窥背景图片不能超过 20 MB。"), uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (!headers.TryGetValue(AgentHmacAuth.HeaderFileSha256, out var rawDeclaredSha256))
+        {
+            await WriteJsonResponseAsync(stream, 400, "Bad Request", new AgentPrivacyBackgroundResultDto(false, false, Error: "MISSING_FILE_HEADERS", Message: "缺少 SHA-256 校验头。"), uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        var declaredSha256 = rawDeclaredSha256.Trim().ToLowerInvariant();
+        if (declaredSha256.Length != 64 || !declaredSha256.All(char.IsAsciiHexDigitLower))
+        {
+            await WriteJsonResponseAsync(stream, 400, "Bad Request", new AgentPrivacyBackgroundResultDto(false, false, Error: "INVALID_SHA256", Message: "SHA-256 摘要格式无效。"), uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        var hasFitHeader = headers.TryGetValue(AgentHmacAuth.HeaderPrivacyFit, out var rawFit) && !string.IsNullOrWhiteSpace(rawFit);
+        if (!PrivacyBackgroundStore.TryNormalizeFitMode(rawFit, out var fitMode))
+        {
+            await WriteJsonResponseAsync(stream, 400, "Bad Request", new AgentPrivacyBackgroundResultDto(false, false, Error: PrivacyBackgroundConstants.ErrorInvalidFitMode, Message: "填充模式无效，仅支持 cover 或 contain。"), uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        string sanitizedName = "";
+        if (headers.TryGetValue(AgentHmacAuth.HeaderFileName, out var encodedName) && !string.IsNullOrWhiteSpace(encodedName))
+        {
+            try
+            {
+                var decodedName = DecodeFileNameHeader(encodedName);
+                sanitizedName = FileTransferPathHelper.SanitizeFileName(decodedName);
+            }
+            catch (Exception ex) when (ex is FormatException or ArgumentException or UriFormatException)
+            {
+                await WriteJsonResponseAsync(stream, 400, "Bad Request", new AgentPrivacyBackgroundResultDto(false, false, Error: "INVALID_FILENAME", Message: "文件名编码或路径格式无效。"), uploadCt).ConfigureAwait(false);
+                return;
+            }
+        }
+        else if (!(contentLength == 0 && hasFitHeader))
+        {
+            await WriteJsonResponseAsync(stream, 400, "Bad Request", new AgentPrivacyBackgroundResultDto(false, false, Error: "MISSING_FILE_HEADERS", Message: "缺少文件名校验头。"), uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (!TryVerifySignature(headers, state.AgentAuthKey, "POST", path, declaredSha256, body: null))
+        {
+            await WriteJsonResponseAsync(stream, 401, "Unauthorized", new AgentPrivacyBackgroundResultDto(false, false, Error: "INVALID_SIGNATURE", Message: "防窥背景上传签名校验失败。"), uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (_featureHandlers.SetPrivacyBackgroundAsync is null)
+        {
+            await WriteJsonResponseAsync(stream, 501, "Not Implemented", new AgentPrivacyBackgroundResultDto(false, false, Error: "NOT_IMPLEMENTED", Message: "当前节点不支持自定义防窥背景。"), uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        var totalBytes = (int)contentLength;
+        var payload = totalBytes > 0 ? new byte[totalBytes] : [];
+        using var hasher = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var offset = 0;
+        while (offset < totalBytes)
+        {
+            var chunk = Math.Min(64 * 1024, totalBytes - offset);
+            var read = await stream.ReadAsync(payload.AsMemory(offset, chunk), uploadCt).ConfigureAwait(false);
+            if (read == 0)
+            {
+                await WriteJsonResponseAsync(stream, 400, "Bad Request", new AgentPrivacyBackgroundResultDto(false, false, Error: "INCOMPLETE_BODY", Message: "防窥背景传输中断，接收字节数不足。"), uploadCt).ConfigureAwait(false);
+                return;
+            }
+
+            hasher.AppendData(payload, offset, read);
+            offset += read;
+        }
+
+        var actualShaBytes = hasher.GetHashAndReset();
+        var expectedShaBytes = Convert.FromHexString(declaredSha256);
+        if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(actualShaBytes, expectedShaBytes))
+        {
+            await WriteJsonResponseAsync(stream, 400, "Bad Request", new AgentPrivacyBackgroundResultDto(false, false, Error: "CHECKSUM_MISMATCH", Message: "防窥背景 SHA-256 校验不一致。"), uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        var actualShaHex = Convert.ToHexString(actualShaBytes).ToLowerInvariant();
+        var res = await _featureHandlers.SetPrivacyBackgroundAsync(sanitizedName, payload, actualShaHex, fitMode, uploadCt).ConfigureAwait(false);
+        var (statusCode, reasonPhrase) = MapPrivacyBackgroundStatusCode(res);
+        await WriteJsonResponseAsync(stream, statusCode, reasonPhrase, res, uploadCt).ConfigureAwait(false);
+    }
+
+    private static string DecodeFileNameHeader(string rawValue)
+    {
+        var trimmed = rawValue.Trim();
+        try
+        {
+            var bytes = Convert.FromBase64String(trimmed);
+            var decoded = Encoding.UTF8.GetString(bytes);
+            if (!string.IsNullOrWhiteSpace(decoded) && !decoded.Contains('\uFFFD'))
+                return decoded;
+        }
+        catch (FormatException)
+        {
+        }
+
+        return Uri.UnescapeDataString(trimmed);
+    }
+
+    private static (int StatusCode, string ReasonPhrase) MapPrivacyBackgroundStatusCode(AgentPrivacyBackgroundResultDto res)
+    {
+        if (res.Ok)
+            return (200, "OK");
+
+        return res.Error switch
+        {
+            PrivacyBackgroundConstants.ErrorLinuxUnsupported or "NOT_IMPLEMENTED" => (501, "Not Implemented"),
+            PrivacyBackgroundConstants.ErrorFileTooLarge => (413, "Payload Too Large"),
+            _ => (400, "Bad Request"),
+        };
     }
 
     private bool TryVerifySignature(

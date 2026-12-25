@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import RemoteDeskCore
 
 public struct NetworkAccountView: View {
@@ -6,6 +7,7 @@ public struct NetworkAccountView: View {
     @Environment(\.palette) private var palette
 
     @State private var isManualEasyTierExpanded: Bool = false
+    @State private var showNetworkHelpSheet: Bool = false
 
     public var onSwitchToDevicesTab: (() -> Void)?
 
@@ -25,6 +27,19 @@ public struct NetworkAccountView: View {
         }
         .navigationTitle("网络与账号")
         .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showNetworkHelpSheet = true
+                } label: {
+                    Label("组网帮助", systemImage: "questionmark.circle")
+                }
+            }
+        }
+        .sheet(isPresented: $showNetworkHelpSheet) {
+            IOSNetworkHelpSheet()
+                .environment(\.palette, palette)
+        }
         .sheet(item: $vm.pendingTlsMismatchPrompt) { prompt in
             TofuTlsMismatchSheet(prompt: prompt)
                 .environmentObject(vm)
@@ -77,7 +92,23 @@ public struct NetworkAccountView: View {
                 loggedOutRows
             }
         } header: {
-            Text("账号云同步")
+            HStack {
+                Text("账号云同步")
+                Spacer()
+                Button {
+                    showNetworkHelpSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "questionmark.circle")
+                            .imageScale(.small)
+                        Text("组网帮助")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .textCase(nil)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(palette.accent)
+            }
         } footer: {
             if let fb = vm.syncAccountFeedback, !fb.isEmpty {
                 Text(fb)
@@ -534,5 +565,223 @@ private struct TofuTlsMismatchSheet: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - iOS Self-Hosted Networking Help & AI Agent Prompts Sheet
+
+private struct IOSNetworkHelpSheet: View {
+    @Environment(\.palette) private var palette
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    @State private var selectedPromptId: String = NetworkHelpContent.existingServerPromptId
+    @State private var copiedPromptId: String?
+    @State private var copiedDeployCommand: Bool = false
+    @State private var feedbackResetTask: Task<Void, Never>?
+
+    private var selectedPrompt: NetworkHelpPromptItem {
+        NetworkHelpContent.prompts.first(where: { $0.id == selectedPromptId })
+            ?? NetworkHelpContent.prompts[0]
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Header Intro & External Aliyun Guide Link
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(NetworkHelpContent.guideSubtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.muted)
+
+                        HStack(spacing: 8) {
+                            RDStatusBadge("11020/TCP", tone: .accent)
+                            RDStatusBadge("11010/TCP+UDP", tone: .ready)
+                            RDStatusBadge("11011/TCP", tone: .purple)
+                        }
+
+                        if let guideURL = URL(string: NetworkHelpContent.fullAliyunGuideURL) {
+                            Button {
+                                openURL(guideURL)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "safari")
+                                        .imageScale(.small)
+                                    Text("打开完整阿里云保姆级教程")
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .rdGlassButton(tint: palette.accent)
+                            .controlSize(.regular)
+                        }
+                    }
+                    .rdContentCard()
+
+                    // Step-by-Step Self-Hosted Tutorial
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("四步完成自建组网")
+                            .font(.headline)
+                            .foregroundStyle(palette.ink)
+
+                        ForEach(NetworkHelpContent.tutorialSteps) { step in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Text(step.numberText)
+                                        .font(.caption.weight(.bold).monospaced())
+                                        .foregroundStyle(palette.accent)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(RoundedRectangle(cornerRadius: 6).fill(palette.accentSoft))
+                                    Text(step.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(palette.ink)
+                                }
+
+                                Text(step.summary)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.muted)
+
+                                ForEach(step.highlights, id: \.self) { point in
+                                    HStack(alignment: .top, spacing: 6) {
+                                        Text("•")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(palette.accent)
+                                        Text(point)
+                                            .font(.caption)
+                                            .foregroundStyle(palette.ink)
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(palette.elevatedBackground)
+                            )
+                        }
+
+                        // Deploy Command Copy Card
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("一键部署命令")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.muted)
+                            Text(NetworkHelpContent.deployCommand)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(palette.ink)
+                                .textSelection(.enabled)
+                            Button {
+                                UIPasteboard.general.string = NetworkHelpContent.deployCommand
+                                copiedDeployCommand = true
+                                scheduleFeedbackReset()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: copiedDeployCommand ? "checkmark" : "doc.on.doc")
+                                        .imageScale(.small)
+                                    Text(copiedDeployCommand ? "已复制部署命令" : "复制部署命令")
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .rdGlassButton(tint: copiedDeployCommand ? palette.ready : palette.accent)
+                            .controlSize(.small)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(palette.elevatedBackground)
+                        )
+                    }
+                    .rdContentCard()
+
+                    // Dual AI Agent Prompts
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("AI Agent 提示词（一键复制）")
+                            .font(.headline)
+                            .foregroundStyle(palette.ink)
+
+                        Text("复制后发送给 Claude Code / Codex / Cursor / 通义 / ChatGPT 等任意 AI 助手即可全程托管或手把手带教。")
+                            .font(.caption)
+                            .foregroundStyle(palette.muted)
+
+                        Picker("AI 提示词场景", selection: $selectedPromptId) {
+                            ForEach(NetworkHelpContent.prompts) { item in
+                                Text(item.title).tag(item.id)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text(selectedPrompt.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(palette.muted)
+
+                        ScrollView {
+                            Text(selectedPrompt.prompt)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(palette.ink)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                        }
+                        .frame(minHeight: 180, maxHeight: 240)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(palette.elevatedBackground)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(palette.line, lineWidth: 0.5)
+                        )
+
+                        let isCopied = (copiedPromptId == selectedPrompt.id)
+                        Button {
+                            UIPasteboard.general.string = selectedPrompt.prompt
+                            copiedPromptId = selectedPrompt.id
+                            scheduleFeedbackReset()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc.fill")
+                                    .imageScale(.small)
+                                Text(isCopied ? "已复制提示词到剪贴板" : "一键复制提示词")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .rdGlassProminentButton(tint: isCopied ? palette.ready : palette.accent)
+                        .controlSize(.regular)
+                    }
+                    .rdContentCard()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .background(palette.groupedBackground)
+            .navigationTitle("组网帮助")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .onDisappear {
+            feedbackResetTask?.cancel()
+        }
+    }
+
+    private func scheduleFeedbackReset() {
+        feedbackResetTask?.cancel()
+        feedbackResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            guard !Task.isCancelled else { return }
+            copiedPromptId = nil
+            copiedDeployCommand = false
+        }
     }
 }

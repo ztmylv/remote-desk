@@ -158,6 +158,7 @@ public final class AgentHmacAuth: @unchecked Sendable {
     public static let headerSignature = "X-RD-Signature"
     public static let headerFileSha256 = "X-RD-File-Sha256"
     public static let headerFileName = "X-RD-File-Name"
+    public static let headerPrivacyFit = "X-RD-Privacy-Fit"
     public static let maxClockSkewSeconds: Int64 = 60
 
     private let lock = NSLock()

@@ -48,6 +48,24 @@ internal sealed class LocalHostPeerHost : IDisposable
         await CleanupHostSessionResourcesAsync("local_force_reset", ct).ConfigureAwait(false);
     }
 
+    public Task<AgentPrivacyBackgroundInfoDto> GetPrivacyBackgroundAsync(CancellationToken ct = default) =>
+        _hostOps.GetPrivacyBackgroundAsync(ct);
+
+    public Task<AgentPrivacyBackgroundResultDto> SetPrivacyBackgroundFromFileAsync(
+        string sourceFilePath,
+        string? fileName,
+        string? fitMode,
+        CancellationToken ct = default) =>
+        _hostOps.SetPrivacyBackgroundFromFileAsync(sourceFilePath, fileName, fitMode, expectedSha256: null, ct);
+
+    public Task<AgentPrivacyBackgroundResultDto> UpdatePrivacyBackgroundFitModeAsync(
+        string fitMode,
+        CancellationToken ct = default) =>
+        _hostOps.UpdatePrivacyBackgroundFitModeAsync(fitMode, ct);
+
+    public Task<AgentPrivacyBackgroundResultDto> ClearPrivacyBackgroundAsync(CancellationToken ct = default) =>
+        _hostOps.ClearPrivacyBackgroundAsync(ct);
+
     public void Reconcile(
         bool shouldRun,
         string deviceKey,

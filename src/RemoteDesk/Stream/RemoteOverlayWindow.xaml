@@ -239,6 +239,12 @@
                             Style="{StaticResource OverlayBtn}"
                             Margin="0,0,5,0"
                             Click="PrivacyClicked" />
+                    <Button x:Name="FsPrivacyBgBtn"
+                            Content="防窥背景"
+                            Style="{StaticResource OverlayBtn}"
+                            Margin="0,0,5,0"
+                            ToolTip="上传被控端自定义防窥背景（图片 / GIF）或恢复默认纯黑"
+                            Click="PrivacyBgClicked" />
                     <Button x:Name="FsHotkeysBtn"
                             Content="热键/电源"
                             Style="{StaticResource OverlayBtn}"

@@ -190,6 +190,12 @@ public partial class MainWindow
         SyncAccountFeedback.IsVisible = false;
     }
 
+    private async void OpenNetworkHelpClicked(object? sender, RoutedEventArgs e)
+    {
+        var dialog = new NetworkHelpWindow();
+        await dialog.ShowDialog(this);
+    }
+
     private async void SyncAuthSubmitClicked(object? sender, RoutedEventArgs e)
     {
         if (isAccountBusy)

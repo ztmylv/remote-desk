@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/ztmylv/remote-desk/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.2.8-0ea5e9?labelColor=203445&style=flat-square" alt="Latest Release v2.2.8" />
+    <img src="https://img.shields.io/badge/Release-v2.2.9-0ea5e9?labelColor=203445&style=flat-square" alt="Latest Release v2.2.9" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0284c7?labelColor=203445&style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-38bdf8?labelColor=203445&style=flat-square&logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
@@ -52,12 +52,15 @@
 ## v2.2 重磅更新
 
 > [!IMPORTANT]
-> **[RemoteDesk v2.2.8](https://github.com/ztmylv/remote-desk/releases/tag/v2.2.8) · 修复选路切换后回退局域网与 EasyTier UDP 多线程优化**
+> **[RemoteDesk v2.2.9](https://github.com/ztmylv/remote-desk/releases/tag/v2.2.9) · Ubuntu 显示层防窥、自定义防窥背景与五端「组网帮助」**
 >
-> - **修复切换路由模式后误回退局域网**：强制中转模式下不再探测或回退局域网直连（链路不可达时给出明确提示）；低延迟优先模式优先探测虚拟 IP / 建立隧道，仅在失败后回退局域网；切换模式时增加同模式防重与多阶段节点自动刷新（`600ms`–`6s`），连接前也会主动刷新未缓存节点。
-> - **EasyTier UDP 默认协议与桌面多线程转发**：桌面端默认启用 `--default-protocol udp --multi-thread`，移动端 `no_tun` 默认启用 `default_protocol = "udp"`，减少队头阻塞并降低跨网中转延迟。守护服务指纹升级后会自动重启旧实例应用新参数。
+> - **Ubuntu 显示层防窥修复**：X11 下通过 `xrandr --brightness 0`（并尽力叠加笔记本 `/sys/class/backlight` 与外接显示器 `ddcutil`）实现本地黑屏且远控串流不受影响；Wayland 下使用硬件背光与 `ddcutil`（无可控设备时安全拒绝，绝不强制 DPMS 导致画面冻结）；支持本机 **`Ctrl+Alt+End`** 紧急解除与崩溃恢复自动还原亮度。
+> - **自定义防窥背景（图片 / GIF 动图）**：Windows 与 macOS 被控端支持本地配置及桌面控制端（Windows / macOS / Ubuntu）远程上传自定义防窥背景，支持静态图（PNG / JPG / BMP / WebP）与 **GIF 动图**（≤ 20 MB）、多显示器按屏独立渲染、`铺满裁剪 (Cover)` / `完整居中 (Contain)` 模式切换、防窥开启期间无闪烁热更新及恢复默认纯黑。
+> - **五端应用内「组网帮助」与双 AI Agent 提示词**：Windows / macOS / Ubuntu / iOS / Android 五端「网络节点 / 网络与账号」页均新增「组网帮助」入口，内置 4 步自建组网教程、完整阿里云指南直达与双场景 AI Agent 提示词（「已有服务器 · 一键托管部署」/「从零开始 · 阿里云 300 元券带教」），支持一键复制。
 >
 > **此前版本**
+>
+> - **`v2.2.8` 修复选路切换后回退局域网与 EasyTier UDP 多线程优化**：强制中转不再探测或回退局域网直连，低延迟优先先探测虚拟 IP；桌面端 EasyTier 默认启用 `--default-protocol udp --multi-thread`，移动端 `no_tun` 默认使用 `udp`，降低中转延迟与队头阻塞。
 >
 > - **`v2.2.7` 五端 EasyTier 三模式选路切换**：在「网络节点 / 网络与账号」主面板新增 **自动直连优先** / **低延迟优先（自动切中转）** / **强制中转**，跨端统一 `routeMode` 配置字段并建议控制端与被控端两端同时开启。
 >
@@ -110,7 +113,7 @@
 | **控屏内核与集成度** | 仅作为外部启动器，另弹窗打开第三方软件，无移动端统一内核 | **内置原生 `StreamCore` 硬解内核**（Windows D3D11VA / Apple VideoToolbox + Metal / Linux VA-API / Android `AMediaCodec`），连接、解码与键鼠全在主程序内完成 |
 | **交互与多端体验** | Moonlight 默认全屏锁鼠，日常办公易迷失焦点 | **窗口 / 全屏随时切换 + 四边贴合悬浮胶囊**：桌面「办公自由 / 游戏锁鼠」双模式，移动端「平板触控 / 触控板」统一手势引擎、iOS 应用内灵动岛模式与类 UU 快捷功能键盘面板 |
 | **组网、VPN 与配对** | 手输 IP/ID/密钥，需开浏览器输 PIN，移动端易与现有 VPN 冲突 | **账号云同步 + 免配置组网**：邀请码隔离防蹭网，桌面守护服务自动托管虚拟网卡，移动端 `no_tun` 免 VPN 跨网，零 PIN 静默配对 |
-| **协同办公与隐私** | 传文件、剪贴板、分辨率与物理防窥割裂分散 | **内网安全通道一体集成**：双向剪贴板、200 MB 流式快传、三端持久化分辨率自动还原与 Windows/macOS 物理防窥黑屏（Windows 自动隐藏被控端本地物理鼠标光标） |
+| **协同办公与隐私** | 传文件、剪贴板、分辨率与物理防窥割裂分散 | **内网安全通道一体集成**：双向剪贴板、200 MB 流式快传、三端持久化分辨率自动还原与 Windows / macOS / Ubuntu 物理防窥黑屏（Windows/macOS 支持自定义图片与 GIF 动图背景） |
 
 ---
 
@@ -131,11 +134,12 @@
 - **移动端防窥（v2.2.6）**。在 Android 或 iOS 上从同一账号的同步设备列表连接 Windows 或 macOS 电脑，展开悬浮胶囊，点「防窥」即可开启或关闭电脑物理屏幕的遮罩。电脑本地解除后，点「刷新」只会查询状态。旧版被控端可能显示「待确认」，此时请勿假定屏幕已遮挡。
 - **Windows 会话刷新**。窗口和全屏工具栏的「刷新」会释放卡住的按键和鼠标按钮、请求新画面并同步会话状态。新版 Windows 被控端还会返回实际防窥状态。
 - **防窥待确认（v2.2.5）**。当被控端暂时无法确认遮罩状态时，点击「防窥待确认」或「刷新」只会重新查询防窥状态。确认之前，请勿假定物理屏幕已经遮挡。
-- **物理防窥黑屏与远程电源**：Windows（`WDA_EXCLUDEFROMCAPTURE`）与 macOS（`NSWindow.sharingType = .none`）支持被控端物理屏幕全黑防窥而远控画面完全清晰；Windows `v2.2.3` 新增防窥硬件光标抑制守卫，防窥开启时自动隐藏被控端本地物理鼠标光标，解除防窥、被控端本地按 `Ctrl+Alt+End` 紧急退出或异常退出后可靠恢复；支持远程锁屏、二次确认重启与关机。
+- **物理防窥黑屏、自定义背景与远程电源**：Windows（`WDA_EXCLUDEFROMCAPTURE`）、macOS（`NSWindow.sharingType = .none`）与 Ubuntu（`v2.2.9` 显示层调光：X11 `xrandr --brightness 0` + 背光/`ddcutil`，Wayland 背光/`ddcutil` 安全回退）均支持被控端物理黑屏防窥而远控画面完全清晰；Windows/macOS 被控端额外支持 ≤ 20 MB 的 PNG/JPG/BMP/WebP 静态图与 **GIF 动图**自定义防窥背景（每屏独立 `Cover`/`Contain` 渲染，支持本机设置与桌面控制端远程上传及热更新）；Windows 防窥时自动隐藏本地物理鼠标光标，解除防窥、被控端本地按 `Ctrl+Alt+End` 紧急退出或异常退出后可靠恢复；支持远程锁屏、二次确认重启与关机。
 
 ### 4. 零配置云同步与跨网组网
 - **Android 与 Windows 配对（v2.2.6）**。Android 使用原有客户端证书为每次 Sunshine HTTPS 请求重新握手，避免恢复 TLS 会话时出现 `TLSV1_ALERT_INTERNAL_ERROR`。Windows 提交 PIN 后会等待更久，收到完整回执即可返回。若提示结果待确认，请先在手机上检查配对状态，避免重复提交 PIN。
 - **Android 配对修复（v2.2.5）**。修复了连接 Sunshine 2026 时自动配对卡住、配对后再次连接无响应的问题。若 HTTPS 探测超时，客户端会提示重试，保留现有配对。
+- **应用内「组网帮助」与双 AI Agent 提示词（v2.2.9）**：五端「网络节点 / 网络与账号」均内置「组网帮助」弹窗，整合 4 步自建服务器教程、端口说明及双场景 AI Agent 一键复制提示词（支持直接把提示词发给 AI 助手托管部署或带教使用阿里云 300 元学生券开服）。
 - 配套零依赖 Python 同步后端（[`server/sync/`](server/sync/)，Docker 内存上限仅 128 MB）与 **邀请码注册机制**，为每个账号生成独立隔离的 EasyTier 虚拟子网名称、密钥与固定虚拟 IPv4（`10.126.126.2..254`），中继白名单彻底防蹭网；服务端 TLS 握手独立运行于工作线程并具备超时保护，同时自动过滤纯控制端移动设备。
 - 桌面端通过轻量系统守护服务（Windows `RemoteDeskAgent` / macOS `launchd` / Ubuntu `systemd`）永久托管 EasyTier 虚拟网卡与 Sunshine 被控进程，支持开机未登录/锁屏在线、远程点击 UAC 与零 PIN 静默配对（可选被控端独立安全密码）。
 - 移动端内置 **EasyTier `no_tun`** 用户态端口转发，将目标主机流量自动映射至 `127.0.0.1` 并重写 RTSP 地址，**无需 iOS `NetworkExtension` 或 Android `BIND_VPN_SERVICE`**，不抢占设备原有 VPN 槽位，且支持 EasyTier WebSocket（`ws://:11011`）备用通道应对严格校园网。
@@ -210,23 +214,23 @@ flowchart LR
 
 ## 快速上手与全平台下载
 
-### 全平台安装包（`v2.2.8`）
+### 全平台安装包（`v2.2.9`）
 
 | 平台 | 最新版本发行文件 | 下载与文档入口 | 说明 |
 | --- | --- | --- | --- |
 | **Windows x64** | `RemoteDesk.Windows-win-Setup.exe` | [直接下载](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) | Velopack 一键安装包，含 `RemoteDeskAgent` 守护、D3D11VA 硬解内核与自动更新源（含 `.sha256`） |
-| **macOS Universal2** | `RemoteDesk-2.2.8-macos-universal.dmg` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) | 原生 `arm64 + x86_64` 通用镜像（含 `.zip` 与 `.sha256`） |
-| **Ubuntu LTS x64** | `remotedesk_2.2.8_ubuntu26.04_amd64.deb`<br />`remotedesk_2.2.8_ubuntu24.04_amd64.deb`<br />`remotedesk_2.2.8_ubuntu22.04_amd64.deb` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) | 自包含 `.deb`（兼容 Ubuntu 22.04 / 24.04 / 26.04 LTS） |
-| **iOS / iPadOS arm64** | `RemoteDesk-2.2.8-ios-arm64-unsigned.ipa` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) | 未签名 `.ipa`（支持 AltStore / SideStore / Sideloadly / TrollStore） |
-| **Android arm64** | `RemoteDesk-2.2.8-android-arm64-preview.apk` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) | CI 已签名 APK（Android 10+，`arm64-v8a`，支持直接安装或 ADB） |
+| **macOS Universal2** | `RemoteDesk-2.2.9-macos-universal.dmg` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) | 原生 `arm64 + x86_64` 通用镜像（含 `.zip` 与 `.sha256`） |
+| **Ubuntu LTS x64** | `remotedesk_2.2.9_ubuntu24.04_amd64.deb`<br />`remotedesk_2.2.9_ubuntu22.04_amd64.deb` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) | 自包含 `.deb`（兼容 Ubuntu 22.04 / 24.04 / 26.04 LTS） |
+| **iOS / iPadOS arm64** | `RemoteDesk-2.2.9-ios-arm64-unsigned.ipa` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) | 未签名 `.ipa`（支持 AltStore / SideStore / Sideloadly / TrollStore） |
+| **Android arm64** | `RemoteDesk-2.2.9-android-arm64-preview.apk` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) | CI 已签名 APK（Android 10+，`arm64-v8a`，支持直接安装或 ADB） |
 
 <details>
 <summary>Ubuntu 22.04 / 24.04 / 26.04 LTS 快速安装命令</summary>
 
 ```bash
 sudo apt-get update
-# 以 Ubuntu 24.04 为例。22.04 和 26.04 请使用对应版本的 deb。
-sudo apt-get install -y ./remotedesk_2.2.8_ubuntu24.04_amd64.deb
+# 以 Ubuntu 24.04 为例。22.04 请使用对应版本的 deb。
+sudo apt-get install -y ./remotedesk_2.2.9_ubuntu24.04_amd64.deb
 sudo systemctl enable --now remotedesk-agent.service
 ```
 
@@ -245,7 +249,7 @@ sudo systemctl enable --now remotedesk-agent.service
 
 ```bash
 # 方式 1：从已下载的 Universal2 .dmg 一键安装应用、CLI 与 launchd 守护服务
-bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.8-macos-universal.dmg --enable-service
+bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.9-macos-universal.dmg --enable-service
 
 # 方式 2：若直接拖拽到 /Applications 安装未公证版本，首次运行请移除隔离属性
 xattr -dr com.apple.quarantine /Applications/RemoteDesk.app
@@ -259,7 +263,7 @@ open /Applications/RemoteDesk.app
 <details>
 <summary>iOS / iPadOS 16+ 未签名 .ipa 自签与安装步骤</summary>
 
-1. 从 [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) 下载 `RemoteDesk-2.2.8-ios-arm64-unsigned.ipa`。
+1. 从 [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) 下载 `RemoteDesk-2.2.9-ios-arm64-unsigned.ipa`。
 2. 选择任意安装工具安装至设备（无需付费 Apple 开发者账号）：
    - **AltStore / SideStore**：导入「文件」App 后在 **My Apps → `+`** 选择 `.ipa`（支持 Wi-Fi 自动续签）。
    - **Sideloadly**：USB 连接设备后拖入 `.ipa` 并输入 Apple ID 点击 **Start**。
@@ -275,11 +279,11 @@ open /Applications/RemoteDesk.app
 
 ```bash
 # 可选：校验文件完整性
-sha256sum -c RemoteDesk-2.2.8-android-arm64-preview.apk.sha256
+sha256sum -c RemoteDesk-2.2.9-android-arm64-preview.apk.sha256
 
 # 方式 1：直接传至手机/平板点击安装（按提示开启「允许安装未知应用」）
 # 方式 2：通过 ADB 全新安装
-adb install RemoteDesk-2.2.8-android-arm64-preview.apk
+adb install RemoteDesk-2.2.9-android-arm64-preview.apk
 ```
 
 **Android 2.2.5 及后续版本**使用独立包名 `com.remotedesk.android.stable` 和固定签名。请保留旧预览版，单独安装「RemoteDesk 正式版」，重新登录并配对。旧版的本地设备、配对凭据和偏好设置保留在旧应用中。仅在签名兼容且版本号符合升级要求时使用 `adb install -r`。2.2.2 至 2.2.4 的公开预览版签名各不相同，不能互相覆盖。
@@ -369,7 +373,7 @@ dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 # 运行同步服务端单元测试（需要 Python 3.12+）
 python -m unittest discover -s server/sync -p "test_*.py" -v
 
-# 生成 Windows x64 安装包与 Velopack 更新文件（输出至 artifacts/releases/2.2.8）
+# 生成 Windows x64 安装包与 Velopack 更新文件（输出至 artifacts/releases/2.2.9）
 .\packaging\build.ps1
 ```
 
@@ -403,7 +407,7 @@ bash native/build_streamcore_linux.sh
 # 2. 运行跨平台检查套件
 dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 
-# 3. 打包 Ubuntu amd64 .deb 安装包（输出至 artifacts/releases/2.2.8/）
+# 3. 打包 Ubuntu amd64 .deb 安装包（输出至 artifacts/releases/2.2.9/）
 bash packaging/linux/build-deb.sh
 ```
 
@@ -469,5 +473,5 @@ bash packaging/android/build_android_apk.sh
 | [`Velopack`](https://github.com/velopack/velopack) | Windows 客户端安装包与增量热更新框架 | MIT |
 
 <p align="center">
-  <sub>RemoteDesk 2.2 (v2.2.8) · Built for high-refresh, zero-config cross-platform remote desktop across Windows, macOS, Ubuntu, iOS, and Android.</sub>
+  <sub>RemoteDesk 2.2 (v2.2.9) · Built for high-refresh, zero-config cross-platform remote desktop across Windows, macOS, Ubuntu, iOS, and Android.</sub>
 </p>

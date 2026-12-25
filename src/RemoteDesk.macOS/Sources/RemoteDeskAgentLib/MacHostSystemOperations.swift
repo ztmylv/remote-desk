@@ -4,7 +4,9 @@ import ApplicationServices
 import CoreGraphics
 import CoreMedia
 import CryptoKit
+import ImageIO
 import Metal
+import QuartzCore
 import VideoToolbox
 import Darwin
 import RemoteDeskCore
@@ -362,8 +364,171 @@ public final class MacCoreGraphicsDisplayBackend: DisplayBackendProtocol, @unche
 
 // MARK: - Privacy Curtain Controller
 
-/// Covers all physical displays with black `NSWindow`s having `sharingType = .none` so that
-/// Sunshine screen capture continues streaming the live desktop while local onlookers see black.
+public struct PrivacyCurtainBackgroundConfig: Equatable, Sendable {
+    public let data: Data
+    public let mimeType: String
+    public let fitMode: String
+    public let isAnimated: Bool
+
+    public init(data: Data, mimeType: String, fitMode: String = "cover", isAnimated: Bool = false) {
+        self.data = data
+        self.mimeType = mimeType
+        self.fitMode = PrivacyBackgroundStore.normalizeFitMode(fitMode)
+        self.isAnimated = isAnimated
+    }
+}
+
+/// Layer-backed NSView that renders either pure black or a custom static image / animated GIF
+/// with exact `cover` (`resizeAspectFill`) or `contain` (`resizeAspect`) geometry and zero watermark text.
+@MainActor
+private final class PrivacyCurtainContentView: NSView {
+    private static let gifAnimationKey = "rd_privacy_curtain_gif"
+    private let imageLayer = CALayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        imageLayer.backgroundColor = NSColor.black.cgColor
+        imageLayer.masksToBounds = true
+        imageLayer.frame = bounds
+        layer?.addSublayer(imageLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) not supported")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func apply(background: PrivacyCurtainBackgroundConfig?, backingScale: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.removeAnimation(forKey: Self.gifAnimationKey)
+        imageLayer.removeAllAnimations()
+        imageLayer.contents = nil
+        imageLayer.contentsScale = max(1.0, backingScale)
+        imageLayer.backgroundColor = NSColor.black.cgColor
+
+        guard let background, !background.data.isEmpty else {
+            CATransaction.commit()
+            return
+        }
+
+        let isContain = PrivacyBackgroundStore.normalizeFitMode(background.fitMode) == PrivacyBackgroundFitMode.contain.rawValue
+        imageLayer.contentsGravity = isContain ? .resizeAspect : .resizeAspectFill
+
+        let sourceOptions: CFDictionary = [kCGImageSourceShouldCache: false] as CFDictionary
+        if let source = CGImageSourceCreateWithData(background.data as CFData, sourceOptions) {
+            let count = CGImageSourceGetCount(source)
+            if count > 1 {
+                let (frames, keyTimes, totalDuration) = Self.extractAnimatedFrames(from: source, count: count)
+                if let first = frames.first {
+                    imageLayer.contents = first
+                    if frames.count > 1 && totalDuration > 0 {
+                        let anim = CAKeyframeAnimation(keyPath: "contents")
+                        anim.values = frames
+                        anim.keyTimes = keyTimes
+                        anim.duration = totalDuration
+                        anim.repeatCount = .infinity
+                        anim.calculationMode = .discrete
+                        anim.isRemovedOnCompletion = false
+                        imageLayer.add(anim, forKey: Self.gifAnimationKey)
+                    }
+                    CATransaction.commit()
+                    return
+                }
+            } else if count == 1 {
+                let thumbOptions: CFDictionary = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 4096,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ] as CFDictionary
+                if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions)
+                    ?? CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                    imageLayer.contents = cgImage
+                    CATransaction.commit()
+                    return
+                }
+            }
+        }
+
+        if let nsImage = NSImage(data: background.data),
+           let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            imageLayer.contents = cgImage
+        }
+        CATransaction.commit()
+    }
+
+    private static func extractAnimatedFrames(
+        from source: CGImageSource,
+        count: Int
+    ) -> (frames: [CGImage], keyTimes: [NSNumber], totalDuration: Double) {
+        var frames: [CGImage] = []
+        var delays: [Double] = []
+        frames.reserveCapacity(count)
+        delays.reserveCapacity(count)
+
+        let thumbOptions: CFDictionary = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2560,
+            kCGImageSourceShouldCacheImmediately: true,
+        ] as CFDictionary
+
+        for idx in 0..<count {
+            guard let img = CGImageSourceCreateThumbnailAtIndex(source, idx, thumbOptions)
+                ?? CGImageSourceCreateImageAtIndex(source, idx, nil) else {
+                continue
+            }
+            frames.append(img)
+            delays.append(frameDelaySeconds(source: source, index: idx))
+        }
+
+        guard !frames.isEmpty else { return ([], [], 0) }
+        let total = delays.reduce(0, +)
+        guard total > 0 else {
+            return (frames, [0], 0.1)
+        }
+
+        var keyTimes: [NSNumber] = []
+        keyTimes.reserveCapacity(frames.count)
+        var elapsed: Double = 0
+        for d in delays {
+            keyTimes.append(NSNumber(value: elapsed / total))
+            elapsed += d
+        }
+        return (frames, keyTimes, total)
+    }
+
+    private static func frameDelaySeconds(source: CGImageSource, index: Int) -> Double {
+        var delay = 0.1
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+           let gifProps = props[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
+            if let unclamped = gifProps[kCGImagePropertyGIFUnclampedDelayTime] as? Double, unclamped > 0 {
+                delay = unclamped
+            } else if let clamped = gifProps[kCGImagePropertyGIFDelayTime] as? Double, clamped > 0 {
+                delay = clamped
+            }
+        }
+        if delay < 0.02 {
+            delay = 0.1
+        }
+        return delay
+    }
+}
+
+/// Covers all physical displays with per-monitor `NSWindow`s having `sharingType = .none` so that
+/// Sunshine screen capture continues streaming the live desktop while local onlookers see pure black
+/// or the configured custom image / animated GIF.
 /// Emergency local dismiss shortcuts: `Ctrl+Alt+End` (Windows parity) or `Cmd+Ctrl+Option+Esc`.
 public final class MacPrivacyCurtainController: @unchecked Sendable {
     public static let endKeyCode: UInt16 = 119    // kVK_End
@@ -373,6 +538,7 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
     private let headlessMode: Bool
     private let onEmergencyDismiss: (@Sendable () -> Void)?
     private var _isEnabled = false
+    private var _backgroundConfig: PrivacyCurtainBackgroundConfig?
     private var curtainWindows: [NSWindow] = []
     private var globalKeyMonitor: Any?
     private var localKeyMonitor: Any?
@@ -381,6 +547,12 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return _isEnabled
+    }
+
+    public var currentBackground: PrivacyCurtainBackgroundConfig? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _backgroundConfig
     }
 
     public var activeWindowCount: Int {
@@ -403,6 +575,28 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
 
     deinit {
         disableSync()
+    }
+
+    public func updateBackground(_ config: PrivacyCurtainBackgroundConfig?) {
+        let shouldHotReload: Bool = lock.withLock {
+            _backgroundConfig = config
+            return _isEnabled && !headlessMode
+        }
+        guard shouldHotReload else { return }
+        Task { @MainActor [weak self] in
+            self?.applyBackgroundToActiveWindowsOnMainActor(config)
+        }
+    }
+
+    public func updateBackgroundAsync(_ config: PrivacyCurtainBackgroundConfig?) async {
+        let shouldHotReload: Bool = lock.withLock {
+            _backgroundConfig = config
+            return _isEnabled && !headlessMode
+        }
+        guard shouldHotReload else { return }
+        await MainActor.run {
+            self.applyBackgroundToActiveWindowsOnMainActor(config)
+        }
     }
 
     /// Returns `true` when the key event matches `Ctrl+Alt+End` or `Cmd+Ctrl+Option+Esc`.
@@ -439,6 +633,8 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
             )
         }
 
+        let currentBg = currentBackground
+
         let createdCount: Int = await MainActor.run {
             self.tearDownWindowsOnMainActor()
             let screens = NSScreen.screens
@@ -466,6 +662,12 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
                 // Let injected remote input pass through to underlying desktop windows.
                 window.ignoresMouseEvents = true
                 window.isReleasedWhenClosed = false
+
+                let contentView = PrivacyCurtainContentView(frame: NSRect(origin: .zero, size: screen.frame.size))
+                contentView.autoresizingMask = [.width, .height]
+                contentView.apply(background: currentBg, backingScale: screen.backingScaleFactor)
+                window.contentView = contentView
+
                 window.orderFrontRegardless()
                 windows.append(window)
             }
@@ -583,6 +785,22 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
     }
 
     @MainActor
+    private func applyBackgroundToActiveWindowsOnMainActor(_ config: PrivacyCurtainBackgroundConfig?) {
+        let windows: [NSWindow] = lock.withLock { curtainWindows }
+        for window in windows {
+            let scale = window.screen?.backingScaleFactor ?? window.backingScaleFactor
+            if let contentView = window.contentView as? PrivacyCurtainContentView {
+                contentView.apply(background: config, backingScale: scale)
+            } else {
+                let contentView = PrivacyCurtainContentView(frame: NSRect(origin: .zero, size: window.frame.size))
+                contentView.autoresizingMask = [.width, .height]
+                contentView.apply(background: config, backingScale: scale)
+                window.contentView = contentView
+            }
+        }
+    }
+
+    @MainActor
     private func tearDownWindowsOnMainActor() {
         removeMonitorsOnMainActor()
 
@@ -593,6 +811,9 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
         lock.unlock()
 
         for window in windows {
+            if let contentView = window.contentView as? PrivacyCurtainContentView {
+                contentView.apply(background: nil, backingScale: 1.0)
+            }
             window.orderOut(nil)
             window.close()
         }
@@ -633,6 +854,7 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
     private let displayBackend: DisplayBackendProtocol
     private let commandRunner: ShellCommandRunning
     private let privacyCurtain: MacPrivacyCurtainController
+    private let privacyBackgroundStore: PrivacyBackgroundStore
     private let uploadDirectoryOverride: URL?
     private let displayRestoreStateURL: URL
     private let sessionBridgeSocketOverride: String?
@@ -661,6 +883,7 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
         privacyCurtain: MacPrivacyCurtainController? = nil,
         uploadDirectoryOverride: URL? = nil,
         displayRestoreStateURL: URL? = nil,
+        privacyBackgroundDirectoryOverride: URL? = nil,
         sessionBridgeSocketOverride: String? = nil,
         powerActionDelaySeconds: TimeInterval = 5.0,
         isRootProvider: @escaping @Sendable () -> Bool = { AgentIpcConstants.isRoot() },
@@ -671,6 +894,12 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
         self.displayBackend = displayBackend
         self.commandRunner = commandRunner
         self.privacyCurtain = privacyCurtain ?? MacPrivacyCurtainController()
+        let bgDir = privacyBackgroundDirectoryOverride
+            ?? AgentIpcConstants.getDataDirectory(isSystemService: isSystemService)
+        self.privacyBackgroundStore = PrivacyBackgroundStore(
+            directory: bgDir,
+            makeWorldReadable: isSystemService
+        )
         self.uploadDirectoryOverride = uploadDirectoryOverride
         self.displayRestoreStateURL = displayRestoreStateURL
             ?? AgentIpcConstants.getDataDirectory(isSystemService: isSystemService)
@@ -681,6 +910,16 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
         self.logger = logger
 
         loadPersistedDisplayRestoreState()
+        if let loadedBg = privacyBackgroundStore.load() {
+            self.privacyCurtain.updateBackground(
+                PrivacyCurtainBackgroundConfig(
+                    data: loadedBg.data,
+                    mimeType: loadedBg.metadata.mimeType,
+                    fitMode: loadedBg.metadata.fitMode,
+                    isAnimated: loadedBg.metadata.isAnimated
+                )
+            )
+        }
     }
 
     deinit {
@@ -993,7 +1232,7 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
         )
     }
 
-    // MARK: - Privacy Screen
+    // MARK: - Privacy Screen & Custom Privacy Background
 
     public func setPrivacyScreen(enabled: Bool) async -> AgentPrivacyResultDto {
         if isSystemService,
@@ -1003,7 +1242,121 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
             return bridged
         }
 
+        if enabled {
+            if let loaded = privacyBackgroundStore.load() {
+                privacyCurtain.updateBackground(
+                    PrivacyCurtainBackgroundConfig(
+                        data: loaded.data,
+                        mimeType: loaded.metadata.mimeType,
+                        fitMode: loaded.metadata.fitMode,
+                        isAnimated: loaded.metadata.isAnimated
+                    )
+                )
+            } else {
+                privacyCurtain.updateBackground(nil)
+            }
+        }
         return await privacyCurtain.setEnabled(enabled)
+    }
+
+    public func getPrivacyBackground() async -> AgentPrivacyBackgroundInfoDto {
+        if isSystemService,
+           let bridged: AgentPrivacyBackgroundInfoDto = await forwardToSessionBridge(command: "privacy_bg_get") {
+            return bridged
+        }
+        return privacyBackgroundStore.getInfo()
+    }
+
+    public func setPrivacyBackground(
+        fileName: String,
+        data: Data,
+        sha256: String,
+        fitMode: String
+    ) async -> AgentPrivacyBackgroundResultDto {
+        // Fit-mode-only update when raw payload is empty.
+        if data.isEmpty {
+            if isSystemService {
+                _ = privacyBackgroundStore.updateFitMode(fitMode)
+                let ipcPayload = AgentPrivacyBackgroundIpcSetPayload(
+                    filePath: "",
+                    fileName: "",
+                    fitMode: PrivacyBackgroundStore.normalizeFitMode(fitMode),
+                    sha256: nil
+                )
+                if let payloadData = try? JSONEncoder().encode(ipcPayload),
+                   let payloadJson = String(data: payloadData, encoding: .utf8),
+                   let bridged: AgentPrivacyBackgroundResultDto = await forwardToSessionBridge(
+                       command: "privacy_bg_set",
+                       payloadJson: payloadJson
+                   ) {
+                    return bridged
+                }
+                return privacyBackgroundStore.updateFitMode(fitMode)
+            }
+
+            let res = privacyBackgroundStore.updateFitMode(fitMode)
+            if res.ok, let loaded = privacyBackgroundStore.load() {
+                await privacyCurtain.updateBackgroundAsync(
+                    PrivacyCurtainBackgroundConfig(
+                        data: loaded.data,
+                        mimeType: loaded.metadata.mimeType,
+                        fitMode: loaded.metadata.fitMode,
+                        isAnimated: loaded.metadata.isAnimated
+                    )
+                )
+            }
+            return res
+        }
+
+        let (saveRes, storedURL) = privacyBackgroundStore.save(
+            fileName: fileName,
+            data: data,
+            declaredSha256: sha256,
+            fitMode: fitMode
+        )
+        guard saveRes.ok else {
+            return saveRes
+        }
+
+        if isSystemService {
+            if let storedURL {
+                let ipcPayload = AgentPrivacyBackgroundIpcSetPayload(
+                    filePath: storedURL.path,
+                    fileName: saveRes.fileName ?? fileName,
+                    fitMode: saveRes.fitMode,
+                    sha256: saveRes.sha256
+                )
+                if let payloadData = try? JSONEncoder().encode(ipcPayload),
+                   let payloadJson = String(data: payloadData, encoding: .utf8),
+                   let bridged: AgentPrivacyBackgroundResultDto = await forwardToSessionBridge(
+                       command: "privacy_bg_set",
+                       payloadJson: payloadJson
+                   ) {
+                    return bridged
+                }
+            }
+            return saveRes
+        }
+
+        await privacyCurtain.updateBackgroundAsync(
+            PrivacyCurtainBackgroundConfig(
+                data: data,
+                mimeType: saveRes.mimeType ?? "image/png",
+                fitMode: saveRes.fitMode,
+                isAnimated: saveRes.isAnimated
+            )
+        )
+        return saveRes
+    }
+
+    public func clearPrivacyBackground() async -> AgentPrivacyBackgroundResultDto {
+        let localRes = privacyBackgroundStore.clear()
+        if isSystemService,
+           let bridged: AgentPrivacyBackgroundResultDto = await forwardToSessionBridge(command: "privacy_bg_clear") {
+            return bridged
+        }
+        await privacyCurtain.updateBackgroundAsync(nil)
+        return localRes
     }
 
     // MARK: - Power Control

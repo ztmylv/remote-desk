@@ -13,6 +13,7 @@ public struct HostControlView: View {
                 macPermissionsBannerCard
                 daemonServiceCard
                 hostSunshineCard
+                privacyBackgroundCard
                 securityPinAndQuickPairCard
                 localNetworkAndGpuCard
             }
@@ -221,6 +222,145 @@ public struct HostControlView: View {
             }
         }
         .rdCard()
+    }
+
+    // MARK: - Custom Privacy Background Card
+
+    private var privacyBackgroundCard: some View {
+        let info = vm.privacyBackgroundInfo
+        let isContain = PrivacyBackgroundStore.normalizeFitMode(vm.privacyBackgroundFitMode) == PrivacyBackgroundFitMode.contain.rawValue
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("防窥背景（图片 / GIF 动图）")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(palette.ink)
+                    Text("被控开启防窥屏时，本地物理屏幕显示自定义图片或 GIF 动图，多显示器各自独立渲染；支持远程控制端随时更换")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.muted)
+                }
+                Spacer()
+                RDStatusBadge(
+                    info.hasBackground ? (info.isAnimated ? "GIF 动图" : "自定义图片") : "默认纯黑",
+                    tone: info.hasBackground ? .accent : .neutral
+                )
+            }
+
+            HStack(alignment: .center, spacing: 14) {
+                // 16:9 Preview Thumbnail
+                ZStack {
+                    Color.black
+                    if info.hasBackground, let img = vm.privacyBackgroundPreviewImage {
+                        Image(nsImage: img)
+                            .resizable()
+                            .aspectRatio(contentMode: isContain ? .fit : .fill)
+                            .frame(width: 168, height: 94)
+                            .clipped()
+                    } else {
+                        VStack(spacing: 4) {
+                            Image(systemName: "eye.slash.fill")
+                                .font(.system(size: 18))
+                                .foregroundStyle(Color.white.opacity(0.45))
+                            Text("默认纯黑")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.white.opacity(0.6))
+                        }
+                    }
+
+                    if info.hasBackground && info.isAnimated {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                Text("GIF")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.black.opacity(0.72)))
+                                    .padding(5)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+                .frame(width: 168, height: 94)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.line, lineWidth: 1)
+                )
+
+                VStack(alignment: .leading, spacing: 8) {
+                    if info.hasBackground {
+                        let sizeMB = Double(info.sizeBytes) / (1024.0 * 1024.0)
+                        let sizeText = sizeMB >= 1.0
+                            ? String(format: "%.2f MB", sizeMB)
+                            : "\(max(1, info.sizeBytes / 1024)) KB"
+                        Text(info.fileName ?? "自定义防窥背景")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(1)
+                        Text("\(info.mimeType ?? "image") · \(sizeText)")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(palette.muted)
+                    } else {
+                        Text("尚未设置自定义防窥背景")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                        Text("支持 PNG / JPEG / BMP / WebP / GIF（≤ 20 MB），纯净无水印展示")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.muted)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("填充模式")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.muted)
+                        Picker("", selection: Binding(
+                            get: { vm.privacyBackgroundFitMode },
+                            set: { mode in
+                                Task { await vm.updateLocalPrivacyBackgroundFitMode(mode) }
+                            }
+                        )) {
+                            Text("铺满裁剪").tag(PrivacyBackgroundFitMode.cover.rawValue)
+                            Text("完整居中").tag(PrivacyBackgroundFitMode.contain.rawValue)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 180)
+                        .disabled(vm.isPrivacyBackgroundBusy)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            vm.chooseAndUploadLocalPrivacyBackground()
+                        } label: {
+                            HStack(spacing: 5) {
+                                if vm.isPrivacyBackgroundBusy {
+                                    ProgressView().controlSize(.small).tint(.white)
+                                }
+                                Text("上传图片 / 动图")
+                            }
+                        }
+                        .buttonStyle(RDPrimaryButtonStyle(horizontalPadding: 12, verticalPadding: 6))
+                        .disabled(vm.isPrivacyBackgroundBusy)
+
+                        Button("恢复默认纯黑") {
+                            Task { await vm.clearLocalPrivacyBackground() }
+                        }
+                        .buttonStyle(RDQuietButtonStyle(horizontalPadding: 12, verticalPadding: 6))
+                        .disabled(vm.isPrivacyBackgroundBusy || !info.hasBackground)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .rdSubtleCard()
+        }
+        .rdCard()
+        .task {
+            await vm.refreshPrivacyBackground()
+        }
     }
 
     // MARK: - Security PIN & Local Quick Pair Card

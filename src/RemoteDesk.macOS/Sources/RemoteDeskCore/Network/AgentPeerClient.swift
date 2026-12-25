@@ -366,6 +366,335 @@ public final class AgentPeerClient: @unchecked Sendable {
         return data ?? AgentPrivacyResultDto(ok: ok, enabled: enabled, error: ok ? nil : "NETWORK_ERROR", message: err)
     }
 
+    public func getPrivacyBackground(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String
+    ) async -> (ok: Bool, info: AgentPrivacyBackgroundInfoDto?, error: String?) {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let path = "/agent/v1/privacy/background"
+            let req = try buildSignedRequest(
+                method: "GET",
+                baseUrl: baseUrl,
+                path: path,
+                bodyData: Data(),
+                authKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout
+            )
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let parsed = try? decoder.decode(AgentPrivacyBackgroundInfoDto.self, from: data)
+
+            if statusCode == 404 {
+                let msg = "目标节点版本较旧，不支持自定义防窥背景。"
+                return (
+                    false,
+                    AgentPrivacyBackgroundInfoDto(
+                        supported: false,
+                        hasBackground: false,
+                        error: PrivacyBackgroundStore.errorUnsupportedHost,
+                        message: msg
+                    ),
+                    msg
+                )
+            }
+
+            if !(200...299).contains(statusCode) {
+                let err = parsed?.message ?? extractErrorMessage(from: data, statusCode: statusCode)
+                return (
+                    false,
+                    parsed ?? AgentPrivacyBackgroundInfoDto(
+                        supported: false,
+                        hasBackground: false,
+                        error: "HTTP_\(statusCode)",
+                        message: err
+                    ),
+                    err
+                )
+            }
+
+            if let parsed {
+                return (true, parsed, nil)
+            }
+            return (false, nil, "目标节点返回了无效的防窥背景状态。")
+        } catch {
+            return (false, nil, "查询目标节点防窥背景失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func setPrivacyBackground(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        localFileURL: URL,
+        fitMode: String = PrivacyBackgroundFitMode.cover.rawValue
+    ) async -> AgentPrivacyBackgroundResultDto {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: localFileURL.path) else {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                fitMode: PrivacyBackgroundStore.normalizeFitMode(fitMode),
+                error: "FILE_NOT_FOUND",
+                message: "找不到要上传的防窥背景图片。"
+            )
+        }
+        do {
+            let attrs = try fm.attributesOfItem(atPath: localFileURL.path)
+            let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            if fileSize <= 0 {
+                return AgentPrivacyBackgroundResultDto(
+                    ok: false,
+                    hasBackground: false,
+                    fitMode: PrivacyBackgroundStore.normalizeFitMode(fitMode),
+                    error: PrivacyBackgroundStore.errorInvalidFormat,
+                    message: "图片文件为空。"
+                )
+            }
+            if fileSize > PrivacyBackgroundStore.maxFileSizeBytes {
+                return AgentPrivacyBackgroundResultDto(
+                    ok: false,
+                    hasBackground: false,
+                    fitMode: PrivacyBackgroundStore.normalizeFitMode(fitMode),
+                    error: PrivacyBackgroundStore.errorFileTooLarge,
+                    message: "防窥背景图片不能超过 20 MB。"
+                )
+            }
+            let bytes = try Data(contentsOf: localFileURL)
+            return await setPrivacyBackground(
+                targetHost: targetHost,
+                agentPort: agentPort,
+                agentAuthKey: agentAuthKey,
+                fileName: localFileURL.lastPathComponent,
+                data: bytes,
+                fitMode: fitMode
+            )
+        } catch {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                fitMode: PrivacyBackgroundStore.normalizeFitMode(fitMode),
+                error: "UPLOAD_FAILED",
+                message: "读取防窥背景图片失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func setPrivacyBackground(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        fileName: String,
+        data: Data,
+        fitMode: String = PrivacyBackgroundFitMode.cover.rawValue
+    ) async -> AgentPrivacyBackgroundResultDto {
+        guard !data.isEmpty else {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                fitMode: PrivacyBackgroundStore.normalizeFitMode(fitMode),
+                error: PrivacyBackgroundStore.errorInvalidFormat,
+                message: "图片数据为空。"
+            )
+        }
+
+        guard Int64(data.count) <= PrivacyBackgroundStore.maxFileSizeBytes else {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                fitMode: PrivacyBackgroundStore.normalizeFitMode(fitMode),
+                error: PrivacyBackgroundStore.errorFileTooLarge,
+                message: "防窥背景图片不能超过 20 MB。"
+            )
+        }
+
+        guard let normalizedFit = PrivacyBackgroundStore.tryNormalizeFitMode(fitMode) else {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                error: PrivacyBackgroundStore.errorInvalidFitMode,
+                message: "填充模式无效，仅支持 cover 或 contain。"
+            )
+        }
+
+        guard PrivacyBackgroundStore.detectFormat(data: data) != nil else {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                fitMode: normalizedFit,
+                error: PrivacyBackgroundStore.errorInvalidFormat,
+                message: "不支持的图片格式，仅支持 PNG、JPEG、BMP、WebP 与 GIF。"
+            )
+        }
+
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let path = "/agent/v1/privacy/background"
+            let sanitizedLeaf = try FileTransferPathHelper.sanitizeFileName(fileName)
+            let encodedName = Data(sanitizedLeaf.utf8).base64EncodedString()
+            let sha256Hex = CryptoHexHelpers.sha256Hex(data)
+
+            let ts = Int64(Date().timeIntervalSince1970)
+            let nonce = CryptoHexHelpers.toLowerHex(CryptoHexHelpers.randomBytes(12))
+            let sig = AgentHmacAuth.computeSignatureFromBodyHash(
+                authKey: agentAuthKey,
+                method: "POST",
+                path: path,
+                timestamp: ts,
+                nonce: nonce,
+                bodySha256Hex: sha256Hex
+            )
+
+            guard let url = URL(string: baseUrl + path) else {
+                return AgentPrivacyBackgroundResultDto(
+                    ok: false,
+                    hasBackground: false,
+                    fitMode: normalizedFit,
+                    error: "INVALID_URL",
+                    message: "防窥背景上传地址无效。"
+                )
+            }
+
+            var req = URLRequest(url: url, timeoutInterval: Self.defaultUploadTimeout)
+            req.httpMethod = "POST"
+            req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            req.setValue("\(data.count)", forHTTPHeaderField: "Content-Length")
+            req.setValue("\(ts)", forHTTPHeaderField: AgentHmacAuth.headerTimestamp)
+            req.setValue(nonce, forHTTPHeaderField: AgentHmacAuth.headerNonce)
+            req.setValue(sig, forHTTPHeaderField: AgentHmacAuth.headerSignature)
+            req.setValue(encodedName, forHTTPHeaderField: AgentHmacAuth.headerFileName)
+            req.setValue(sha256Hex, forHTTPHeaderField: AgentHmacAuth.headerFileSha256)
+            req.setValue(normalizedFit, forHTTPHeaderField: AgentHmacAuth.headerPrivacyFit)
+
+            let (respData, resp) = try await session.upload(for: req, from: data)
+            return parsePrivacyBackgroundResponse(data: respData, resp: resp)
+        } catch {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                fitMode: normalizedFit,
+                error: "UPLOAD_FAILED",
+                message: "上传防窥背景失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func setPrivacyBackgroundFitMode(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        fitMode: String
+    ) async -> AgentPrivacyBackgroundResultDto {
+        guard let normalizedFit = PrivacyBackgroundStore.tryNormalizeFitMode(fitMode) else {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                error: PrivacyBackgroundStore.errorInvalidFitMode,
+                message: "填充模式无效，仅支持 cover 或 contain。"
+            )
+        }
+
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let path = "/agent/v1/privacy/background"
+            let emptySha = CryptoHexHelpers.sha256Hex(Data())
+            let ts = Int64(Date().timeIntervalSince1970)
+            let nonce = CryptoHexHelpers.toLowerHex(CryptoHexHelpers.randomBytes(12))
+            let sig = AgentHmacAuth.computeSignatureFromBodyHash(
+                authKey: agentAuthKey,
+                method: "POST",
+                path: path,
+                timestamp: ts,
+                nonce: nonce,
+                bodySha256Hex: emptySha
+            )
+
+            guard let url = URL(string: baseUrl + path) else {
+                return AgentPrivacyBackgroundResultDto(
+                    ok: false,
+                    hasBackground: false,
+                    fitMode: normalizedFit,
+                    error: "INVALID_URL",
+                    message: "目标节点地址无效。"
+                )
+            }
+
+            var req = URLRequest(url: url, timeoutInterval: Self.defaultRequestTimeout)
+            req.httpMethod = "POST"
+            req.httpBody = Data()
+            req.setValue("0", forHTTPHeaderField: "Content-Length")
+            req.setValue("\(ts)", forHTTPHeaderField: AgentHmacAuth.headerTimestamp)
+            req.setValue(nonce, forHTTPHeaderField: AgentHmacAuth.headerNonce)
+            req.setValue(sig, forHTTPHeaderField: AgentHmacAuth.headerSignature)
+            req.setValue(emptySha, forHTTPHeaderField: AgentHmacAuth.headerFileSha256)
+            req.setValue(normalizedFit, forHTTPHeaderField: AgentHmacAuth.headerPrivacyFit)
+
+            let (respData, resp) = try await session.data(for: req)
+            return parsePrivacyBackgroundResponse(data: respData, resp: resp)
+        } catch {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                fitMode: normalizedFit,
+                error: "NETWORK_ERROR",
+                message: "更新防窥背景填充模式失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func clearPrivacyBackground(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String
+    ) async -> AgentPrivacyBackgroundResultDto {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let path = "/agent/v1/privacy/background"
+            let req = try buildSignedRequest(
+                method: "DELETE",
+                baseUrl: baseUrl,
+                path: path,
+                bodyData: Data(),
+                authKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout
+            )
+            let (respData, resp) = try await session.data(for: req)
+            return parsePrivacyBackgroundResponse(data: respData, resp: resp)
+        } catch {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                error: "NETWORK_ERROR",
+                message: "清除防窥背景失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    private func parsePrivacyBackgroundResponse(data: Data, resp: URLResponse) -> AgentPrivacyBackgroundResultDto {
+        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if statusCode == 404 {
+            return AgentPrivacyBackgroundResultDto(
+                ok: false,
+                hasBackground: false,
+                error: PrivacyBackgroundStore.errorUnsupportedHost,
+                message: "目标节点版本较旧，不支持自定义防窥背景。"
+            )
+        }
+        if let parsed = try? decoder.decode(AgentPrivacyBackgroundResultDto.self, from: data) {
+            return parsed
+        }
+        if (200...299).contains(statusCode) {
+            return AgentPrivacyBackgroundResultDto(ok: true, hasBackground: false)
+        }
+        return AgentPrivacyBackgroundResultDto(
+            ok: false,
+            hasBackground: false,
+            error: "HTTP_\(statusCode)",
+            message: extractErrorMessage(from: data, statusCode: statusCode)
+        )
+    }
+
     public func executePowerAction(
         targetHost: String,
         agentPort: Int,

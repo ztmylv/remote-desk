@@ -88,6 +88,8 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
         Log($"LinuxAgentDaemonRuntime starting (systemService={_isSystemService}, socket={_ipcSocketPath}).");
 
         _cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
+        if (await _hostOps.RecoverPersistedPrivacyStateAsync(_cts.Token).ConfigureAwait(false))
+            Log("Recovered leftover privacy-override.json snapshot on daemon startup.");
         LoadConfigFromDisk();
         await ReconcileManagedProcessesAsync(forceRestartEasyTier: false, _cts.Token).ConfigureAwait(false);
         StartPeerServer();
@@ -1147,6 +1149,17 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
         {
             await _hostCleanupLock.WaitAsync(cleanupCts.Token).ConfigureAwait(false);
             acquired = true;
+
+            try
+            {
+                var privacyRes = await _hostOps.SetPrivacyScreenAsync(enabled: false, cleanupCts.Token, allowSpawnBridge: false).ConfigureAwait(false);
+                if (!privacyRes.Ok)
+                    Log($"Host cleanup ({reason}) privacy disable warning: {privacyRes.Message}");
+            }
+            catch (Exception ex)
+            {
+                Log($"Host cleanup ({reason}) privacy disable warning: {ex.Message}");
+            }
 
             try
             {

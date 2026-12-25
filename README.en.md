@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/ztmylv/remote-desk/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.2.8-0d9488?style=flat-square&labelColor=203445" alt="Latest Release v2.2.8" />
+    <img src="https://img.shields.io/badge/Release-v2.2.9-0d9488?style=flat-square&labelColor=203445" alt="Latest Release v2.2.9" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0ea5e9?style=flat-square&labelColor=203445&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-334155?style=flat-square&labelColor=203445&logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
@@ -48,12 +48,15 @@
 ## What's New in v2.2
 
 > [!IMPORTANT]
-> **[RemoteDesk v2.2.8](https://github.com/ztmylv/remote-desk/releases/tag/v2.2.8) · Route-Switch LAN Fallback Fix & EasyTier UDP Multi-Thread Latency**
+> **[RemoteDesk v2.2.9](https://github.com/ztmylv/remote-desk/releases/tag/v2.2.9) · Ubuntu Display-Layer Privacy Mode, Custom Privacy Backgrounds & 5-Platform Network Help**
 >
-> - **Fixed unwanted LAN fallback after route-mode switching**: `Force Relay` never probes or falls back to LAN (surfaces an explicit relay error when unreachable); `Latency First` always probes the virtual IP / tunnel first before falling back to LAN; route switches add same-mode guards and cancellable multi-stage peer refreshes (`600ms`–`6s`), plus pre-connect refresh when a target virtual IP is missing from the cache.
-> - **EasyTier UDP default protocol & desktop multi-threading**: Desktop clients pass `--default-protocol udp --multi-thread`; mobile `no_tun` configs emit `default_protocol = "udp"` to reduce head-of-line blocking and relay latency. Daemon fingerprints automatically restart older instances.
+> - **Ubuntu Display-Layer Privacy Mode**: On X11, dims all active outputs via `xrandr --brightness 0` (layered with best-effort laptop `/sys/class/backlight` and external `ddcutil` dimming) while keeping the Sunshine stream uninterrupted; on Wayland, uses hardware backlight + `ddcutil` with a safe fallback that never forces DPMS off. Includes local **`Ctrl+Alt+End`** emergency dismiss and crash-safe brightness restore.
+> - **Custom Privacy Screen Backgrounds (Static Images & Animated GIFs)**: Windows and macOS hosts now support custom privacy screen backgrounds (PNG / JPG / BMP / WebP and animated GIF up to 20 MB) with independent per-monitor rendering, `Cover` / `Contain` fit modes, flicker-free live hot-reload, local host configuration, and remote upload from Windows / macOS / Ubuntu desktop controllers.
+> - **5-Platform In-App Network Help & Dual AI Agent Prompts**: Added an in-app **Network Help (组网帮助)** dialog to Network & Account across Windows, macOS, Ubuntu, iOS, and Android, featuring a 4-step self-hosted guide, direct Aliyun guide link, and one-click copyable dual AI Agent prompts (*Existing Server Managed Deploy* & *Zero-to-Hero Aliyun 300 RMB Coupon Tutor*).
 >
 > **Earlier releases**
+>
+> - **`v2.2.8` Route-Switch LAN Fallback Fix & EasyTier UDP Multi-Thread Latency**: Prevented `Force Relay` from probing or falling back to LAN, prioritized virtual IP probing in `Latency First`, and enabled `--default-protocol udp --multi-thread` on desktop and `default_protocol = "udp"` on mobile `no_tun` to lower relay latency.
 >
 > - **`v2.2.7` EasyTier Three-Mode Routing Selector**: Added **Auto Direct** / **Latency First** / **Force Relay** across all 5 platforms using a unified `routeMode` field (enable on both controller and host for symmetric routing).
 >
@@ -107,7 +110,7 @@
 | **Input & Focus Modes** | Full-screen mouse grab by default; awkward for everyday desktop work | **Windowed / Fullscreen instant toggle** with Dynamic Capsule bar and **Office Free Pointer / Game Relative Lock** modes |
 | **Networking & Pairing** | Manual IP/key entry, browser PIN prompts, UAC/permission blocks | **Cloud Account Sync + Background Daemons**: invite-code isolation, static virtual IPs (`10.126.126.x`), and zero-PIN silent pairing |
 | **Mobile Ergonomics** | Mobile VPN slot conflicts, forced enterprise certs, clunky touch cursor | **VPN-free `no_tun` port forwarding**, unified **Tablet Touch / Trackpad** gestures with inertial scroll, **4-edge floating capsule** (plus **iOS in-app Dynamic Island mode**), and a **shortcut & function keyboard panel** |
-| **Productivity & Privacy** | Disconnected clipboard, file transfer, resolution, and privacy tools | **Unified HMAC-SHA256 channel**: bidirectional clipboard, 200 MB file transfer, 3-OS display restore, and Windows/macOS physical privacy screen (auto-hides host hardware cursor on Windows) |
+| **Productivity & Privacy** | Disconnected clipboard, file transfer, resolution, and privacy tools | **Unified HMAC-SHA256 channel**: bidirectional clipboard, 200 MB file transfer, 3-OS display restore, and Windows/macOS/Ubuntu physical privacy screen (custom image & animated GIF backgrounds on Windows/macOS) |
 
 ---
 
@@ -129,11 +132,12 @@
 - **Mobile privacy controls (v2.2.6)**. On Android or iOS, connect to a synced Windows or macOS computer on the same account. Expand the floating capsule and tap **Privacy** (防窥) to turn the physical screen curtain on or off. After someone dismisses it locally, **Refresh** only checks the status. Older hosts may report no status. Treat the physical display as potentially visible until confirmed.
 - **Refresh** on the Windows session toolbar releases stuck keys and buttons, requests a new video frame and syncs session state in windowed or fullscreen mode. Updated Windows hosts also report the actual privacy screen state.
 - **Privacy status pending (v2.2.5)**. If the host cannot confirm the curtain state, click the pending privacy button or **Refresh** to check again without toggling the curtain. Until confirmed, treat the physical display as potentially visible.
-- **Physical Privacy Screen & Remote Power (Windows & macOS Hosts)**: Uses `WDA_EXCLUDEFROMCAPTURE` (Windows) and `NSWindow.sharingType = .none` (macOS) to black out the host's physical monitor while keeping the remote stream crystal clear; Windows `v2.2.3` also suppresses the local host hardware cursor while the privacy curtain is active and reliably restores it on exit, `Ctrl+Alt+End` emergency release (`Cmd+Ctrl+Option+Esc` on macOS), or crash recovery—plus remote lock, restart, and shutdown with confirmation.
+- **Physical Privacy Screen, Custom Backgrounds & Remote Power (Windows, macOS & Ubuntu Hosts)**: Uses `WDA_EXCLUDEFROMCAPTURE` (Windows), `NSWindow.sharingType = .none` (macOS), and display-layer dimming on Ubuntu (`v2.2.9`: X11 `xrandr --brightness 0` + backlight/`ddcutil`; Wayland backlight/`ddcutil` with safe fallback) to black out the host's physical monitor while keeping the remote stream crystal clear. Windows and macOS hosts also support custom PNG/JPG/BMP/WebP and animated GIF privacy backgrounds (`<= 20 MB`, per-monitor `Cover`/`Contain`, live hot-reload, local config & desktop remote upload). Windows suppresses the local hardware cursor while active and reliably restores on exit, `Ctrl+Alt+End` emergency release (`Cmd+Ctrl+Option+Esc` on macOS), or crash recovery—plus remote lock, restart, and shutdown with confirmation.
 
 ### 4. Zero-Config Cloud Sync, Mesh Networking & Daemon Services
 - **Android and Windows pairing (v2.2.6)**. Android performs a fresh handshake with the existing client certificate for each Sunshine HTTPS request to avoid `TLSV1_ALERT_INTERNAL_ERROR` during session resumption. Windows allows more time for PIN submission and returns as soon as it receives the full reply. If the result is uncertain, check the pairing status on the phone before submitting another PIN.
 - **Android pairing fix (v2.2.5)**. Fixed stalls during automatic pairing and reconnection with Sunshine 2026. If the HTTPS check times out, Android prompts you to retry and keeps the existing pairing.
+- **In-App Network Help & Dual AI Agent Prompts (v2.2.9)**: All 5 platforms include a **Network Help** sheet under Network & Account with a 4-step self-hosted deployment walkthrough, required firewall ports, and one-click copyable AI Agent prompts for both existing servers and Aliyun student-coupon onboarding.
 - Lightweight zero-dependency Python sync server ([`server/sync/`](server/sync/)) with **invite-code registration**, TOFU TLS certificate pinning, and per-account isolated EasyTier networks (`10.126.126.2..254`).
 - System-level background daemons (**`RemoteDeskAgent`** on Windows `LocalSystem`, **`remotedesk-agent.service`** on Ubuntu `systemd`, **`com.remotedesk.agent`** on macOS `launchd`) keep EasyTier and Sunshine running across lock screens and reboots with zero-PIN pairing and optional secondary host security passwords.
 - Unified **Engine Center** automatically fetches and manages **Sunshine** and **EasyTier** binaries with mirror acceleration, offline import, and **Velopack** incremental updates on Windows.
@@ -213,15 +217,15 @@ For deeper protocol and networking specifications, see [v2.0 Architecture Design
 
 ## Quick Start & Downloads
 
-Download the latest `v2.2.8` binaries from [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest):
+Download the latest `v2.2.9` binaries from [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest):
 
-| Platform | Package Filename (`v2.2.8`) | Download & Guide |
+| Platform | Package Filename (`v2.2.9`) | Download & Guide |
 | --- | --- | --- |
 | **Windows 10/11 (`x64`)** | `RemoteDesk.Windows-win-Setup.exe` | [Direct Installer](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) · [All Assets](https://github.com/ztmylv/remote-desk/releases/latest) |
-| **macOS 13+ (`Universal2`)** | `RemoteDesk-2.2.8-macos-universal.dmg` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS Guide (ZH)](docs/macos-support-guide.md) |
-| **Ubuntu LTS (`amd64`)** | `remotedesk_2.2.8_ubuntu26.04_amd64.deb` / `remotedesk_2.2.8_ubuntu24.04_amd64.deb` / `remotedesk_2.2.8_ubuntu22.04_amd64.deb` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
-| **iOS / iPadOS 16+ (`arm64`)** | `RemoteDesk-2.2.8-ios-arm64-unsigned.ipa` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS Guide (ZH)](docs/ios-support-guide.md) |
-| **Android 10+ (`arm64-v8a`)** | `RemoteDesk-2.2.8-android-arm64-preview.apk` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Android Guide (ZH)](docs/android-support-guide.md) |
+| **macOS 13+ (`Universal2`)** | `RemoteDesk-2.2.9-macos-universal.dmg` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS Guide (ZH)](docs/macos-support-guide.md) |
+| **Ubuntu LTS (`amd64`)** | `remotedesk_2.2.9_ubuntu24.04_amd64.deb` / `remotedesk_2.2.9_ubuntu22.04_amd64.deb` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu Guide (ZH)](docs/ubuntu-support-guide.md) |
+| **iOS / iPadOS 16+ (`arm64`)** | `RemoteDesk-2.2.9-ios-arm64-unsigned.ipa` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS Guide (ZH)](docs/ios-support-guide.md) |
+| **Android 10+ (`arm64-v8a`)** | `RemoteDesk-2.2.9-android-arm64-preview.apk` | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) · [Android Guide (ZH)](docs/android-support-guide.md) |
 
 <details>
 <summary><strong>Platform Install Guides (Ubuntu · macOS · iOS · Android)</strong></summary>
@@ -230,13 +234,13 @@ Download the latest `v2.2.8` binaries from [GitHub Releases](https://github.com/
 Self-contained `.deb` package—no pre-installed .NET Runtime required:
 ```bash
 sudo apt-get update
-# For Ubuntu 22.04 or 26.04, use the matching deb instead.
-sudo apt-get install -y ./remotedesk_2.2.8_ubuntu24.04_amd64.deb
+# For Ubuntu 22.04, use the matching deb instead.
+sudo apt-get install -y ./remotedesk_2.2.9_ubuntu24.04_amd64.deb
 sudo systemctl enable --now remotedesk-agent.service
 ```
 Or use the repository helper script (auto-installs clipboard tools and enables `systemd`):
 ```bash
-bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.8_ubuntu24.04_amd64.deb --enable-service
+bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.9_ubuntu24.04_amd64.deb --enable-service
 ```
 
 **Ubuntu client (v2.2.6)** runs video decoding on a separate thread and accelerates sharpening on CPUs with AVX2. When frames queue up, it decodes them in order but skips displaying some older frames. The dashboard’s `Decode` time includes GPU readback, color conversion and sharpening. If the picture lags despite a low RTT, try setting sharpening to 0% during the session to compare.
@@ -246,10 +250,10 @@ bash packaging/linux/install-ubuntu.sh --deb ./remotedesk_2.2.8_ubuntu24.04_amd6
 Enable hosting on the Host page. If the client reports a refused connection, run `ss -lnt | grep -E ':(47984|47989)\b'` on the host. If neither port is listening, check Sunshine's startup message and the desktop session. If both are listening, verify the destination IP and firewall rules between the devices.
 
 #### macOS 13+ Universal2 (`arm64` + `x86_64`)
-Drag `RemoteDesk.app` from `RemoteDesk-2.2.8-macos-universal.dmg` into `/Applications`, or install with `launchd` daemon setup:
+Drag `RemoteDesk.app` from `RemoteDesk-2.2.9-macos-universal.dmg` into `/Applications`, or install with `launchd` daemon setup:
 ```bash
 # Option 1: Install from .dmg and register launchd background daemons
-bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.8-macos-universal.dmg --enable-service
+bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.2.9-macos-universal.dmg --enable-service
 
 # Option 2: Clear quarantine attribute if opening an unnotarized build directly
 xattr -dr com.apple.quarantine /Applications/RemoteDesk.app
@@ -257,7 +261,7 @@ open /Applications/RemoteDesk.app
 ```
 
 #### iOS / iPadOS 16+ Unsigned `.ipa` (AltStore · SideStore · Sideloadly · TrollStore)
-1. Download `RemoteDesk-2.2.8-ios-arm64-unsigned.ipa` (optional verify: `shasum -a 256 -c RemoteDesk-2.2.8-ios-arm64-unsigned.ipa.sha256`).
+1. Download `RemoteDesk-2.2.9-ios-arm64-unsigned.ipa` (optional verify: `shasum -a 256 -c RemoteDesk-2.2.9-ios-arm64-unsigned.ipa.sha256`).
 2. Install via your preferred sideloading tool:
    - **AltStore / SideStore**: Import the `.ipa` into the Files app, tap **My Apps -> `+`**, and install (zero `.appex` extensions; consumes only 1 free Apple ID app slot).
    - **Sideloadly**: Drag the `.ipa` into Sideloadly over USB/Wi-Fi, sign with your Apple ID, and click **Start**.
@@ -265,9 +269,9 @@ open /Applications/RemoteDesk.app
 3. For AltStore / SideStore / Sideloadly, trust your certificate in **Settings -> General -> VPN & Device Management**, enable **Settings -> Privacy & Security -> Developer Mode**, and allow **Local Network** access when prompted.
 
 #### Android 10+ `.apk` (`arm64-v8a`)
-For a fresh installation, open `RemoteDesk-2.2.8-android-arm64-preview.apk` on the device or use ADB.
+For a fresh installation, open `RemoteDesk-2.2.9-android-arm64-preview.apk` on the device or use ADB.
 ```bash
-adb install RemoteDesk-2.2.8-android-arm64-preview.apk
+adb install RemoteDesk-2.2.9-android-arm64-preview.apk
 ```
 
 **Android 2.2.5 and later releases** use a separate application ID (`com.remotedesk.android.stable`) and a persistent signing key. Keep the old Preview installed and install **RemoteDesk 正式版** alongside it. Sign in and pair again. Local profiles, pairing credentials and preferences stay in the old app. Use `adb install -r` only for compatible signing certificates and version codes. Public Previews 2.2.2 through 2.2.4 used different signing keys and cannot update one another in place.
@@ -352,7 +356,7 @@ dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 # Run sync server unit tests
 python -m unittest discover -s server/sync -p "test_*.py" -v
 
-# Package Windows x64 installer and Velopack feed (outputs to artifacts/releases/2.2.8)
+# Package Windows x64 installer and Velopack feed (outputs to artifacts/releases/2.2.9)
 .\packaging\build.ps1
 ```
 
@@ -406,7 +410,7 @@ Requires **macOS 15 + Xcode 16+** and `rustup target add aarch64-apple-ios`:
 # Dry-run validate Xcode project generator (works on Windows/Linux/macOS)
 python3 packaging/ios/generate_xcodeproj.py --dry-run
 
-# Build static StreamCore + EasyTier libs and package dist/ios/RemoteDesk-2.2.8-ios-arm64-unsigned.ipa
+# Build static StreamCore + EasyTier libs and package dist/ios/RemoteDesk-2.2.9-ios-arm64-unsigned.ipa
 bash packaging/ios/build_ios_unsigned_ipa.sh
 ```
 
@@ -442,5 +446,5 @@ RemoteDesk is open-source software licensed under the **GNU General Public Licen
 ---
 
 <p align="center">
-  <strong>RemoteDesk 2.2 (v2.2.8)</strong> · Built for Windows, macOS, Ubuntu, iOS &amp; Android · <a href="README.md">中文文档</a>
+  <strong>RemoteDesk 2.2 (v2.2.9)</strong> · Built for Windows, macOS, Ubuntu, iOS &amp; Android · <a href="README.md">中文文档</a>
 </p>

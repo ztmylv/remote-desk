@@ -69,6 +69,7 @@
                 <Button x:Name="UploadFilesBtn" Classes="capsule-btn" Content="传文件" Click="UploadFilesBtnClicked" />
                 <Button x:Name="ClipboardSyncBtn" Classes="capsule-btn" Tag="Selected" Content="剪贴板" Click="ClipboardSyncBtnClicked" />
                 <Button x:Name="PrivacyBtn" Classes="capsule-btn" Content="防窥" Click="PrivacyBtnClicked" />
+                <Button x:Name="PrivacyBgBtn" Classes="capsule-btn" Content="防窥背景" ToolTip.Tip="为远程 Windows / macOS 主机设置自定义防窥图片或 GIF 动图" Click="PrivacyBgBtnClicked" />
                 <Button x:Name="HotkeysBtn" Classes="capsule-btn" Content="热键/电源" Click="HotkeysBtnClicked" />
                 <Button x:Name="MuteBtn" Classes="capsule-btn" Content="声音" Click="MuteBtnClicked" />
                 <Button x:Name="HudBtn" Classes="capsule-btn" Content="仪表盘" Click="ToggleHudClicked" />
@@ -200,6 +201,71 @@
                     <Button Grid.Column="0" x:Name="PopupRestoreResBtn" Classes="capsule-btn" Content="恢复远程原分辨率" Click="RestoreResolutionClicked" />
                     <Button Grid.Column="2" Classes="primary" Padding="14,7" Content="应用并重连" Click="ApplyQualityClicked" />
                 </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- Privacy Background Popover Card -->
+        <Border x:Name="PrivacyBgPopoverCard"
+                IsVisible="False"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,60,0,0"
+                Width="380"
+                Background="#F21C1C1E"
+                BorderBrush="#30FFFFFF"
+                BorderThickness="1"
+                CornerRadius="16"
+                Padding="16">
+            <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0" Text="远程防窥背景（图片 / GIF）" Foreground="#F5F5F7" FontSize="14" FontWeight="Bold" />
+                    <Button Grid.Column="1" Classes="capsule-btn" Padding="8,3" Content="关闭" Click="ClosePopoversClicked" />
+                </Grid>
+
+                <TextBlock x:Name="PrivacyBgStatusText"
+                           Text="正在查询目标主机防窥背景…"
+                           Foreground="#D1D1D6"
+                           FontSize="12"
+                           TextWrapping="Wrap" />
+
+                <StackPanel Spacing="4">
+                    <TextBlock Text="显示填充方式" Foreground="#98989D" FontSize="11.5" />
+                    <Border Background="#1CFFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="9" Padding="2" HorizontalAlignment="Left">
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                            <Button x:Name="PrivacyBgFitCoverBtn" Classes="capsule-btn" Padding="10,4" Tag="Selected" Content="铺满裁剪" Click="PrivacyBgFitCoverClicked" />
+                            <Button x:Name="PrivacyBgFitContainBtn" Classes="capsule-btn" Padding="10,4" Content="完整居中" Click="PrivacyBgFitContainClicked" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <StackPanel Spacing="6">
+                    <Button x:Name="PrivacyBgUploadBtn"
+                            Classes="primary"
+                            HorizontalAlignment="Stretch"
+                            Content="上传图片 / GIF 动图（≤ 20 MB）"
+                            Click="PrivacyBgUploadClicked" />
+                    <Grid ColumnDefinitions="*,*">
+                        <Button Grid.Column="0"
+                                x:Name="PrivacyBgClearBtn"
+                                Classes="capsule-btn"
+                                HorizontalAlignment="Stretch"
+                                Margin="0,0,4,0"
+                                Content="恢复默认纯黑"
+                                Click="PrivacyBgClearClicked" />
+                        <Button Grid.Column="1"
+                                x:Name="PrivacyRefreshStateBtn"
+                                Classes="capsule-btn"
+                                HorizontalAlignment="Stretch"
+                                Margin="4,0,0,0"
+                                Content="刷新防窥状态"
+                                Click="PrivacyRefreshStateClicked" />
+                    </Grid>
+                </StackPanel>
+
+                <TextBlock Text="支持 PNG / JPG / BMP / WebP / GIF（≤ 20 MB）。背景将保存在被控端（Windows / macOS）；Ubuntu 被控端采用硬件黑屏机制暂不支持图片背景。"
+                           Foreground="#98989D"
+                           FontSize="11"
+                           TextWrapping="Wrap" />
             </StackPanel>
         </Border>
 

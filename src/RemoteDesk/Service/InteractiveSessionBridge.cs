@@ -8,6 +8,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -374,16 +375,27 @@ internal sealed class PrivacyCurtainController : IDisposable
     private const uint VkEnd = 0x23;
 
     private delegate IntPtr HookProcDelegate(int nCode, IntPtr wParam, IntPtr lParam);
+    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref Rect lprcMonitor, IntPtr dwData);
+
+    private sealed class CurtainWindowEntry
+    {
+        public required Window Window { get; init; }
+        public HwndSource? HwndSource { get; set; }
+        public Image? BackgroundImage { get; set; }
+        public Rect TargetBounds { get; set; }
+    }
 
     private readonly Dispatcher _dispatcher;
     private readonly PrivacyCursorSuppressionGuard _cursorSuppression;
-    private Window? _curtainWindow;
-    private HwndSource? _curtainHwndSource;
+    private readonly List<CurtainWindowEntry> _curtainWindows = [];
+    private PrivacyCurtainMedia? _activeMedia;
     private IntPtr _hotkeyHwnd;
     private bool _hotkeyRegistered;
     private IntPtr _hookHandle;
     private HookProcDelegate? _hookProc;
     private int _escapePending;
+    private int _syncBoundsPending;
+    private bool _isClosingInternally;
     private bool _disposed;
 
     public PrivacyCurtainController(Dispatcher dispatcher)
@@ -415,23 +427,44 @@ internal sealed class PrivacyCurtainController : IDisposable
             : enabled ? EnableOnUiThread() : DisableOnUiThread());
     }
 
+    public void ReloadBackground()
+    {
+        if (_disposed || !IsEnabled)
+            return;
+
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (_disposed || !IsEnabled || _curtainWindows.Count == 0)
+                return;
+
+            ApplyBackgroundToActiveCurtainsOnUiThread();
+        });
+    }
+
     public void SyncBounds()
     {
-        if (!_disposed && IsEnabled)
-            _dispatcher.BeginInvoke(() =>
+        if (_disposed || !IsEnabled)
+            return;
+
+        if (Interlocked.Exchange(ref _syncBoundsPending, 1) != 0)
+            return;
+
+        _dispatcher.BeginInvoke(() =>
+        {
+            Interlocked.Exchange(ref _syncBoundsPending, 0);
+            if (_disposed || !IsEnabled || _curtainWindows.Count == 0)
+                return;
+
+            try
             {
-                if (!IsEnabled || _curtainWindow is not { } win)
-                    return;
-                try
-                {
-                    SyncVirtualBounds(win);
-                }
-                catch (InvalidOperationException)
-                {
-                    // Never leave a partial curtain reporting that privacy is active.
-                    DisableOnUiThread();
-                }
-            });
+                SyncMonitorCurtainsOnUiThread();
+            }
+            catch (InvalidOperationException)
+            {
+                // Never leave a partial curtain reporting that privacy is active.
+                DisableOnUiThread();
+            }
+        });
     }
 
     public void Dispose()
@@ -465,31 +498,25 @@ internal sealed class PrivacyCurtainController : IDisposable
 
         try
         {
-            if (_curtainWindow is null)
+            var monitors = EnumerateMonitorRects();
+            if (monitors.Count == 0)
+                throw new InvalidOperationException("未能检测到活动物理显示器。");
+
+            var nextMedia = LoadActiveBackgroundMedia();
+            var oldMedia = _activeMedia;
+            _activeMedia = nextMedia;
+
+            try
             {
-                _curtainWindow = CreateCurtainWindow();
-                _curtainWindow.Closed += OnCurtainWindowClosed;
+                RebuildCurtainWindowsOnUiThread(monitors, nextMedia);
+                RegisterEscapeMechanismsOnUiThread();
+                nextMedia?.Start();
+            }
+            finally
+            {
+                oldMedia?.Dispose();
             }
 
-            var win = _curtainWindow;
-            var hwnd = new WindowInteropHelper(win).EnsureHandle();
-            SyncVirtualBounds(win);
-            // Keep the hit-test hook even when another application owns Ctrl+Alt+End.
-            if (_curtainHwndSource is null)
-            {
-                RegisterEscapeHotkey(win);
-                InstallEscapeHook();
-                if (_curtainHwndSource is null || (!_hotkeyRegistered && _hookHandle == IntPtr.Zero))
-                    throw new InvalidOperationException("无法注册本地紧急解除快捷键。");
-            }
-            ConfigureCurtain(hwnd);
-            if (!win.IsVisible)
-            {
-                win.Show();
-                // WPF may rewrite extended styles when the HWND first becomes visible.
-                ConfigureCurtain(hwnd);
-                SyncVirtualBounds(win);
-            }
             // Best-effort hide DWM hardware cursor sprite on the physical display;
             // process-lifetime scoped by Magnification API and never blocks the curtain.
             _cursorSuppression.TryHide();
@@ -500,10 +527,153 @@ internal sealed class PrivacyCurtainController : IDisposable
             DisableOnUiThread();
             return new AgentPrivacyResultDto(false, false, "CURTAIN_FAILED", $"已取消防窥黑屏：{ex.Message}");
         }
+
         return new AgentPrivacyResultDto(
             true,
             true,
-            Message: "已开启被控端防窥黑屏（按 Ctrl+Alt+End 可在被控端本地紧急解除）。");
+            Message: _activeMedia is not null
+                ? "已开启被控端自定义防窥背景（按 Ctrl+Alt+End 可在被控端本地紧急解除）。"
+                : "已开启被控端防窥黑屏（按 Ctrl+Alt+End 可在被控端本地紧急解除）。");
+    }
+
+    private void ApplyBackgroundToActiveCurtainsOnUiThread()
+    {
+        var nextMedia = LoadActiveBackgroundMedia();
+        var oldMedia = _activeMedia;
+        _activeMedia = nextMedia;
+
+        foreach (var entry in _curtainWindows)
+        {
+            ApplyMediaToWindow(entry, nextMedia);
+        }
+
+        oldMedia?.Dispose();
+        nextMedia?.Start();
+    }
+
+    private void SyncMonitorCurtainsOnUiThread()
+    {
+        var monitors = EnumerateMonitorRects();
+        if (monitors.Count == 0)
+            throw new InvalidOperationException("未能检测到活动物理显示器。");
+
+        if (monitors.Count == _curtainWindows.Count)
+        {
+            for (var i = 0; i < monitors.Count; i++)
+            {
+                var entry = _curtainWindows[i];
+                entry.TargetBounds = monitors[i];
+                var hwnd = new WindowInteropHelper(entry.Window).Handle;
+                SyncMonitorBounds(hwnd, monitors[i]);
+                ConfigureCurtain(hwnd);
+            }
+            return;
+        }
+
+        // Monitor topology changed (hot-plug / unplug): rebuild per-monitor curtains seamlessly.
+        UnregisterEscapeHotkey();
+        RebuildCurtainWindowsOnUiThread(monitors, _activeMedia);
+        RegisterEscapeMechanismsOnUiThread();
+    }
+
+    private void RebuildCurtainWindowsOnUiThread(IReadOnlyList<Rect> monitors, PrivacyCurtainMedia? media)
+    {
+        CloseAllCurtainWindowsOnUiThread();
+
+        foreach (var rect in monitors)
+        {
+            var win = CreateCurtainWindow();
+            win.Closed += OnCurtainWindowClosed;
+            var entry = new CurtainWindowEntry
+            {
+                Window = win,
+                TargetBounds = rect,
+            };
+            ApplyMediaToWindow(entry, media);
+            _curtainWindows.Add(entry);
+
+            var hwnd = new WindowInteropHelper(win).EnsureHandle();
+            SyncMonitorBounds(hwnd, rect);
+
+            var source = HwndSource.FromHwnd(hwnd)
+                ?? throw new InvalidOperationException("无法挂接防窥窗口消息通道。");
+            source.AddHook(CurtainWndProc);
+            entry.HwndSource = source;
+
+            ConfigureCurtain(hwnd);
+            if (!win.IsVisible)
+            {
+                win.Show();
+                // WPF may rewrite extended styles or adjust DPI scaling when the HWND first becomes visible.
+                ConfigureCurtain(hwnd);
+                SyncMonitorBounds(hwnd, rect);
+            }
+        }
+    }
+
+    private void RegisterEscapeMechanismsOnUiThread()
+    {
+        if (_curtainWindows.Count == 0)
+            throw new InvalidOperationException("缺少防窥遮罩窗口。");
+
+        RegisterEscapeHotkey(_curtainWindows[0].Window);
+        InstallEscapeHook();
+        if (!_hotkeyRegistered && _hookHandle == IntPtr.Zero)
+            throw new InvalidOperationException("无法注册本地紧急解除快捷键。");
+    }
+
+    private PrivacyCurtainMedia? LoadActiveBackgroundMedia()
+    {
+        var item = WindowsPrivacyBackgroundHelper.LoadActiveItem();
+        if (item is null)
+            return null;
+
+        return PrivacyCurtainMedia.TryLoad(_dispatcher, item);
+    }
+
+    private static void ApplyMediaToWindow(CurtainWindowEntry entry, PrivacyCurtainMedia? media)
+    {
+        if (media is null)
+        {
+            if (entry.BackgroundImage is not null)
+            {
+                entry.BackgroundImage.Source = null;
+                entry.BackgroundImage = null;
+            }
+            entry.Window.Content = null;
+            entry.Window.Background = Brushes.Black;
+            return;
+        }
+
+        if (entry.BackgroundImage is null)
+        {
+            var image = new Image
+            {
+                Source = media.Source,
+                Stretch = media.Stretch,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false,
+            };
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+
+            var root = new Grid
+            {
+                Background = Brushes.Black,
+                ClipToBounds = true,
+                IsHitTestVisible = false,
+            };
+            root.Children.Add(image);
+
+            entry.BackgroundImage = image;
+            entry.Window.Background = Brushes.Black;
+            entry.Window.Content = root;
+        }
+        else
+        {
+            entry.BackgroundImage.Source = media.Source;
+            entry.BackgroundImage.Stretch = media.Stretch;
+        }
     }
 
     // Let WPF own WS_EX_LAYERED and per-pixel alpha. SetLayeredWindowAttributes
@@ -539,16 +709,51 @@ internal sealed class PrivacyCurtainController : IDisposable
         _cursorSuppression.Restore();
         UninstallEscapeHook();
         UnregisterEscapeHotkey();
-        var win = _curtainWindow;
-        _curtainWindow = null;
-        if (win is not null)
-        {
-            win.Closed -= OnCurtainWindowClosed;
-            try { win.Close(); } catch { }
-        }
+        CloseAllCurtainWindowsOnUiThread();
+
+        var media = _activeMedia;
+        _activeMedia = null;
+        media?.Dispose();
+
         IsEnabled = false;
         Interlocked.Exchange(ref _escapePending, 0);
+        Interlocked.Exchange(ref _syncBoundsPending, 0);
         return new AgentPrivacyResultDto(true, false, Message: "已关闭被控端防窥黑屏。");
+    }
+
+    private void CloseAllCurtainWindowsOnUiThread()
+    {
+        if (_curtainWindows.Count == 0)
+            return;
+
+        _isClosingInternally = true;
+        try
+        {
+            var entries = _curtainWindows.ToArray();
+            _curtainWindows.Clear();
+
+            foreach (var entry in entries)
+            {
+                if (entry.BackgroundImage is not null)
+                {
+                    entry.BackgroundImage.Source = null;
+                    entry.BackgroundImage = null;
+                }
+
+                if (entry.HwndSource is not null)
+                {
+                    try { entry.HwndSource.RemoveHook(CurtainWndProc); } catch { }
+                    entry.HwndSource = null;
+                }
+
+                entry.Window.Closed -= OnCurtainWindowClosed;
+                try { entry.Window.Close(); } catch { }
+            }
+        }
+        finally
+        {
+            _isClosingInternally = false;
+        }
     }
 
     private void OnCurtainWindowClosed(object? sender, EventArgs e)
@@ -556,30 +761,76 @@ internal sealed class PrivacyCurtainController : IDisposable
         if (sender is Window win)
             win.Closed -= OnCurtainWindowClosed;
 
-        if (!ReferenceEquals(sender, _curtainWindow))
+        if (_isClosingInternally || _curtainWindows.Count == 0)
             return;
 
-        _curtainWindow = null;
-        _cursorSuppression.Restore();
-        UninstallEscapeHook();
-        UnregisterEscapeHotkey();
-        IsEnabled = false;
-        Interlocked.Exchange(ref _escapePending, 0);
+        if (!_curtainWindows.Any(entry => ReferenceEquals(entry.Window, sender)))
+            return;
+
+        DisableOnUiThread();
     }
 
-    private static void SyncVirtualBounds(Window win)
+    private static List<Rect> EnumerateMonitorRects()
     {
-        // The bridge is PerMonitorV2. Keep the virtual desktop and HWND in the same
-        // pixel space, including negative origins on mixed-DPI desktops.
-        var hwnd = new WindowInteropHelper(win).Handle;
-        int x = GetSystemMetrics(SmXVirtualScreen), y = GetSystemMetrics(SmYVirtualScreen);
-        int width = GetSystemMetrics(SmCxVirtualScreen), height = GetSystemMetrics(SmCyVirtualScreen);
-        if (width <= 0 || height <= 0 ||
-            !SetWindowPos(hwnd, HwndTopmost, x, y, width, height, SwpNoActivate) ||
-            !GetWindowRect(hwnd, out var bounds) ||
-            bounds.Left != x || bounds.Top != y || bounds.Right != x + width || bounds.Bottom != y + height ||
-            !GetClientRect(hwnd, out var client) || client.Right != width || client.Bottom != height)
-            throw new InvalidOperationException("防窥遮罩未能完整覆盖虚拟桌面。");
+        var rects = new List<Rect>();
+        try
+        {
+            EnumDisplayMonitors(
+                IntPtr.Zero,
+                IntPtr.Zero,
+                (IntPtr hMonitor, IntPtr _, ref Rect _, IntPtr _) =>
+                {
+                    var info = new MonitorInfo { cbSize = Marshal.SizeOf<MonitorInfo>() };
+                    if (GetMonitorInfoW(hMonitor, ref info))
+                    {
+                        var r = info.rcMonitor;
+                        if (r.Right > r.Left && r.Bottom > r.Top)
+                            rects.Add(r);
+                    }
+                    return true;
+                },
+                IntPtr.Zero);
+        }
+        catch
+        {
+        }
+
+        if (rects.Count == 0)
+        {
+            int x = GetSystemMetrics(SmXVirtualScreen), y = GetSystemMetrics(SmYVirtualScreen);
+            int width = GetSystemMetrics(SmCxVirtualScreen), height = GetSystemMetrics(SmCyVirtualScreen);
+            if (width > 0 && height > 0)
+                rects.Add(new Rect { Left = x, Top = y, Right = x + width, Bottom = y + height });
+        }
+
+        return rects;
+    }
+
+    private static void SyncMonitorBounds(IntPtr hwnd, Rect target)
+    {
+        // The bridge is PerMonitorV2. Keep every physical monitor and its HWND in the same
+        // pixel space, including negative origins on mixed-DPI multi-monitor desktops.
+        var width = target.Right - target.Left;
+        var height = target.Bottom - target.Top;
+        if (hwnd == IntPtr.Zero || width <= 0 || height <= 0)
+            throw new InvalidOperationException("显示器尺寸无效。");
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (!SetWindowPos(hwnd, HwndTopmost, target.Left, target.Top, width, height, SwpNoActivate))
+                throw new InvalidOperationException("防窥遮罩定位失败。");
+
+            if (GetWindowRect(hwnd, out var bounds) &&
+                bounds.Left == target.Left && bounds.Top == target.Top &&
+                bounds.Right == target.Right && bounds.Bottom == target.Bottom &&
+                GetClientRect(hwnd, out var client) &&
+                client.Right == width && client.Bottom == height)
+            {
+                return;
+            }
+        }
+
+        throw new InvalidOperationException("防窥遮罩未能完整覆盖目标显示器。");
     }
 
     private void InstallEscapeHook()
@@ -609,13 +860,6 @@ internal sealed class PrivacyCurtainController : IDisposable
         if (hwnd == IntPtr.Zero)
             return;
 
-        var source = HwndSource.FromHwnd(hwnd);
-        if (source is null)
-            return;
-
-        source.AddHook(CurtainWndProc);
-        _curtainHwndSource = source;
-
         if (RegisterHotKey(hwnd, EscapeHotkeyId, ModControl | ModAlt | ModNoRepeat, VkEnd))
         {
             _hotkeyHwnd = hwnd;
@@ -630,12 +874,6 @@ internal sealed class PrivacyCurtainController : IDisposable
             try { UnregisterHotKey(_hotkeyHwnd, EscapeHotkeyId); } catch { }
             _hotkeyRegistered = false;
             _hotkeyHwnd = IntPtr.Zero;
-        }
-
-        if (_curtainHwndSource is not null)
-        {
-            try { _curtainHwndSource.RemoveHook(CurtainWndProc); } catch { }
-            _curtainHwndSource = null;
         }
     }
 
@@ -662,10 +900,10 @@ internal sealed class PrivacyCurtainController : IDisposable
         if (!IsEnabled || Interlocked.Exchange(ref _escapePending, 1) != 0)
             return;
 
-        var curtain = _curtainWindow;
         _dispatcher.BeginInvoke(() =>
         {
-            if (ReferenceEquals(curtain, _curtainWindow)) DisableOnUiThread();
+            if (IsEnabled)
+                DisableOnUiThread();
         });
     }
 
@@ -700,6 +938,23 @@ internal sealed class PrivacyCurtainController : IDisposable
     {
         public int Left, Top, Right, Bottom;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int cbSize;
+        public Rect rcMonitor;
+        public Rect rcWork;
+        public uint dwFlags;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MonitorInfo lpmi);
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
@@ -1124,6 +1379,74 @@ internal sealed class SessionBridgeServer : IDisposable
                     return new SessionBridgeResponse(false, Error: "缺少防窥开关参数。");
 
                 var res = _privacy.SetEnabled(payload.Enabled);
+                return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
+            }
+            case "privacy_bg_get":
+            {
+                var info = WindowsPrivacyBackgroundHelper.GetInfo();
+                return new SessionBridgeResponse(true, JsonSerializer.Serialize(info, JsonOptions));
+            }
+            case "privacy_bg_set":
+            {
+                var payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                    ? new PrivacyBackgroundIpcSetPayload(ReloadOnly: true)
+                    : JsonSerializer.Deserialize<PrivacyBackgroundIpcSetPayload>(req.PayloadJson, JsonOptions)
+                      ?? new PrivacyBackgroundIpcSetPayload(ReloadOnly: true);
+
+                AgentPrivacyBackgroundResultDto res;
+                if (payload.ReloadOnly)
+                {
+                    _privacy.ReloadBackground();
+                    var info = WindowsPrivacyBackgroundHelper.GetInfo();
+                    res = new AgentPrivacyBackgroundResultDto(
+                        Ok: true,
+                        HasBackground: info.HasBackground,
+                        FileName: info.FileName,
+                        MimeType: info.MimeType,
+                        FitMode: info.FitMode,
+                        SizeBytes: info.SizeBytes,
+                        Sha256: info.Sha256,
+                        IsAnimated: info.IsAnimated,
+                        Message: "已热更新防窥背景。");
+                }
+                else if (!string.IsNullOrWhiteSpace(payload.SourceFilePath))
+                {
+                    res = WindowsPrivacyBackgroundHelper.SaveFromFile(
+                        payload.SourceFilePath,
+                        payload.FileName,
+                        payload.FitMode,
+                        payload.Sha256,
+                        preferProgramData: false);
+                    if (res.Ok)
+                        _privacy.ReloadBackground();
+                }
+                else if (!string.IsNullOrWhiteSpace(payload.FitMode))
+                {
+                    res = WindowsPrivacyBackgroundHelper.UpdateFitMode(payload.FitMode, preferProgramData: false);
+                    if (res.Ok)
+                        _privacy.ReloadBackground();
+                }
+                else
+                {
+                    res = new AgentPrivacyBackgroundResultDto(false, false, Error: "INVALID_REQUEST", Message: "缺少防窥背景参数。");
+                }
+
+                return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
+            }
+            case "privacy_bg_clear":
+            {
+                var payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                    ? new PrivacyBackgroundIpcClearPayload(ReloadOnly: false)
+                    : JsonSerializer.Deserialize<PrivacyBackgroundIpcClearPayload>(req.PayloadJson, JsonOptions)
+                      ?? new PrivacyBackgroundIpcClearPayload(ReloadOnly: false);
+
+                var res = payload.ReloadOnly
+                    ? new AgentPrivacyBackgroundResultDto(true, false, Message: "已恢复默认纯黑防窥背景。")
+                    : WindowsPrivacyBackgroundHelper.ClearAll();
+
+                if (res.Ok)
+                    _privacy.ReloadBackground();
+
                 return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
             }
             case "power_lock":

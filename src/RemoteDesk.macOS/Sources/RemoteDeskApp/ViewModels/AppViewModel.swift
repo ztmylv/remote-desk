@@ -6,6 +6,7 @@ import ApplicationServices
 import Darwin
 import Metal
 import CoreMedia
+import UniformTypeIdentifiers
 import VideoToolbox
 import RemoteDeskCore
 
@@ -193,6 +194,14 @@ public final class AppViewModel: ObservableObject {
     @Published public var isHostModeBusy: Bool = false
     @Published public var isSunshineActionBusy: Bool = false
     @Published public var isSyncingDevices: Bool = false
+    @Published public var privacyBackgroundInfo: AgentPrivacyBackgroundInfoDto = AgentPrivacyBackgroundInfoDto(
+        supported: true,
+        hasBackground: false,
+        fitMode: PrivacyBackgroundFitMode.cover.rawValue
+    )
+    @Published public var privacyBackgroundPreviewImage: NSImage?
+    @Published public var privacyBackgroundFitMode: String = PrivacyBackgroundFitMode.cover.rawValue
+    @Published public var isPrivacyBackgroundBusy: Bool = false
 
     // MARK: - Engines & Settings & Updates
     @Published public var sunshineEngineStatus: EngineStatus
@@ -401,6 +410,7 @@ public final class AppViewModel: ObservableObject {
             if self.activeSessionControllers.isEmpty {
                 await self.updateLocalControllingStateSerialized(isControlling: false, sessionId: nil)
             }
+            await self.refreshPrivacyBackground()
         }
     }
 
@@ -1865,6 +1875,193 @@ public final class AppViewModel: ObservableObject {
             } catch {
                 showBanner("启动 remotedesk-agent 失败：\(error.localizedDescription)", tone: .danger)
             }
+        }
+    }
+
+    // MARK: - Local Privacy Background Actions
+
+    public func refreshPrivacyBackground() async {
+        let userStore = PrivacyBackgroundStore(directory: AgentIpcConstants.getUserApplicationSupportDirectory())
+        let systemStore = PrivacyBackgroundStore(directory: AgentIpcConstants.getSystemApplicationSupportDirectory())
+
+        var info: AgentPrivacyBackgroundInfoDto?
+        if daemonStatus?.serviceRunning == true {
+            info = await agentIpc.getPrivacyBackground()
+        }
+
+        if info == nil {
+            let userInfo = userStore.getInfo()
+            if userInfo.hasBackground {
+                info = userInfo
+            } else {
+                let sysInfo = systemStore.getInfo()
+                info = sysInfo.hasBackground ? sysInfo : userInfo
+            }
+        }
+
+        let resolved = info ?? AgentPrivacyBackgroundInfoDto(supported: true, hasBackground: false)
+        privacyBackgroundInfo = resolved
+        privacyBackgroundFitMode = PrivacyBackgroundStore.normalizeFitMode(resolved.fitMode)
+
+        if resolved.hasBackground {
+            let previewURL: URL?
+            if let userURL = userStore.storedImageURL(),
+               resolved.sha256 == nil || userStore.getInfo().sha256 == resolved.sha256 {
+                previewURL = userURL
+            } else if let sysURL = systemStore.storedImageURL() {
+                previewURL = sysURL
+            } else {
+                previewURL = userStore.storedImageURL()
+            }
+
+            if let previewURL, let img = NSImage(contentsOf: previewURL) {
+                privacyBackgroundPreviewImage = img
+            } else {
+                privacyBackgroundPreviewImage = nil
+            }
+        } else {
+            privacyBackgroundPreviewImage = nil
+        }
+    }
+
+    public func chooseAndUploadLocalPrivacyBackground() {
+        guard !isPrivacyBackgroundBusy else { return }
+        let panel = NSOpenPanel()
+        panel.title = "选择防窥背景图片或 GIF 动图（≤ 20 MB）"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        var types: [UTType] = [.png, .jpeg, .bmp, .gif]
+        if let webpType = UTType(filenameExtension: "webp") {
+            types.append(webpType)
+        }
+        panel.allowedContentTypes = types
+
+        guard panel.runModal() == .OK, let fileURL = panel.url else { return }
+        Task { await uploadLocalPrivacyBackground(fileURL: fileURL) }
+    }
+
+    public func uploadLocalPrivacyBackground(fileURL: URL) async {
+        guard !isPrivacyBackgroundBusy else { return }
+        isPrivacyBackgroundBusy = true
+        defer { isPrivacyBackgroundBusy = false }
+
+        let fitMode = PrivacyBackgroundStore.normalizeFitMode(privacyBackgroundFitMode)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: fileURL.path) else {
+            showBanner("找不到选中的图片文件。", tone: .warning)
+            return
+        }
+
+        do {
+            let attrs = try fm.attributesOfItem(atPath: fileURL.path)
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            if size <= 0 {
+                showBanner("选中的图片文件为空。", tone: .warning)
+                return
+            }
+            if size > PrivacyBackgroundStore.maxFileSizeBytes {
+                showBanner("防窥背景文件不能超过 20 MB。", tone: .warning)
+                return
+            }
+            let data = try Data(contentsOf: fileURL)
+            guard PrivacyBackgroundStore.detectFormat(data: data) != nil else {
+                showBanner("仅支持 PNG、JPEG、BMP、WebP 或 GIF 格式的图片/动图。", tone: .warning)
+                return
+            }
+
+            let sha = CryptoHexHelpers.sha256Hex(data)
+            let fileName = fileURL.lastPathComponent
+
+            let res: AgentPrivacyBackgroundResultDto
+            if daemonStatus?.serviceRunning == true {
+                res = await agentIpc.setPrivacyBackground(
+                    filePath: fileURL.path,
+                    fileName: fileName,
+                    fitMode: fitMode,
+                    sha256: sha
+                )
+            } else {
+                let userStore = PrivacyBackgroundStore(directory: AgentIpcConstants.getUserApplicationSupportDirectory())
+                res = userStore.save(fileName: fileName, data: data, declaredSha256: sha, fitMode: fitMode).result
+            }
+
+            if res.ok {
+                privacyBackgroundPreviewImage = NSImage(data: data)
+                privacyBackgroundFitMode = PrivacyBackgroundStore.normalizeFitMode(res.fitMode)
+                privacyBackgroundInfo = AgentPrivacyBackgroundInfoDto(
+                    supported: true,
+                    hasBackground: res.hasBackground,
+                    fileName: res.fileName,
+                    mimeType: res.mimeType,
+                    fitMode: res.fitMode,
+                    sizeBytes: res.sizeBytes,
+                    sha256: res.sha256,
+                    isAnimated: res.isAnimated
+                )
+                showBanner(res.message ?? "已保存防窥背景图片。", tone: .ready)
+            } else {
+                showBanner(res.message ?? "保存防窥背景失败。", tone: .danger)
+            }
+        } catch {
+            showBanner("读取防窥背景失败：\(error.localizedDescription)", tone: .danger)
+        }
+    }
+
+    public func updateLocalPrivacyBackgroundFitMode(_ newFitMode: String) async {
+        let normalized = PrivacyBackgroundStore.normalizeFitMode(newFitMode)
+        privacyBackgroundFitMode = normalized
+        guard privacyBackgroundInfo.hasBackground, !isPrivacyBackgroundBusy else { return }
+
+        isPrivacyBackgroundBusy = true
+        defer { isPrivacyBackgroundBusy = false }
+
+        let res: AgentPrivacyBackgroundResultDto
+        if daemonStatus?.serviceRunning == true {
+            res = await agentIpc.setPrivacyBackground(
+                filePath: "",
+                fileName: "",
+                fitMode: normalized,
+                sha256: nil
+            )
+        } else {
+            let userStore = PrivacyBackgroundStore(directory: AgentIpcConstants.getUserApplicationSupportDirectory())
+            res = userStore.updateFitMode(normalized)
+        }
+
+        if res.ok {
+            privacyBackgroundFitMode = PrivacyBackgroundStore.normalizeFitMode(res.fitMode)
+            privacyBackgroundInfo.fitMode = privacyBackgroundFitMode
+            showBanner("防窥背景填充模式已切换为「\(normalized == "contain" ? "完整居中" : "铺满裁剪")」。", tone: .ready)
+        } else {
+            showBanner(res.message ?? "切换填充模式失败。", tone: .warning)
+        }
+    }
+
+    public func clearLocalPrivacyBackground() async {
+        guard !isPrivacyBackgroundBusy else { return }
+        isPrivacyBackgroundBusy = true
+        defer { isPrivacyBackgroundBusy = false }
+
+        let userStore = PrivacyBackgroundStore(directory: AgentIpcConstants.getUserApplicationSupportDirectory())
+        let res: AgentPrivacyBackgroundResultDto
+        if daemonStatus?.serviceRunning == true {
+            res = await agentIpc.clearPrivacyBackground()
+            _ = userStore.clear()
+        } else {
+            res = userStore.clear()
+        }
+
+        if res.ok {
+            privacyBackgroundPreviewImage = nil
+            privacyBackgroundInfo = AgentPrivacyBackgroundInfoDto(
+                supported: true,
+                hasBackground: false,
+                fitMode: privacyBackgroundFitMode
+            )
+            showBanner(res.message ?? "已恢复默认纯黑防窥背景。", tone: .neutral)
+        } else {
+            showBanner(res.message ?? "清除防窥背景失败。", tone: .warning)
         }
     }
 
