@@ -25,6 +25,32 @@ public struct AppSettings: Codable, Equatable, Sendable {
         set { autoMatchResolutionOptIn = newValue }
     }
     public var autoSyncClipboard: Bool
+    public var autoCheckUpdates: Bool
+    public var ignoredUpdateVersion: String?
+
+    enum CodingKeys: String, CodingKey {
+        case devices
+        case sunshinePath
+        case easyTierPath
+        case easyTier
+        case downloadMirrorPrefix
+        case updateRepository
+        case useDarkTheme
+        case hostModeEnabled
+        case defaultStream
+        case account
+        case localDeviceKey
+        case localDeviceName
+        case deviceAliases
+        case pairedDeviceIds
+        case securityPinRequired
+        case securityPinSalt
+        case securityPinHash
+        case autoMatchResolutionOptIn
+        case autoSyncClipboard
+        case autoCheckUpdates
+        case ignoredUpdateVersion
+    }
 
     public init(
         devices: [DeviceProfile] = [],
@@ -45,7 +71,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         securityPinSalt: String? = nil,
         securityPinHash: String? = nil,
         autoMatchResolution: Bool = false,
-        autoSyncClipboard: Bool = true
+        autoSyncClipboard: Bool = true,
+        autoCheckUpdates: Bool = true,
+        ignoredUpdateVersion: String? = nil
     ) {
         self.devices = devices
         self.sunshinePath = sunshinePath
@@ -66,6 +94,36 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.securityPinHash = securityPinHash
         self.autoMatchResolutionOptIn = autoMatchResolution
         self.autoSyncClipboard = autoSyncClipboard
+        self.autoCheckUpdates = autoCheckUpdates
+        let trimmedIgnored = ignoredUpdateVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.ignoredUpdateVersion = (trimmedIgnored?.isEmpty == false) ? trimmedIgnored : nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.devices = try c.decodeIfPresent([DeviceProfile].self, forKey: .devices) ?? []
+        self.sunshinePath = try c.decodeIfPresent(String.self, forKey: .sunshinePath)
+        self.easyTierPath = try c.decodeIfPresent(String.self, forKey: .easyTierPath)
+        self.easyTier = try c.decodeIfPresent(EasyTierConfig.self, forKey: .easyTier)
+        self.downloadMirrorPrefix = try c.decodeIfPresent(String.self, forKey: .downloadMirrorPrefix)
+        self.updateRepository = try c.decodeIfPresent(String.self, forKey: .updateRepository)
+        self.useDarkTheme = try c.decodeIfPresent(Bool.self, forKey: .useDarkTheme) ?? false
+        self.hostModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .hostModeEnabled) ?? false
+        self.defaultStream = try c.decodeIfPresent(StreamOptions.self, forKey: .defaultStream)
+        self.account = try c.decodeIfPresent(AccountSettings.self, forKey: .account)
+        self.localDeviceKey = try c.decodeIfPresent(String.self, forKey: .localDeviceKey)
+        self.localDeviceName = try c.decodeIfPresent(String.self, forKey: .localDeviceName)
+        self.deviceAliases = try c.decodeIfPresent([String: String].self, forKey: .deviceAliases)
+        self.pairedDeviceIds = try c.decodeIfPresent([String].self, forKey: .pairedDeviceIds)
+        self.securityPinRequired = try c.decodeIfPresent(Bool.self, forKey: .securityPinRequired) ?? false
+        self.securityPinSalt = try c.decodeIfPresent(String.self, forKey: .securityPinSalt)
+        self.securityPinHash = try c.decodeIfPresent(String.self, forKey: .securityPinHash)
+        self.autoMatchResolutionOptIn = try c.decodeIfPresent(Bool.self, forKey: .autoMatchResolutionOptIn) ?? false
+        self.autoSyncClipboard = try c.decodeIfPresent(Bool.self, forKey: .autoSyncClipboard) ?? true
+        self.autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
+        let rawIgnored = try c.decodeIfPresent(String.self, forKey: .ignoredUpdateVersion)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.ignoredUpdateVersion = (rawIgnored?.isEmpty == false) ? rawIgnored : nil
     }
 }
 
@@ -115,6 +173,8 @@ public final class SettingsStore: @unchecked Sendable {
         let securityPinHash: String?
         let autoMatchResolutionOptIn: Bool?
         let autoSyncClipboard: Bool?
+        let autoCheckUpdates: Bool?
+        let ignoredUpdateVersion: String?
         let device: StoredDeviceEntry?
     }
 
@@ -210,7 +270,9 @@ public final class SettingsStore: @unchecked Sendable {
             securityPinSalt: stored.securityPinSalt,
             securityPinHash: stored.securityPinHash,
             autoMatchResolution: stored.autoMatchResolutionOptIn ?? false,
-            autoSyncClipboard: stored.autoSyncClipboard ?? true
+            autoSyncClipboard: stored.autoSyncClipboard ?? true,
+            autoCheckUpdates: stored.autoCheckUpdates ?? true,
+            ignoredUpdateVersion: stored.ignoredUpdateVersion
         )
     }
 

@@ -140,6 +140,7 @@ public final class MobileAppViewModel: ObservableObject {
     private let peerClient = AgentPeerClient()
     private let autoPairOrchestrator: AutoPairOrchestrator
     private let easyTierBridge = EasyTierFfiBridge.shared
+    private let updateService = AppUpdateService()
     private var cachedIdentity: GameStreamIdentity?
 
     // MARK: - Navigation & Theme
@@ -247,7 +248,22 @@ public final class MobileAppViewModel: ObservableObject {
     @Published public var isConnectingOrPairing: Bool = false
     @Published public var connectingStatusMessage: String?
 
-    @Published public var activeSessionLaunch: ActiveMobileSessionLaunch?
+    @Published public var activeSessionLaunch: ActiveMobileSessionLaunch? {
+        didSet {
+            if oldValue != nil && activeSessionLaunch == nil {
+                handleRemoteSessionEnded()
+            }
+        }
+    }
+
+    // MARK: - App Updates State
+    @Published public var latestReleaseResult: ReleaseCheckResult?
+    @Published public var updatePromptRelease: ReleaseCheckResult?
+    @Published public var isPresentingUpdatePrompt: Bool = false
+    @Published public var isCheckingUpdate: Bool = false
+    @Published public var hasPendingDeferredUpdate: Bool = false
+    @Published public var updateStatusText: String = "点击「检查更新」检测 GitHub 最新 iOS (.ipa) 发行版。"
+    @Published public var updateRepoInput: String = AppUpdateService.defaultRepository
 
     // MARK: - Network & Account Sync
     @Published public var isRegisterMode: Bool = false
@@ -289,6 +305,11 @@ public final class MobileAppViewModel: ObservableObject {
     private var easyTierRouteRefreshTask: Task<Void, Never>?
     private var runtimeRefreshTask: Task<Void, Never>?
     private var lastRuntimeRefreshStartedAt: Date = .distantPast
+    private var dismissedUpdateSessionVersion: String?
+    private var pendingDeferredUpdateRelease: ReleaseCheckResult?
+    private var hasTriggeredStartupUpdateCheck: Bool = false
+    private var startupUpdateCheckTask: Task<Void, Never>?
+    private var deferredUpdateResumeTask: Task<Void, Never>?
 
     public init() {
         self.autoPairOrchestrator = AutoPairOrchestrator(peerClient: peerClient)
@@ -298,6 +319,8 @@ public final class MobileAppViewModel: ObservableObject {
     deinit {
         heartbeatTimer?.invalidate()
         runtimeRefreshTask?.cancel()
+        startupUpdateCheckTask?.cancel()
+        deferredUpdateResumeTask?.cancel()
     }
 
     // MARK: - Computed Properties
@@ -382,6 +405,17 @@ public final class MobileAppViewModel: ObservableObject {
         return unifiedDevices.first(where: { $0.uniqueKey == key })
     }
 
+    public var isInRemoteSession: Bool {
+        activeSessionLaunch != nil || OrientationManager.shared.isSessionActive
+    }
+
+    public var hasAvailableUpdateBadge: Bool {
+        UpdatePromptPolicy.shouldShowUpdateBadge(
+            release: latestReleaseResult,
+            ignoredUpdateVersion: settings.ignoredUpdateVersion
+        )
+    }
+
     // MARK: - Startup & Lifecycle
 
     private func loadInitialState() {
@@ -438,6 +472,9 @@ public final class MobileAppViewModel: ObservableObject {
 
         activeStreamOptions = StreamOptions.normalize(settings.defaultStream)
         localHostRenameInput = localDisplayName
+        updateRepoInput = (settings.updateRepository?.isEmpty == false)
+            ? settings.updateRepository!
+            : AppUpdateService.defaultRepository
 
         if let acct = settings.account {
             syncServerUrlInput = acct.serverUrl
@@ -465,6 +502,7 @@ public final class MobileAppViewModel: ObservableObject {
         hasCompletedInitialSceneBoot = true
         if UIApplication.shared.applicationState == .active {
             startBackgroundLoop()
+            scheduleStartupUpdateCheckIfNeeded()
         }
     }
 
@@ -473,6 +511,8 @@ public final class MobileAppViewModel: ObservableObject {
         refreshDynamicIslandSupport()
         guard hasCompletedInitialSceneBoot else { return }
         startBackgroundLoop()
+        scheduleStartupUpdateCheckIfNeeded()
+        tryPresentPendingDeferredUpdateIfReady()
     }
 
     public func handleSceneDidEnterBackground() {
@@ -480,6 +520,12 @@ public final class MobileAppViewModel: ObservableObject {
         heartbeatTimer = nil
         runtimeRefreshTask?.cancel()
         runtimeRefreshTask = nil
+        deferredUpdateResumeTask?.cancel()
+        deferredUpdateResumeTask = nil
+        if !hasTriggeredStartupUpdateCheck {
+            startupUpdateCheckTask?.cancel()
+            startupUpdateCheckTask = nil
+        }
     }
 
     public func startBackgroundLoop() {
@@ -2029,6 +2075,276 @@ public final class MobileAppViewModel: ObservableObject {
         manualEasyTierVirtualIpv4 = et.virtualIpv4 ?? ""
         manualEasyTierAutoAssign = et.autoAssignIpv4
         easyTierRouteMode = et.routeMode
+    }
+
+    // MARK: - App Updates
+
+    public func updateAutoCheckUpdates(_ enabled: Bool) {
+        settings.autoCheckUpdates = enabled
+        persistSettingsQuietly()
+        if !enabled {
+            pendingDeferredUpdateRelease = nil
+            hasPendingDeferredUpdate = false
+            startupUpdateCheckTask?.cancel()
+            startupUpdateCheckTask = nil
+            deferredUpdateResumeTask?.cancel()
+            deferredUpdateResumeTask = nil
+        } else if hasCompletedInitialSceneBoot && !hasTriggeredStartupUpdateCheck {
+            scheduleStartupUpdateCheckIfNeeded()
+        }
+    }
+
+    public func clearIgnoredUpdateVersion() {
+        settings.ignoredUpdateVersion = nil
+        persistSettingsQuietly()
+        if let rel = latestReleaseResult, rel.isUpdateAvailable {
+            updateStatusText = "已恢复版本提醒：发现新版本 v\(rel.latestVersion)。"
+        }
+    }
+
+    public func saveUpdateRepository() {
+        do {
+            let normalized = try AppUpdateService.normalizeRepository(updateRepoInput)
+            updateRepoInput = normalized
+            settings.updateRepository = normalized
+            persistSettingsQuietly()
+            updateStatusText = "已保存更新仓库：\(normalized)"
+        } catch {
+            updateStatusText = error.localizedDescription
+        }
+    }
+
+    public func resetUpdateRepository() {
+        updateRepoInput = AppUpdateService.defaultRepository
+        settings.updateRepository = AppUpdateService.defaultRepository
+        persistSettingsQuietly()
+        updateStatusText = "已恢复默认仓库：\(AppUpdateService.defaultRepository)"
+    }
+
+    private func scheduleStartupUpdateCheckIfNeeded() {
+        guard !hasTriggeredStartupUpdateCheck,
+              settings.autoCheckUpdates,
+              startupUpdateCheckTask == nil else { return }
+
+        startupUpdateCheckTask = Task { @MainActor [weak self] in
+            defer { self?.startupUpdateCheckTask = nil }
+            do {
+                try await Task.sleep(nanoseconds: UpdatePromptPolicy.startupCheckDelayNanoseconds)
+            } catch {
+                return
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.settings.autoCheckUpdates,
+                  UIApplication.shared.applicationState == .active else { return }
+            self.hasTriggeredStartupUpdateCheck = true
+            await self.performAutomaticUpdateCheck()
+        }
+    }
+
+    private func performAutomaticUpdateCheck() async {
+        guard settings.autoCheckUpdates, !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        defer { isCheckingUpdate = false }
+
+        do {
+            let res = try await updateService.checkLatestRelease(
+                currentVersion: Self.appVersion,
+                repository: settings.updateRepository
+            )
+            latestReleaseResult = res
+            updateStatusText = formatUpdateStatusText(for: res)
+            let decision = UpdatePromptPolicy.evaluate(
+                release: res,
+                trigger: .startupAuto,
+                autoCheckUpdates: settings.autoCheckUpdates,
+                ignoredUpdateVersion: settings.ignoredUpdateVersion,
+                dismissedSessionVersion: dismissedUpdateSessionVersion,
+                isInRemoteSession: isInRemoteSession,
+                isAppInBackgroundOrMinimized: UIApplication.shared.applicationState != .active
+            )
+            switch decision {
+            case .showDialog:
+                pendingDeferredUpdateRelease = nil
+                hasPendingDeferredUpdate = false
+                if !isPresentingUpdatePrompt {
+                    presentUpdatePrompt(with: res)
+                }
+            case .deferWithBadge:
+                pendingDeferredUpdateRelease = res
+                hasPendingDeferredUpdate = true
+            case .none, .suppressedIgnored, .suppressedSessionDismissed, .suppressedAutoCheckDisabled:
+                pendingDeferredUpdateRelease = nil
+                hasPendingDeferredUpdate = false
+            }
+        } catch {
+            // Silent on transient startup network errors so launch experience stays clean.
+            if latestReleaseResult == nil {
+                updateStatusText = "自动检查更新未完成：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func checkForUpdates(manual: Bool = true) async {
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        defer { isCheckingUpdate = false }
+        updateStatusText = "正在检查 GitHub 最新 iOS 发行版…"
+
+        do {
+            let res = try await updateService.checkLatestRelease(
+                currentVersion: Self.appVersion,
+                repository: settings.updateRepository
+            )
+            latestReleaseResult = res
+            updateStatusText = formatUpdateStatusText(for: res)
+            let decision = UpdatePromptPolicy.evaluate(
+                release: res,
+                trigger: manual ? .manual : .startupAuto,
+                autoCheckUpdates: settings.autoCheckUpdates,
+                ignoredUpdateVersion: settings.ignoredUpdateVersion,
+                dismissedSessionVersion: dismissedUpdateSessionVersion,
+                isInRemoteSession: isInRemoteSession,
+                isAppInBackgroundOrMinimized: UIApplication.shared.applicationState != .active
+            )
+
+            switch decision {
+            case .showDialog:
+                pendingDeferredUpdateRelease = nil
+                hasPendingDeferredUpdate = false
+                presentUpdatePrompt(with: res)
+            case .deferWithBadge:
+                pendingDeferredUpdateRelease = res
+                hasPendingDeferredUpdate = true
+            case .none:
+                pendingDeferredUpdateRelease = nil
+                hasPendingDeferredUpdate = false
+                if manual {
+                    showBanner("当前已是最新版本（v\(res.currentVersion)）。", tone: .ready)
+                }
+            case .suppressedIgnored, .suppressedSessionDismissed, .suppressedAutoCheckDisabled:
+                pendingDeferredUpdateRelease = nil
+                hasPendingDeferredUpdate = false
+            }
+        } catch {
+            updateStatusText = "检查更新失败：\(error.localizedDescription)"
+            if manual {
+                showBanner("检查更新失败：\(error.localizedDescription)", tone: .warning)
+            }
+        }
+    }
+
+    private func handleRemoteSessionEnded() {
+        guard pendingDeferredUpdateRelease != nil else { return }
+        deferredUpdateResumeTask?.cancel()
+        deferredUpdateResumeTask = Task { @MainActor [weak self] in
+            defer { self?.deferredUpdateResumeTask = nil }
+            do {
+                try await Task.sleep(nanoseconds: 350_000_000)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.tryPresentPendingDeferredUpdateIfReady()
+        }
+    }
+
+    public func tryPresentPendingDeferredUpdateIfReady() {
+        guard let pending = pendingDeferredUpdateRelease, !isPresentingUpdatePrompt else { return }
+        let decision = UpdatePromptPolicy.evaluate(
+            release: pending,
+            trigger: .pendingResume,
+            autoCheckUpdates: settings.autoCheckUpdates,
+            ignoredUpdateVersion: settings.ignoredUpdateVersion,
+            dismissedSessionVersion: dismissedUpdateSessionVersion,
+            isInRemoteSession: isInRemoteSession,
+            isAppInBackgroundOrMinimized: UIApplication.shared.applicationState != .active
+        )
+        switch decision {
+        case .showDialog:
+            pendingDeferredUpdateRelease = nil
+            hasPendingDeferredUpdate = false
+            presentUpdatePrompt(with: pending)
+        case .deferWithBadge:
+            break
+        case .none, .suppressedIgnored, .suppressedSessionDismissed, .suppressedAutoCheckDisabled:
+            pendingDeferredUpdateRelease = nil
+            hasPendingDeferredUpdate = false
+        }
+    }
+
+    public func presentUpdatePrompt(with release: ReleaseCheckResult) {
+        updatePromptRelease = release
+        isPresentingUpdatePrompt = true
+    }
+
+    public func presentUpdatePromptForLatestRelease() {
+        guard let rel = latestReleaseResult, rel.isUpdateAvailable else { return }
+        presentUpdatePrompt(with: rel)
+    }
+
+    public func remindLaterForUpdate() {
+        if let rel = updatePromptRelease ?? latestReleaseResult {
+            dismissedUpdateSessionVersion = UpdatePromptPolicy.normalizeVersion(rel.latestVersion)
+        }
+        pendingDeferredUpdateRelease = nil
+        hasPendingDeferredUpdate = false
+        isPresentingUpdatePrompt = false
+    }
+
+    public func handleUpdatePromptDismissed() {
+        if let rel = updatePromptRelease ?? latestReleaseResult,
+           !UpdatePromptPolicy.isVersionIgnored(latestVersion: rel.latestVersion, ignoredVersion: settings.ignoredUpdateVersion) {
+            dismissedUpdateSessionVersion = UpdatePromptPolicy.normalizeVersion(rel.latestVersion)
+        }
+        pendingDeferredUpdateRelease = nil
+        hasPendingDeferredUpdate = false
+        isPresentingUpdatePrompt = false
+    }
+
+    public func ignoreCurrentUpdateVersion() {
+        if let rel = updatePromptRelease ?? latestReleaseResult,
+           let normalized = UpdatePromptPolicy.normalizeVersion(rel.latestVersion) {
+            settings.ignoredUpdateVersion = normalized
+            persistSettingsQuietly()
+            updateStatusText = "已忽略 v\(normalized)，后续更高版本发布时将自动恢复提醒。"
+        }
+        pendingDeferredUpdateRelease = nil
+        hasPendingDeferredUpdate = false
+        isPresentingUpdatePrompt = false
+    }
+
+    public func openUpdateReleasePage(url overrideUrl: String? = nil) {
+        let urlStr = overrideUrl
+            ?? updatePromptRelease?.releasePageUrl
+            ?? latestReleaseResult?.releasePageUrl
+            ?? (try? AppUpdateService.buildReleasesPageUrl(settings.updateRepository))
+            ?? "https://github.com/\(AppUpdateService.defaultRepository)/releases/latest"
+        guard let url = URL(string: urlStr) else { return }
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    }
+
+    @discardableResult
+    public func copyIpaDownloadUrl(for release: ReleaseCheckResult) -> Bool {
+        let urlString = release.iosAsset?.downloadUrl ?? release.releasePageUrl
+        guard !urlString.isEmpty else { return false }
+        copyToPasteboard(urlString)
+        if release.iosAsset != nil {
+            showBanner("已复制 .ipa 下载链接，可在 AltStore / SideStore / TrollStore 中导入升级。", tone: .ready)
+        } else {
+            showBanner("当前版本暂未附带 .ipa 资产，已复制发布页链接。", tone: .accent)
+        }
+        return true
+    }
+
+    private func formatUpdateStatusText(for res: ReleaseCheckResult) -> String {
+        if res.isUpdateAvailable {
+            if let ipa = res.iosAsset {
+                return "发现新版本 v\(res.latestVersion)（\(ipa.name)，\(ipa.formattedSize)）"
+            }
+            return "发现新版本 v\(res.latestVersion)，请前往发布页查看下载。"
+        }
+        return "当前已是最新版本（v\(res.currentVersion)）。"
     }
 
     // MARK: - Helpers

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public struct ReleaseAssetInfo: Codable, Equatable, Sendable {
     public let name: String
@@ -9,6 +10,29 @@ public struct ReleaseAssetInfo: Codable, Equatable, Sendable {
         self.name = name
         self.downloadUrl = downloadUrl
         self.sizeBytes = sizeBytes
+    }
+
+    /// Human-readable byte size (e.g. `24.0 MB` or `512 KB`).
+    public var formattedSize: String {
+        Self.formatByteCount(sizeBytes)
+    }
+
+    public static func formatByteCount(_ bytes: Int64) -> String {
+        let clamped = max(0, bytes)
+        let kb: Double = 1024.0
+        let mb = kb * 1024.0
+        let gb = mb * 1024.0
+        let val = Double(clamped)
+        if val >= gb {
+            return String(format: "%.2f GB", val / gb)
+        }
+        if val >= mb {
+            return String(format: "%.1f MB", val / mb)
+        }
+        if val >= kb {
+            return String(format: "%.0f KB", val / kb)
+        }
+        return "\(clamped) B"
     }
 }
 
@@ -21,6 +45,11 @@ public struct ReleaseCheckResult: Equatable, Sendable {
     public let releaseNotes: String
     public let releasePageUrl: String
     public let setupAsset: ReleaseAssetInfo?
+    public let setupChecksumAsset: ReleaseAssetInfo?
+    public let iosAsset: ReleaseAssetInfo?
+    public let iosChecksumAsset: ReleaseAssetInfo?
+    public let publishedAt: Date?
+    public let allAssets: [ReleaseAssetInfo]
 
     public init(
         isUpdateAvailable: Bool,
@@ -30,7 +59,12 @@ public struct ReleaseCheckResult: Equatable, Sendable {
         releaseName: String,
         releaseNotes: String,
         releasePageUrl: String,
-        setupAsset: ReleaseAssetInfo?
+        setupAsset: ReleaseAssetInfo?,
+        setupChecksumAsset: ReleaseAssetInfo? = nil,
+        iosAsset: ReleaseAssetInfo? = nil,
+        iosChecksumAsset: ReleaseAssetInfo? = nil,
+        publishedAt: Date? = nil,
+        allAssets: [ReleaseAssetInfo] = []
     ) {
         self.isUpdateAvailable = isUpdateAvailable
         self.currentVersion = currentVersion
@@ -40,6 +74,31 @@ public struct ReleaseCheckResult: Equatable, Sendable {
         self.releaseNotes = releaseNotes
         self.releasePageUrl = releasePageUrl
         self.setupAsset = setupAsset
+        self.setupChecksumAsset = setupChecksumAsset
+        self.iosAsset = iosAsset
+        self.iosChecksumAsset = iosChecksumAsset
+        self.publishedAt = publishedAt
+        self.allAssets = allAssets
+    }
+
+    /// Formats `publishedAt` as `yyyy-MM-dd` in the specified time zone.
+    public func formattedPublishedDate(timeZone: TimeZone = .current) -> String? {
+        guard let publishedAt else { return nil }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: publishedAt)
+    }
+
+    /// Primary distribution asset for the current Apple platform (`.dmg`/`.zip` on macOS, `.ipa` on iOS).
+    public var primaryAssetForCurrentPlatform: ReleaseAssetInfo? {
+        #if os(iOS)
+        return iosAsset
+        #else
+        return setupAsset
+        #endif
     }
 }
 
@@ -84,6 +143,7 @@ public final class AppUpdateService: @unchecked Sendable {
     private static let maxRepositorySegmentLength = 100
     private static let maxReleaseNotesLength = 4000
     private static let maxFileNameLength = 120
+    private static let maxChecksumFileBytes = 64 * 1024
 
     private let session: URLSession
     public let downloadDirectory: URL
@@ -224,6 +284,7 @@ public final class AppUpdateService: @unchecked Sendable {
         let releaseNotes = truncateReleaseNotes((root["body"] as? String) ?? "")
         let htmlUrl = (root["html_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let releasePageUrl = isValidHttpsUrl(htmlUrl) ? htmlUrl : (try buildReleasesPageUrl(normalizedRepo))
+        let publishedAt = parseIso8601Date(root["published_at"] as? String)
 
         let versionSource = !tagName.isEmpty ? tagName : releaseName
         let latestVersion = stripLeadingV(versionSource)
@@ -243,6 +304,9 @@ public final class AppUpdateService: @unchecked Sendable {
         }
 
         let setupAsset = selectMacSetupAsset(assets, architecture: architecture)
+        let setupChecksumAsset = selectCompanionSha256Asset(for: setupAsset, in: assets)
+        let iosAsset = selectIosIpaAsset(assets)
+        let iosChecksumAsset = selectCompanionSha256Asset(for: iosAsset, in: assets)
 
         return ReleaseCheckResult(
             isUpdateAvailable: isUpdateAvailable,
@@ -252,8 +316,164 @@ public final class AppUpdateService: @unchecked Sendable {
             releaseName: releaseName,
             releaseNotes: releaseNotes,
             releasePageUrl: releasePageUrl,
-            setupAsset: setupAsset
+            setupAsset: setupAsset,
+            setupChecksumAsset: setupChecksumAsset,
+            iosAsset: iosAsset,
+            iosChecksumAsset: iosChecksumAsset,
+            publishedAt: publishedAt,
+            allAssets: assets
         )
+    }
+
+    public static func parseIso8601Date(_ raw: String?) -> Date? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: trimmed) {
+            return date
+        }
+
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: trimmed)
+    }
+
+    public static func selectIosIpaAsset(_ assets: [ReleaseAssetInfo]) -> ReleaseAssetInfo? {
+        var best: ReleaseAssetInfo? = nil
+        var bestTier = Int.max
+        var bestScore = Int.min
+
+        for asset in assets {
+            let lower = asset.name.lowercased()
+            if lower.contains(".sha256") || lower.contains(".sig") || lower.contains(".asc") ||
+               lower.contains("windows") || lower.contains("linux") || lower.contains("ubuntu") ||
+               lower.contains("macos") || lower.contains("darwin") || lower.contains("android") {
+                continue
+            }
+            guard lower.hasSuffix(".ipa") else { continue }
+
+            let hasRemoteDesk = lower.contains("remotedesk")
+            let isIos = lower.contains("ios")
+            let isArm64 = lower.contains("arm64") || lower.contains("aarch64")
+            let isUnsigned = lower.contains("unsigned")
+
+            let tier: Int
+            if hasRemoteDesk && isIos && isArm64 && isUnsigned { tier = 0 }
+            else if hasRemoteDesk && isIos && isArm64 { tier = 1 }
+            else if hasRemoteDesk && isIos { tier = 2 }
+            else if hasRemoteDesk { tier = 3 }
+            else { tier = 4 }
+
+            var score = 0
+            if hasRemoteDesk { score += 20 }
+            if isIos { score += 15 }
+            if isArm64 { score += 10 }
+            if isUnsigned { score += 10 }
+
+            if best == nil ||
+               tier < bestTier ||
+               (tier == bestTier && score > bestScore) ||
+               (tier == bestTier && score == bestScore && asset.name.count < best!.name.count) ||
+               (tier == bestTier && score == bestScore && asset.name.count == best!.name.count &&
+                asset.name.caseInsensitiveCompare(best!.name) == .orderedAscending) {
+                best = asset
+                bestTier = tier
+                bestScore = score
+            }
+        }
+
+        return best
+    }
+
+    /// Locates the companion `.sha256` checksum asset matching `primaryAsset` (e.g. `<name>.sha256`).
+    public static func selectCompanionSha256Asset(
+        for primaryAsset: ReleaseAssetInfo?,
+        in assets: [ReleaseAssetInfo]
+    ) -> ReleaseAssetInfo? {
+        guard let primaryAsset else { return nil }
+        let baseName = primaryAsset.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !baseName.isEmpty else { return nil }
+
+        let candidates = [
+            "\(baseName).sha256",
+            "\(baseName).sha256sum",
+            "\(baseName).sha256.txt",
+        ]
+        for candidate in candidates {
+            if let match = assets.first(where: { $0.name.caseInsensitiveCompare(candidate) == .orderedSame }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    /// Parses a `.sha256` file (`<64-hex>  <filename>` or bare `<64-hex>`) and returns lowercase SHA-256 hex.
+    public static func parseExpectedSha256(from content: String, expectedFileName: String? = nil) -> String? {
+        let normalized = content
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+
+        guard !lines.isEmpty else { return nil }
+
+        let targetLeaf = expectedFileName.map { ($0 as NSString).lastPathComponent.lowercased() }
+        var parsedEntries: [(hash: String, fileName: String?)] = []
+
+        for line in lines {
+            let tokens = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            guard let first = tokens.first else { continue }
+            let candidateHash = first.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard CryptoHexHelpers.isLowerHex(candidateHash, expectedLength: 64) else { continue }
+
+            var fileName: String? = nil
+            if tokens.count > 1 {
+                var rawPath = tokens[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                if rawPath.hasPrefix("*") {
+                    rawPath.removeFirst()
+                }
+                let leaf = (rawPath as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !leaf.isEmpty {
+                    fileName = leaf.lowercased()
+                }
+            }
+            parsedEntries.append((candidateHash, fileName))
+        }
+
+        guard !parsedEntries.isEmpty else { return nil }
+
+        if let targetLeaf, !targetLeaf.isEmpty {
+            if let exact = parsedEntries.first(where: { $0.fileName == targetLeaf }) {
+                return exact.hash
+            }
+            if parsedEntries.count == 1 && parsedEntries[0].fileName == nil {
+                return parsedEntries[0].hash
+            }
+            return nil
+        }
+
+        return parsedEntries.first?.hash
+    }
+
+    /// Computes streaming SHA-256 digest of a local file without loading the entire file into memory.
+    public static func computeFileSha256Hex(at fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        while true {
+            try Task.checkCancellation()
+            guard let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty else {
+                break
+            }
+            hasher.update(data: chunk)
+        }
+        return CryptoHexHelpers.toLowerHex(Data(hasher.finalize()))
     }
 
     public static func selectMacSetupAsset(
@@ -347,9 +567,49 @@ public final class AppUpdateService: @unchecked Sendable {
         return try Self.parseLatestReleaseJson(json, currentVersion: currentVersion, repository: normalizedRepo, architecture: architecture)
     }
 
+    public func fetchExpectedSha256(
+        checksumAsset: ReleaseAssetInfo,
+        expectedFileName: String,
+        mirrorPrefix: String? = nil
+    ) async throws -> String {
+        let directUrl = checksumAsset.downloadUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidHttpsUrl(directUrl) else {
+            throw RemoteDeskError.validationError("校验文件下载地址必须是有效的 HTTPS URL。")
+        }
+
+        let mirroredUrl = EngineCatalog.applyMirror(directUrl, mirrorPrefix: mirrorPrefix)
+        let candidateUrls = (mirroredUrl != directUrl) ? [mirroredUrl, directUrl] : [directUrl]
+        var lastError: Error? = nil
+
+        for candidate in candidateUrls {
+            try Task.checkCancellation()
+            guard let url = URL(string: candidate) else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 15)
+            req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, resp) = try await session.data(for: req)
+                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw RemoteDeskError.networkError("下载 SHA-256 校验文件失败（HTTP \(http.statusCode)）。")
+                }
+                guard data.count <= Self.maxChecksumFileBytes,
+                      let text = String(data: data, encoding: .utf8),
+                      let expected = Self.parseExpectedSha256(from: text, expectedFileName: expectedFileName) else {
+                    throw RemoteDeskError.invalidData("无法解析伴生 SHA-256 校验文件内容。")
+                }
+                return expected
+            } catch {
+                if Task.isCancelled { throw error }
+                lastError = error
+            }
+        }
+
+        throw lastError ?? RemoteDeskError.networkError("下载 SHA-256 校验文件失败。")
+    }
+
     public func downloadInstaller(
         asset: ReleaseAssetInfo,
         mirrorPrefix: String? = nil,
+        checksumAsset: ReleaseAssetInfo? = nil,
         progress: (@Sendable (UpdateDownloadProgress) -> Void)? = nil
     ) async throws -> URL {
         let directUrl = asset.downloadUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -383,8 +643,28 @@ public final class AppUpdateService: @unchecked Sendable {
             bytesDownloaded = try await downloadToPart(urlString: directUrl, partURL: partURL, stage: "正在从 GitHub 下载更新安装包...", fallbackTotal: expectedSize, progress: progress)
         }
 
+        try Task.checkCancellation()
+
         guard bytesDownloaded > 0 else {
             throw RemoteDeskError.invalidData("下载的更新安装包为空。")
+        }
+
+        if let checksumAsset {
+            progress?(UpdateDownloadProgress(
+                stage: "正在校验 SHA-256 完整性...",
+                percentage: 99.5,
+                bytesReceived: bytesDownloaded,
+                totalBytes: bytesDownloaded
+            ))
+            let expectedHex = try await fetchExpectedSha256(
+                checksumAsset: checksumAsset,
+                expectedFileName: asset.name,
+                mirrorPrefix: mirrorPrefix
+            )
+            let actualHex = try Self.computeFileSha256Hex(at: partURL)
+            guard actualHex.caseInsensitiveCompare(expectedHex) == .orderedSame else {
+                throw RemoteDeskError.invalidData("更新安装包 SHA-256 校验失败，已自动清理受损文件。")
+            }
         }
 
         if fm.fileExists(atPath: finalURL.path) {
@@ -393,7 +673,12 @@ public final class AppUpdateService: @unchecked Sendable {
             try fm.moveItem(at: partURL, to: finalURL)
         }
 
-        progress?(UpdateDownloadProgress(stage: "更新安装包下载完成", percentage: 100.0, bytesReceived: bytesDownloaded, totalBytes: bytesDownloaded))
+        progress?(UpdateDownloadProgress(
+            stage: checksumAsset != nil ? "更新安装包下载并校验完成" : "更新安装包下载完成",
+            percentage: 100.0,
+            bytesReceived: bytesDownloaded,
+            totalBytes: bytesDownloaded
+        ))
         return finalURL
     }
 
@@ -430,12 +715,14 @@ public final class AppUpdateService: @unchecked Sendable {
         for try await b in bytes {
             buffer.append(b)
             if buffer.count >= 64 * 1024 {
+                try Task.checkCancellation()
                 try handle.write(contentsOf: buffer)
                 totalRead += Int64(buffer.count)
                 buffer.removeAll(keepingCapacity: true)
                 report(stage: stage, totalRead: totalRead, totalBytes: totalBytes, lastPct: &lastPct, progress: progress)
             }
         }
+        try Task.checkCancellation()
         if !buffer.isEmpty {
             try handle.write(contentsOf: buffer)
             totalRead += Int64(buffer.count)

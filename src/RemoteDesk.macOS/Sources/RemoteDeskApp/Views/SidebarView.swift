@@ -70,6 +70,43 @@ public struct SidebarView: View {
 
                 // Bottom Compact Status Cards
                 VStack(spacing: 8) {
+                    if vm.hasAvailableUpdateBadge, let rel = vm.latestReleaseResult {
+                        Button {
+                            vm.presentUpdatePromptForLatestRelease()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(palette.accent)
+                                    .frame(width: 7, height: 7)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("发现新版本 v\(rel.latestVersion)")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(palette.accent)
+                                        .lineLimit(1)
+                                    Text("点击查看更新内容并升级")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(palette.muted)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.accent)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.accentSoft)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(palette.accentBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     // Local Identity Card
                     Button {
                         vm.selectedTab = .host
@@ -271,12 +308,20 @@ public struct SidebarView: View {
                 .fill(vm.sunshineRunning ? palette.ready : (vm.hostModeEnabled ? palette.warning : palette.muted.opacity(0.4)))
                 .frame(width: 7, height: 7)
         case .engines:
-            Text("\(vm.readyEngineCount)/3")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(palette.muted)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(palette.surfaceSubtle))
+            HStack(spacing: 5) {
+                if vm.hasAvailableUpdateBadge {
+                    Circle()
+                        .fill(palette.accent)
+                        .frame(width: 7, height: 7)
+                        .help("有可用更新")
+                }
+                Text("\(vm.readyEngineCount)/3")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(palette.muted)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(palette.surfaceSubtle))
+            }
         }
     }
 }

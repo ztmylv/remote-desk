@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 public struct MainContentView: View {
     @EnvironmentObject private var vm: AppViewModel
@@ -51,6 +52,24 @@ public struct MainContentView: View {
             if (newTab == .remote || newTab == .network) && vm.isLoggedIn && vm.syncedDevices.isEmpty {
                 Task { await vm.performCloudCheckin(silent: true) }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            vm.handleMainWindowBecameInteractive()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { _ in
+            vm.handleMainWindowBecameInteractive()
+        }
+        .sheet(isPresented: Binding(
+            get: { vm.isPresentingUpdatePrompt },
+            set: { presented in
+                if !presented && vm.isPresentingUpdatePrompt {
+                    vm.handleUpdatePromptDismissed()
+                }
+            }
+        )) {
+            UpdatePromptSheet()
+                .environmentObject(vm)
+                .environment(\.palette, palette)
         }
     }
 

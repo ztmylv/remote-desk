@@ -23,6 +23,7 @@ public struct SettingsView: View {
             defaultStreamQualitySection
             touchAndSessionSection
             deviceIdentitySection
+            appUpdateSection
             aboutSection
         }
         .navigationTitle("设置")
@@ -312,12 +313,83 @@ public struct SettingsView: View {
         }
     }
 
+    // MARK: - App Update Section
+
+    private var appUpdateSection: some View {
+        Section {
+            Toggle("启动时自动检查更新", isOn: Binding(
+                get: { vm.settings.autoCheckUpdates },
+                set: { vm.updateAutoCheckUpdates($0) }
+            ))
+
+            Button {
+                Task { await vm.checkForUpdates(manual: true) }
+            } label: {
+                HStack(spacing: 10) {
+                    Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(palette.accent)
+                    Spacer()
+                    if vm.isCheckingUpdate {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if vm.hasAvailableUpdateBadge, let rel = vm.latestReleaseResult {
+                        RDStatusBadge("发现 v\(rel.latestVersion)", tone: .ready, dotColor: palette.ready)
+                    }
+                }
+            }
+            .disabled(vm.isCheckingUpdate)
+
+            if let rel = vm.latestReleaseResult, rel.isUpdateAvailable {
+                Button {
+                    vm.presentUpdatePromptForLatestRelease()
+                } label: {
+                    HStack(spacing: 10) {
+                        Label("查看 v\(rel.latestVersion) 更新内容", systemImage: "doc.text.magnifyingglass")
+                            .foregroundStyle(palette.ink)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.muted)
+                    }
+                }
+            }
+
+            if let ignored = vm.settings.ignoredUpdateVersion, !ignored.isEmpty {
+                HStack(spacing: 10) {
+                    Label("已忽略 v\(ignored)", systemImage: "bell.slash")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.muted)
+                    Spacer()
+                    Button {
+                        vm.clearIgnoredUpdateVersion()
+                    } label: {
+                        Text("恢复提醒")
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .rdGlassButton(tint: palette.accent)
+                    .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        } header: {
+            Text("软件更新")
+        } footer: {
+            Text("\(vm.updateStatusText) 仅检测版本与更新日志，不会后台下载安装包。")
+        }
+    }
+
     // MARK: - About Section
 
     private var aboutSection: some View {
         Section {
             LabeledContent("版本") {
-                RDStatusBadge("v\(MobileAppViewModel.appVersion)", tone: .accent)
+                HStack(spacing: 8) {
+                    RDStatusBadge("v\(MobileAppViewModel.appVersion)", tone: .accent)
+                    if vm.hasAvailableUpdateBadge, let rel = vm.latestReleaseResult {
+                        RDStatusBadge("新版 v\(rel.latestVersion)", tone: .ready, dotColor: palette.ready)
+                    }
+                }
             }
 
             LabeledContent("StreamCore 引擎") {

@@ -263,6 +263,9 @@ public struct EnginesSettingsView: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(palette.ink)
                     RDStatusBadge("GitHub Release (.dmg / .zip)", tone: .accent)
+                    if vm.hasAvailableUpdateBadge, let rel = vm.latestReleaseResult {
+                        RDStatusBadge("有新版 v\(rel.latestVersion)", tone: .ready, dotColor: palette.ready)
+                    }
                 }
                 Spacer()
                 HStack(spacing: 8) {
@@ -279,15 +282,27 @@ public struct EnginesSettingsView: View {
                     .buttonStyle(RDPrimaryButtonStyle(horizontalPadding: 14, verticalPadding: 7))
                     .disabled(vm.isCheckingUpdate || vm.isDownloadingUpdate)
 
-                    if let rel = vm.latestReleaseResult, rel.isUpdateAvailable, rel.setupAsset != nil {
-                        Button("下载更新") {
-                            Task { await vm.downloadLatestUpdate() }
+                    if let rel = vm.latestReleaseResult, rel.isUpdateAvailable {
+                        Button("查看更新详情") {
+                            vm.presentUpdatePromptForLatestRelease()
                         }
                         .buttonStyle(RDQuietButtonStyle(horizontalPadding: 12, verticalPadding: 7))
-                        .disabled(vm.isDownloadingUpdate)
+
+                        if rel.setupAsset != nil {
+                            Button("下载更新") {
+                                vm.startUpdateDownload(autoOpenWhenFinished: false)
+                            }
+                            .buttonStyle(RDQuietButtonStyle(horizontalPadding: 12, verticalPadding: 7))
+                            .disabled(vm.isDownloadingUpdate)
+                        }
                     }
 
                     if vm.downloadedInstallerURL != nil {
+                        Button("打开安装包") {
+                            vm.openAndMountDownloadedInstaller()
+                        }
+                        .buttonStyle(RDQuietButtonStyle(horizontalPadding: 12, verticalPadding: 7))
+
                         Button("在 Finder 中显示") {
                             vm.openDownloadedInstaller()
                         }
@@ -299,6 +314,47 @@ public struct EnginesSettingsView: View {
                     }
                     .buttonStyle(RDQuietButtonStyle(horizontalPadding: 12, verticalPadding: 7))
                 }
+            }
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("启动及每 6 小时自动检查更新")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                    Text("后台仅比对版本并获取更新日志，绝不静默下载；远控中或最小化时不打扰，仅显示更新徽标")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.muted)
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { vm.settings.autoCheckUpdates },
+                    set: { vm.setAutoCheckUpdates($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+            .rdSubtleCard(padding: 11, cornerRadius: 10)
+
+            if let ignored = vm.settings.ignoredUpdateVersion, !ignored.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "bell.slash")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.muted)
+                    Text("已忽略 v\(ignored) 的自动更新提醒（发布更高版本时会自动恢复，或随时手动检查）")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.muted)
+                    Spacer()
+                    Button("恢复提醒") {
+                        vm.clearIgnoredUpdateVersion()
+                    }
+                    .buttonStyle(RDQuietButtonStyle(horizontalPadding: 10, verticalPadding: 4))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(palette.surfaceSubtle)
+                )
             }
 
             HStack(spacing: 8) {
@@ -330,6 +386,10 @@ public struct EnginesSettingsView: View {
                                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(palette.accent)
                         }
+                        Button("取消") {
+                            vm.cancelUpdateDownload()
+                        }
+                        .buttonStyle(RDDangerButtonStyle(horizontalPadding: 9, verticalPadding: 3))
                     }
                     if let pct = prog.percentage {
                         ProgressView(value: pct, total: 100)
@@ -341,11 +401,20 @@ public struct EnginesSettingsView: View {
             }
 
             if let rel = vm.latestReleaseResult, !rel.releaseNotes.isEmpty {
+                let previewText = ReleaseNotesMarkdownParser.plainTextSummary(rel.releaseNotes, maxLines: 6)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(rel.releaseName) 更新说明")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(palette.ink)
-                    Text(rel.releaseNotes)
+                    HStack {
+                        Text("\(rel.releaseName) 更新说明")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                        Spacer()
+                        if let dateText = rel.formattedPublishedDate() {
+                            Text(dateText)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(palette.muted)
+                        }
+                    }
+                    Text(previewText.isEmpty ? rel.releaseNotes : previewText)
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.muted)
                         .lineLimit(8)

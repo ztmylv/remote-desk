@@ -120,6 +120,19 @@ public struct MainTabView: View {
                 Task { await vm.performCloudCheckin(silent: true) }
             }
         }
+        .sheet(isPresented: Binding(
+            get: { vm.isPresentingUpdatePrompt },
+            set: { presented in
+                if !presented && vm.isPresentingUpdatePrompt {
+                    vm.handleUpdatePromptDismissed()
+                }
+            }
+        )) {
+            UpdatePromptSheet()
+                .environmentObject(vm)
+                .environment(\.palette, palette)
+                .environment(\.layoutMetrics, metrics)
+        }
     }
 
     // MARK: - iPhone Native Liquid Glass TabView
@@ -147,7 +160,8 @@ public struct MainTabView: View {
 
     @available(iOS 26.0, *)
     private var modernLiquidGlassTabView: some View {
-        TabView(selection: $selectedTab) {
+        let settingsBadge: Text? = vm.hasAvailableUpdateBadge ? Text("新") : nil
+        return TabView(selection: $selectedTab) {
             Tab(MobileTab.devices.title, systemImage: MobileTab.devices.iconName, value: MobileTab.devices) {
                 NavigationStack {
                     DevicesView(onSwitchToNetworkTab: { selectedTab = .network })
@@ -165,11 +179,13 @@ public struct MainTabView: View {
                     SettingsView()
                 }
             }
+            .badge(settingsBadge)
         }
     }
 
     private var legacyTabView: some View {
-        TabView(selection: $selectedTab) {
+        let settingsBadge: Text? = vm.hasAvailableUpdateBadge ? Text("新") : nil
+        return TabView(selection: $selectedTab) {
             NavigationStack {
                 DevicesView(onSwitchToNetworkTab: { selectedTab = .network })
             }
@@ -192,6 +208,7 @@ public struct MainTabView: View {
             .tabItem {
                 Label(MobileTab.settings.title, systemImage: MobileTab.settings.iconName)
             }
+            .badge(settingsBadge)
             .tag(MobileTab.settings)
         }
     }
@@ -208,7 +225,13 @@ public struct MainTabView: View {
                 Section("RemoteDesk") {
                     ForEach(MobileTab.allCases) { tab in
                         NavigationLink(value: tab) {
-                            Label(tab.title, systemImage: tab.iconName)
+                            HStack(spacing: 8) {
+                                Label(tab.title, systemImage: tab.iconName)
+                                if tab == .settings && vm.hasAvailableUpdateBadge {
+                                    Spacer()
+                                    RDStatusBadge("有新版", tone: .accent, dotColor: palette.accent)
+                                }
+                            }
                         }
                     }
                 }

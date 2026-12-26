@@ -217,12 +217,24 @@ public final class AppViewModel: ObservableObject {
     @Published public var isDownloadingUpdate: Bool = false
     @Published public var updateDownloadProgress: UpdateDownloadProgress?
     @Published public var downloadedInstallerURL: URL?
+    @Published public var downloadedInstallerVersion: String?
+    @Published public var downloadedInstallerVerifiedSha256: Bool = false
+    @Published public var isPresentingUpdatePrompt: Bool = false
+    @Published public var updatePromptRelease: ReleaseCheckResult?
+    @Published public var hasPendingDeferredUpdate: Bool = false
+    @Published public var updateDownloadError: String?
+    @Published public var updateInstallGuideMessage: String?
 
     // MARK: - Active Remote Session Windows
     private var activeSessionControllers: [String: RemoteSessionWindowController] = [:]
     private var controllingIpcInFlight: Bool = false
     private var pendingControllingDesiredState: (isControlling: Bool, sessionId: String?)?
     private var heartbeatTimer: Timer?
+    private var updateCheckTimer: Timer?
+    private var startupUpdateCheckTask: Task<Void, Never>?
+    private var updateDownloadTask: Task<Void, Never>?
+    private var dismissedUpdateSessionVersion: String?
+    private var pendingDeferredUpdateRelease: ReleaseCheckResult?
     private var refreshTask: Task<Void, Never>?
     private var syncMutationVersion: UInt64 = 0
 
@@ -235,6 +247,9 @@ public final class AppViewModel: ObservableObject {
 
     deinit {
         heartbeatTimer?.invalidate()
+        updateCheckTimer?.invalidate()
+        startupUpdateCheckTask?.cancel()
+        updateDownloadTask?.cancel()
         refreshTask?.cancel()
     }
 
@@ -357,6 +372,40 @@ public final class AppViewModel: ObservableObject {
         activeSessionControllers.count
     }
 
+    /// True when a newer release is known and has not been explicitly ignored by the user.
+    public var hasAvailableUpdateBadge: Bool {
+        UpdatePromptPolicy.shouldShowUpdateBadge(
+            release: latestReleaseResult,
+            ignoredUpdateVersion: settings.ignoredUpdateVersion
+        )
+    }
+
+    /// True when the already-downloaded installer matches the currently presented update release.
+    public var hasDownloadedInstallerForPrompt: Bool {
+        guard let url = downloadedInstallerURL,
+              FileManager.default.fileExists(atPath: url.path),
+              let promptRel = updatePromptRelease ?? latestReleaseResult,
+              let downloadedVer = UpdatePromptPolicy.normalizeVersion(downloadedInstallerVersion),
+              let targetVer = UpdatePromptPolicy.normalizeVersion(promptRel.latestVersion) else {
+            return false
+        }
+        return downloadedVer.caseInsensitiveCompare(targetVer) == .orderedSame
+    }
+
+    private var isMainWindowMinimizedOrBackground: Bool {
+        if !NSApp.isActive {
+            return true
+        }
+        let sessionWindows = Set(activeSessionControllers.values.compactMap { $0.window })
+        let mainWindows = NSApp.windows.filter { win in
+            !(win is NSPanel) && !sessionWindows.contains(win)
+        }
+        if mainWindows.isEmpty {
+            return true
+        }
+        return !mainWindows.contains { $0.isVisible && !$0.isMiniaturized }
+    }
+
     // MARK: - Startup & Lifecycle
 
     private func loadInitialState() {
@@ -405,6 +454,7 @@ public final class AppViewModel: ObservableObject {
         rescanAllEngines()
         rebuildUnifiedDevices()
         startBackgroundLoop()
+        startUpdateCheckSchedule()
         Task { @MainActor [weak self] in
             guard let self else { return }
             if self.activeSessionControllers.isEmpty {
@@ -416,6 +466,9 @@ public final class AppViewModel: ObservableObject {
 
     public func prepareForApplicationTermination() {
         heartbeatTimer?.invalidate()
+        updateCheckTimer?.invalidate()
+        startupUpdateCheckTask?.cancel()
+        updateDownloadTask?.cancel()
         refreshTask?.cancel()
 
         let controllers = Array(activeSessionControllers.values)
@@ -1061,6 +1114,9 @@ public final class AppViewModel: ObservableObject {
                         isControlling: stillControlling,
                         sessionId: self?.activeSessionControllers.values.first?.sessionId
                     )
+                    if !stillControlling {
+                        self?.tryPresentPendingDeferredUpdateIfReady()
+                    }
                 }
             }
         )
@@ -2204,7 +2260,190 @@ public final class AppViewModel: ObservableObject {
         updateStatusText = "已恢复默认仓库：\(AppUpdateService.defaultRepository)"
     }
 
-    public func checkForUpdates() async {
+    public func setAutoCheckUpdates(_ enabled: Bool) {
+        settings.autoCheckUpdates = enabled
+        persistSettingsQuietly()
+        if !enabled {
+            pendingDeferredUpdateRelease = nil
+            hasPendingDeferredUpdate = false
+            updateCheckTimer?.invalidate()
+            updateCheckTimer = nil
+            startupUpdateCheckTask?.cancel()
+            startupUpdateCheckTask = nil
+        } else {
+            ensurePeriodicUpdateTimerRunning()
+        }
+    }
+
+    public func clearIgnoredUpdateVersion() {
+        settings.ignoredUpdateVersion = nil
+        persistSettingsQuietly()
+        if let rel = latestReleaseResult, rel.isUpdateAvailable {
+            updateStatusText = "已恢复版本提醒：发现新版本 v\(rel.latestVersion)。"
+        }
+    }
+
+    private func startUpdateCheckSchedule() {
+        guard !CommandLine.arguments.contains("--screenshot-out") else { return }
+        ensurePeriodicUpdateTimerRunning()
+        guard settings.autoCheckUpdates else { return }
+
+        startupUpdateCheckTask?.cancel()
+        startupUpdateCheckTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: UpdatePromptPolicy.startupCheckDelayNanoseconds)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.settings.autoCheckUpdates else { return }
+            await self.performAutomaticUpdateCheck(trigger: .startupAuto)
+        }
+    }
+
+    private func ensurePeriodicUpdateTimerRunning() {
+        updateCheckTimer?.invalidate()
+        updateCheckTimer = nil
+        guard settings.autoCheckUpdates else { return }
+        updateCheckTimer = Timer.scheduledTimer(
+            withTimeInterval: UpdatePromptPolicy.periodicCheckInterval,
+            repeats: true
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.settings.autoCheckUpdates else { return }
+                await self.performAutomaticUpdateCheck(trigger: .periodicAuto)
+            }
+        }
+    }
+
+    /// Background check only inspects release metadata and changelog; never silently downloads installers.
+    private func performAutomaticUpdateCheck(trigger: UpdatePromptTrigger) async {
+        guard settings.autoCheckUpdates, !isCheckingUpdate, !isDownloadingUpdate else { return }
+        isCheckingUpdate = true
+        defer { isCheckingUpdate = false }
+
+        do {
+            let res = try await updateService.checkLatestRelease(
+                currentVersion: Self.appVersion,
+                repository: settings.updateRepository,
+                architecture: .current
+            )
+            latestReleaseResult = res
+            updateStatusText = formatUpdateStatusText(for: res)
+            applyAutomaticUpdateDecision(for: res, trigger: trigger)
+        } catch {
+            // Automatic background checks stay silent on transient network failures.
+            if latestReleaseResult == nil {
+                updateStatusText = "后台检查更新未完成：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func applyAutomaticUpdateDecision(for release: ReleaseCheckResult, trigger: UpdatePromptTrigger) {
+        let decision = UpdatePromptPolicy.evaluate(
+            release: release,
+            trigger: trigger,
+            autoCheckUpdates: settings.autoCheckUpdates,
+            ignoredUpdateVersion: settings.ignoredUpdateVersion,
+            dismissedSessionVersion: dismissedUpdateSessionVersion,
+            isInRemoteSession: !activeSessionControllers.isEmpty,
+            isAppInBackgroundOrMinimized: isMainWindowMinimizedOrBackground
+        )
+
+        switch decision {
+        case .showDialog:
+            pendingDeferredUpdateRelease = nil
+            hasPendingDeferredUpdate = false
+            if !isPresentingUpdatePrompt {
+                presentUpdatePrompt(with: release)
+            }
+        case .deferWithBadge:
+            pendingDeferredUpdateRelease = release
+            hasPendingDeferredUpdate = true
+        case .none, .suppressedIgnored, .suppressedSessionDismissed, .suppressedAutoCheckDisabled:
+            pendingDeferredUpdateRelease = nil
+            hasPendingDeferredUpdate = false
+        }
+    }
+
+    public func handleMainWindowBecameInteractive() {
+        tryPresentPendingDeferredUpdateIfReady()
+    }
+
+    public func tryPresentPendingDeferredUpdateIfReady() {
+        guard let pending = pendingDeferredUpdateRelease, !isPresentingUpdatePrompt else { return }
+        let decision = UpdatePromptPolicy.evaluate(
+            release: pending,
+            trigger: .pendingResume,
+            autoCheckUpdates: settings.autoCheckUpdates,
+            ignoredUpdateVersion: settings.ignoredUpdateVersion,
+            dismissedSessionVersion: dismissedUpdateSessionVersion,
+            isInRemoteSession: !activeSessionControllers.isEmpty,
+            isAppInBackgroundOrMinimized: isMainWindowMinimizedOrBackground
+        )
+
+        switch decision {
+        case .showDialog:
+            pendingDeferredUpdateRelease = nil
+            hasPendingDeferredUpdate = false
+            presentUpdatePrompt(with: pending)
+        case .deferWithBadge:
+            break
+        case .none, .suppressedIgnored, .suppressedSessionDismissed, .suppressedAutoCheckDisabled:
+            pendingDeferredUpdateRelease = nil
+            hasPendingDeferredUpdate = false
+        }
+    }
+
+    public func presentUpdatePrompt(with release: ReleaseCheckResult) {
+        updatePromptRelease = release
+        updateDownloadError = nil
+        if !hasDownloadedInstallerForPrompt {
+            updateInstallGuideMessage = nil
+        }
+        isPresentingUpdatePrompt = true
+    }
+
+    public func presentUpdatePromptForLatestRelease() {
+        guard let rel = latestReleaseResult, rel.isUpdateAvailable else { return }
+        presentUpdatePrompt(with: rel)
+    }
+
+    public func remindLaterForUpdate() {
+        guard !isDownloadingUpdate else { return }
+        if let rel = updatePromptRelease ?? latestReleaseResult {
+            dismissedUpdateSessionVersion = UpdatePromptPolicy.normalizeVersion(rel.latestVersion)
+        }
+        pendingDeferredUpdateRelease = nil
+        hasPendingDeferredUpdate = false
+        isPresentingUpdatePrompt = false
+    }
+
+    public func handleUpdatePromptDismissed() {
+        guard !isDownloadingUpdate else { return }
+        if !hasDownloadedInstallerForPrompt, let rel = updatePromptRelease ?? latestReleaseResult {
+            if !UpdatePromptPolicy.isVersionIgnored(latestVersion: rel.latestVersion, ignoredVersion: settings.ignoredUpdateVersion) {
+                dismissedUpdateSessionVersion = UpdatePromptPolicy.normalizeVersion(rel.latestVersion)
+            }
+        }
+        pendingDeferredUpdateRelease = nil
+        hasPendingDeferredUpdate = false
+        isPresentingUpdatePrompt = false
+    }
+
+    public func ignoreCurrentUpdateVersion() {
+        guard !isDownloadingUpdate else { return }
+        if let rel = updatePromptRelease ?? latestReleaseResult,
+           let normalized = UpdatePromptPolicy.normalizeVersion(rel.latestVersion) {
+            settings.ignoredUpdateVersion = normalized
+            persistSettingsQuietly()
+            updateStatusText = "已忽略 v\(normalized)，后续更高版本发布时将自动恢复提醒。"
+        }
+        pendingDeferredUpdateRelease = nil
+        hasPendingDeferredUpdate = false
+        isPresentingUpdatePrompt = false
+    }
+
+    public func checkForUpdates(presentPromptIfAvailable: Bool = true) async {
         if isCheckingUpdate { return }
         isCheckingUpdate = true
         defer { isCheckingUpdate = false }
@@ -2216,40 +2455,118 @@ public final class AppViewModel: ObservableObject {
                 architecture: .current
             )
             latestReleaseResult = res
-            if res.isUpdateAvailable {
-                if let asset = res.setupAsset {
-                    updateStatusText = "发现新版本 v\(res.latestVersion)（安装包：\(asset.name)）"
-                } else {
-                    updateStatusText = "发现新版本 v\(res.latestVersion)，请前往发布页下载。"
-                }
-            } else {
-                updateStatusText = "当前已是最新版本（v\(res.currentVersion)）。"
+            updateStatusText = formatUpdateStatusText(for: res)
+            let decision = UpdatePromptPolicy.evaluate(
+                release: res,
+                trigger: .manual,
+                autoCheckUpdates: settings.autoCheckUpdates,
+                ignoredUpdateVersion: settings.ignoredUpdateVersion,
+                dismissedSessionVersion: dismissedUpdateSessionVersion,
+                isInRemoteSession: !activeSessionControllers.isEmpty,
+                isAppInBackgroundOrMinimized: isMainWindowMinimizedOrBackground
+            )
+            if presentPromptIfAvailable && decision == .showDialog {
+                pendingDeferredUpdateRelease = nil
+                hasPendingDeferredUpdate = false
+                presentUpdatePrompt(with: res)
+            } else if !res.isUpdateAvailable {
+                showBanner("当前已是最新版本（v\(res.currentVersion)）。", tone: .ready)
             }
         } catch {
             updateStatusText = "检查更新失败：\(error.localizedDescription)"
         }
     }
 
-    public func downloadLatestUpdate() async {
-        guard let asset = latestReleaseResult?.setupAsset, !isDownloadingUpdate else { return }
+    public func startUpdateDownloadFromPrompt() {
+        startUpdateDownload(autoOpenWhenFinished: true)
+    }
+
+    public func startUpdateDownload(autoOpenWhenFinished: Bool = false) {
+        guard !isDownloadingUpdate else { return }
+        updateDownloadTask?.cancel()
+        updateDownloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.updateDownloadTask = nil }
+            await self.downloadLatestUpdate(autoOpenWhenFinished: autoOpenWhenFinished)
+        }
+    }
+
+    public func cancelUpdateDownload() {
+        guard isDownloadingUpdate else { return }
+        updateDownloadTask?.cancel()
+        updateDownloadTask = nil
+        isDownloadingUpdate = false
+        updateDownloadProgress = nil
+        updateDownloadError = nil
+        updateStatusText = "已取消更新下载。"
+    }
+
+    public func downloadLatestUpdate(autoOpenWhenFinished: Bool = false) async {
+        guard let release = (isPresentingUpdatePrompt ? updatePromptRelease : nil) ?? latestReleaseResult ?? updatePromptRelease,
+              let asset = release.setupAsset,
+              !isDownloadingUpdate else { return }
         isDownloadingUpdate = true
-        updateDownloadProgress = UpdateDownloadProgress(stage: "正在准备下载…", percentage: 0, bytesReceived: 0, totalBytes: asset.sizeBytes)
+        updateDownloadError = nil
+        updateInstallGuideMessage = nil
+        updateDownloadProgress = UpdateDownloadProgress(
+            stage: "正在准备下载…",
+            percentage: 0,
+            bytesReceived: 0,
+            totalBytes: asset.sizeBytes > 0 ? asset.sizeBytes : nil
+        )
         defer { isDownloadingUpdate = false }
 
         do {
             let fileURL = try await updateService.downloadInstaller(
                 asset: asset,
-                mirrorPrefix: settings.downloadMirrorPrefix
+                mirrorPrefix: settings.downloadMirrorPrefix,
+                checksumAsset: release.setupChecksumAsset
             ) { [weak self] prog in
                 Task { @MainActor [weak self] in
                     self?.updateDownloadProgress = prog
                 }
             }
             downloadedInstallerURL = fileURL
-            updateStatusText = "更新安装包已下载至：\(fileURL.lastPathComponent)"
-            showBanner("更新安装包下载完成，可在 Finder 中打开安装。", tone: .ready)
+            downloadedInstallerVersion = UpdatePromptPolicy.normalizeVersion(release.latestVersion) ?? release.latestVersion
+            downloadedInstallerVerifiedSha256 = (release.setupChecksumAsset != nil)
+            let isDmg = fileURL.pathExtension.lowercased() == "dmg"
+            updateInstallGuideMessage = isDmg
+                ? "已就绪：点击「打开 / 挂载安装包」后，请将 RemoteDesk.app 拖入「应用程序 (Applications)」文件夹替换旧版本，随后重新打开 RemoteDesk。"
+                : "已就绪：打开压缩包解压后，请将 RemoteDesk.app 拖入「应用程序 (Applications)」文件夹替换旧版本，随后重新打开 RemoteDesk。"
+            updateStatusText = release.setupChecksumAsset != nil
+                ? "更新安装包已下载并通过 SHA-256 校验：\(fileURL.lastPathComponent)"
+                : "更新安装包已下载至：\(fileURL.lastPathComponent)"
+            pendingDeferredUpdateRelease = nil
+            hasPendingDeferredUpdate = false
+            if autoOpenWhenFinished {
+                openAndMountDownloadedInstaller()
+            } else {
+                showBanner("更新安装包下载完成，可直接打开安装或在 Finder 中查看。", tone: .ready)
+            }
+        } catch is CancellationError {
+            updateDownloadProgress = nil
+            updateStatusText = "已取消更新下载。"
         } catch {
+            if Task.isCancelled {
+                updateDownloadProgress = nil
+                updateStatusText = "已取消更新下载。"
+                return
+            }
+            updateDownloadError = error.localizedDescription
             updateStatusText = "下载更新失败：\(error.localizedDescription)"
+        }
+    }
+
+    public func openAndMountDownloadedInstaller() {
+        guard let url = downloadedInstallerURL, FileManager.default.fileExists(atPath: url.path) else { return }
+        let opened = NSWorkspace.shared.open(url)
+        if opened {
+            let isDmg = url.pathExtension.lowercased() == "dmg"
+            updateInstallGuideMessage = isDmg
+                ? "已打开并挂载 \(url.lastPathComponent)：请在弹出的窗口中将 RemoteDesk.app 拖入「应用程序 (Applications)」文件夹覆盖安装，然后重启应用。"
+                : "已打开 \(url.lastPathComponent)：解压后请将 RemoteDesk.app 拖入「应用程序 (Applications)」文件夹覆盖安装，然后重启应用。"
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
 
@@ -2258,13 +2575,25 @@ public final class AppViewModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    public func openUpdateReleasePage() {
-        let urlStr = latestReleaseResult?.releasePageUrl
+    public func openUpdateReleasePage(url overrideUrl: String? = nil) {
+        let urlStr = overrideUrl
+            ?? updatePromptRelease?.releasePageUrl
+            ?? latestReleaseResult?.releasePageUrl
             ?? (try? AppUpdateService.buildReleasesPageUrl(settings.updateRepository))
             ?? "https://github.com/\(AppUpdateService.defaultRepository)/releases/latest"
         if let url = URL(string: urlStr) {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    private func formatUpdateStatusText(for res: ReleaseCheckResult) -> String {
+        if res.isUpdateAvailable {
+            if let asset = res.setupAsset {
+                return "发现新版本 v\(res.latestVersion)（安装包：\(asset.name)，\(asset.formattedSize)）"
+            }
+            return "发现新版本 v\(res.latestVersion)，请前往发布页下载。"
+        }
+        return "当前已是最新版本（v\(res.currentVersion)）。"
     }
 
     // MARK: - Helpers
