@@ -1644,11 +1644,14 @@ std::vector<uint8_t> ExtractAscFromMagicCookie(const uint8_t* data, size_t size)
     return {};
 }
 
+constexpr OSStatus kNoMoreInputDataErr = 0x6E646174; // 'ndat': temporarily out of input (NOT EOF)
+
 struct InputCtx {
     const int16_t* pcm = nullptr;
     size_t totalFrames = 0;
     size_t offsetFrames = 0;
     int channels = 2;
+    bool isFlush = false;
 };
 
 OSStatus FillInputProc(
@@ -1663,7 +1666,10 @@ OSStatus FillInputProc(
         *ioNumberDataPackets = 0;
         ioData->mBuffers[0].mData = nullptr;
         ioData->mBuffers[0].mDataByteSize = 0;
-        return noErr;
+        // CoreAudio convention: noErr + 0 packets signals permanent EOF/EOS.
+        // During streaming batches (isFlush == false), return a custom non-zero status
+        // so AudioConverter preserves lookahead/priming state for subsequent PushPcm() calls.
+        return (ctx && ctx->isFlush) ? noErr : kNoMoreInputDataErr;
     }
     const size_t remaining = ctx->totalFrames - ctx->offsetFrames;
     const UInt32 frames = static_cast<UInt32>((std::min)(static_cast<size_t>(*ioNumberDataPackets), remaining));
@@ -1737,6 +1743,7 @@ public:
         }
 
         pendingPcm_.clear();
+        hasFedAnyPcm_ = false;
         return true;
     }
 
@@ -1744,6 +1751,7 @@ public:
         if (!converter_ || !pcm || framesPerChannel == 0) {
             return true;
         }
+        hasFedAnyPcm_ = true;
         pendingPcm_.insert(pendingPcm_.end(), pcm, pcm + framesPerChannel * static_cast<size_t>(channels_));
         const size_t minBatchFrames = 4096;
         if (pendingPcm_.size() >= minBatchFrames * static_cast<size_t>(channels_)) {
@@ -1757,7 +1765,7 @@ public:
             outAsc = asc_;
             return true;
         }
-        const bool ok = EncodePending(true, outFrames, outError);
+        const bool ok = hasFedAnyPcm_ ? EncodePending(true, outFrames, outError) : true;
         outAsc = asc_;
         Shutdown();
         return ok;
@@ -1776,15 +1784,16 @@ private:
                 totalFrames = pendingPcm_.size() / static_cast<size_t>(channels_);
             }
         }
-        if (totalFrames == 0) {
+        if (!flush && totalFrames == 0) {
             return true;
         }
 
         apple_aac::InputCtx ctx{};
-        ctx.pcm = pendingPcm_.data();
+        ctx.pcm = pendingPcm_.empty() ? nullptr : pendingPcm_.data();
         ctx.totalFrames = totalFrames;
         ctx.offsetFrames = 0;
         ctx.channels = channels_;
+        ctx.isFlush = flush;
 
         std::vector<uint8_t> packetBuf(maxPacketBytes_);
         while (ctx.offsetFrames < ctx.totalFrames || flush) {
@@ -1807,11 +1816,18 @@ private:
             if (outPacketCount > 0 && pktDesc.mDataByteSize > 0) {
                 const uint8_t* start = packetBuf.data() + pktDesc.mStartOffset;
                 outFrames.emplace_back(start, start + pktDesc.mDataByteSize);
-            } else {
-                if (st != noErr) {
-                    outError = "AudioConverterFillComplexBuffer failed.";
-                    return false;
-                }
+            }
+
+            if (st == apple_aac::kNoMoreInputDataErr) {
+                // Streaming batch drained available PCM without signaling EOF; wait for next PushPcm().
+                break;
+            }
+            if (st != noErr) {
+                outError = "AudioConverterFillComplexBuffer failed.";
+                return false;
+            }
+            if (outPacketCount == 0) {
+                // True EOF drain complete (st == noErr && outPacketCount == 0).
                 break;
             }
             if (!flush && (ctx.totalFrames - ctx.offsetFrames) < 1024) {
@@ -1832,12 +1848,14 @@ private:
             converter_ = nullptr;
         }
         pendingPcm_.clear();
+        hasFedAnyPcm_ = false;
     }
 
     AudioConverterRef converter_ = nullptr;
     int sampleRate_ = 48000;
     int channels_ = 2;
     size_t maxPacketBytes_ = 4096;
+    bool hasFedAnyPcm_ = false;
     std::vector<int16_t> pendingPcm_;
     std::vector<uint8_t> asc_;
 };
@@ -2465,7 +2483,9 @@ void AppendEsdsBox(std::vector<uint8_t>& buf, const std::vector<uint8_t>& asc) {
     BoxWriter esds(buf, "esds");
     AppendFullBoxHeader(buf, 0, 0);
 
-    const uint8_t ascLen = static_cast<uint8_t>((std::min)(asc.size(), static_cast<size_t>(127)));
+    // Clamp ascLen to 100 so esDescrLen (23 + ascLen <= 123) stays strictly within
+    // ISO/IEC 14496-1 single-byte expandable descriptor length (< 128).
+    const uint8_t ascLen = static_cast<uint8_t>((std::min)(asc.size(), static_cast<size_t>(100)));
     const uint8_t decCfgLen = static_cast<uint8_t>(13 + 2 + ascLen);
     const uint8_t esDescrLen = static_cast<uint8_t>(3 + 2 + decCfgLen + 3);
 
