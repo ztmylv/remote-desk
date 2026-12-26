@@ -358,6 +358,83 @@ internal sealed record AgentPrivacyResultDto(
     string? Error = null,
     string? Message = null);
 
+internal static class AgentEventTypes
+{
+    public const string PhysicalInputDetected = "physical_input_detected";
+    public const string PrivacyForceDismissed = "privacy_force_dismissed";
+}
+
+internal static class PrivacyIntrusionInputKinds
+{
+    public const string Mouse = "mouse";
+    public const string Keyboard = "keyboard";
+    public const string Hotkey = "hotkey";
+}
+
+internal sealed record PrivacyIntrusionEventDto(
+    string EventType,
+    string InputKind,
+    bool AutoLocked,
+    long OccurredAtUtc,
+    bool? PrivacyEnabled = null,
+    string? Message = null);
+
+internal sealed record AgentEventEnvelopeDto(
+    long Sequence,
+    string EventType,
+    long OccurredAtUtc,
+    string? DeviceKey = null,
+    PrivacyIntrusionEventDto? Intrusion = null,
+    string? PayloadJson = null);
+
+internal sealed record PrivacyThemeConfigDto(
+    bool Supported,
+    PrivacyBackdropMode Mode = PrivacyBackdropMode.SolidBlack,
+    string ThemeId = PrivacyThemeIds.ClockBadge,
+    string? Title = null,
+    string? Subtitle = null,
+    int CountdownMinutes = PrivacyBackgroundConstants.DefaultCountdownMinutes,
+    long? CountdownStartedAtUtc = null,
+    string? SubMode = null,
+    bool HasCustomMedia = false,
+    long UpdatedUtc = 0,
+    string? Error = null,
+    string? Message = null);
+
+internal sealed record PrivacyThemeUpdateRequestDto(
+    PrivacyBackdropMode? Mode = null,
+    string? ThemeId = null,
+    string? Title = null,
+    string? Subtitle = null,
+    int? CountdownMinutes = null,
+    long? CountdownStartedAtUtc = null,
+    string? SubMode = null,
+    bool ResetCountdown = false);
+
+internal sealed record PrivacyThemeResultDto(
+    bool Ok,
+    PrivacyThemeConfigDto? Theme = null,
+    string? Error = null,
+    string? Message = null);
+
+internal sealed record PrivacySecuritySettingsDto(
+    bool Supported,
+    bool AutoLockOnForceDismiss = false,
+    bool IntrusionAlertEnabled = true,
+    long UpdatedUtc = 0,
+    string? Error = null,
+    string? Message = null);
+
+internal sealed record PrivacySecurityUpdateRequestDto(
+    bool? AutoLockOnForceDismiss = null,
+    bool? IntrusionAlertEnabled = null);
+
+internal sealed record PrivacySecurityResultDto(
+    bool Ok,
+    PrivacySecuritySettingsDto? Settings = null,
+    string? Error = null,
+    string? Message = null);
+
 internal sealed record AgentPowerRequestDto(
     string Action);
 

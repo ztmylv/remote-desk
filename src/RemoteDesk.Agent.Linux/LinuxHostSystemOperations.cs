@@ -556,7 +556,11 @@ internal sealed class LinuxHostSystemOperations : IDisposable
         ExecutePowerActionAsync: ExecutePowerActionAsync,
         GetPrivacyBackgroundAsync: GetPrivacyBackgroundAsync,
         SetPrivacyBackgroundAsync: SetPrivacyBackgroundAsync,
-        ClearPrivacyBackgroundAsync: ClearPrivacyBackgroundAsync);
+        ClearPrivacyBackgroundAsync: ClearPrivacyBackgroundAsync,
+        GetPrivacyThemeAsync: GetPrivacyThemeAsync,
+        SetPrivacyThemeAsync: SetPrivacyThemeAsync,
+        GetPrivacySecurityAsync: GetPrivacySecurityAsync,
+        SetPrivacySecurityAsync: SetPrivacySecurityAsync);
 
     public async Task CleanupOnStopAsync()
     {
@@ -941,6 +945,44 @@ internal sealed class LinuxHostSystemOperations : IDisposable
             HasBackground: false,
             Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
             Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage));
+    }
+
+    internal Task<PrivacyThemeConfigDto> GetPrivacyThemeAsync(CancellationToken ct)
+    {
+        _ = ct;
+        return Task.FromResult(new PrivacyThemeConfigDto(
+            Supported: false,
+            Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
+            Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage));
+    }
+
+    internal Task<PrivacyThemeResultDto> SetPrivacyThemeAsync(PrivacyThemeUpdateRequestDto req, CancellationToken ct)
+    {
+        _ = req;
+        _ = ct;
+        return Task.FromResult(new PrivacyThemeResultDto(
+            Ok: false,
+            Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
+            Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage));
+    }
+
+    internal Task<PrivacySecuritySettingsDto> GetPrivacySecurityAsync(CancellationToken ct)
+    {
+        _ = ct;
+        return Task.FromResult(new PrivacySecuritySettingsDto(
+            Supported: false,
+            Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
+            Message: "Ubuntu 被控端暂不支持防窥物理入侵检测与自动锁屏设置。"));
+    }
+
+    internal Task<PrivacySecurityResultDto> SetPrivacySecurityAsync(PrivacySecurityUpdateRequestDto req, CancellationToken ct)
+    {
+        _ = req;
+        _ = ct;
+        return Task.FromResult(new PrivacySecurityResultDto(
+            Ok: false,
+            Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
+            Message: "Ubuntu 被控端暂不支持防窥物理入侵检测与自动锁屏设置。"));
     }
 
     internal async Task<AgentPowerResultDto> ExecutePowerActionAsync(string action, CancellationToken ct)

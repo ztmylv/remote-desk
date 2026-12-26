@@ -599,6 +599,273 @@ internal sealed class AgentPeerClient : IDisposable
         }
     }
 
+    public async Task<(bool Ok, PrivacyThemeConfigDto? Theme, string? Error)> GetPrivacyThemeAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/privacy/theme";
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<PrivacyThemeConfigDto>(raw);
+
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+            {
+                const string msg = "目标节点版本较旧，不支持动态防窥主题配置。";
+                return (false, new PrivacyThemeConfigDto(false, Error: PrivacyBackgroundConstants.ErrorUnsupportedHost, Message: msg), msg);
+            }
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                var err = parsed?.Message ?? ExtractErrorMessage(raw, (int)resp.StatusCode);
+                return (false, parsed ?? new PrivacyThemeConfigDto(false, Error: $"HTTP_{(int)resp.StatusCode}", Message: err), err);
+            }
+
+            return parsed is not null
+                ? (true, parsed, null)
+                : (false, null, "目标节点返回了无效的防窥主题配置。");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (false, null, $"查询目标节点防窥主题配置失败：{ex.Message}");
+        }
+    }
+
+    public async Task<PrivacyThemeResultDto> SetPrivacyThemeAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        PrivacyThemeUpdateRequestDto request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/privacy/theme";
+        var bodyBytes = JsonSerializer.SerializeToUtf8Bytes(request, JsonOptions);
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Put, baseUrl, path, bodyBytes, agentAuthKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new PrivacyThemeResultDto(
+                    false,
+                    Error: PrivacyBackgroundConstants.ErrorUnsupportedHost,
+                    Message: "目标节点版本较旧，不支持动态防窥主题配置。");
+            }
+
+            var parsed = TryDeserialize<PrivacyThemeResultDto>(raw);
+            if (parsed is not null)
+                return parsed;
+
+            return resp.IsSuccessStatusCode
+                ? new PrivacyThemeResultDto(true)
+                : new PrivacyThemeResultDto(false, Error: $"HTTP_{(int)resp.StatusCode}", Message: ExtractErrorMessage(raw, (int)resp.StatusCode));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return new PrivacyThemeResultDto(false, Error: "NETWORK_ERROR", Message: $"更新防窥主题配置失败：{ex.Message}");
+        }
+    }
+
+    public async Task<(bool Ok, PrivacySecuritySettingsDto? Settings, string? Error)> GetPrivacySecurityAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/privacy/security";
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<PrivacySecuritySettingsDto>(raw);
+
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+            {
+                const string msg = "目标节点版本较旧，不支持防窥入侵安全设置。";
+                return (false, new PrivacySecuritySettingsDto(false, Error: PrivacyBackgroundConstants.ErrorUnsupportedHost, Message: msg), msg);
+            }
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                var err = parsed?.Message ?? ExtractErrorMessage(raw, (int)resp.StatusCode);
+                return (false, parsed ?? new PrivacySecuritySettingsDto(false, Error: $"HTTP_{(int)resp.StatusCode}", Message: err), err);
+            }
+
+            return parsed is not null
+                ? (true, parsed, null)
+                : (false, null, "目标节点返回了无效的防窥安全设置。");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (false, null, $"查询目标节点防窥安全设置失败：{ex.Message}");
+        }
+    }
+
+    public async Task<PrivacySecurityResultDto> SetPrivacySecurityAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        PrivacySecurityUpdateRequestDto request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/privacy/security";
+        var bodyBytes = JsonSerializer.SerializeToUtf8Bytes(request, JsonOptions);
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Put, baseUrl, path, bodyBytes, agentAuthKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new PrivacySecurityResultDto(
+                    false,
+                    Error: PrivacyBackgroundConstants.ErrorUnsupportedHost,
+                    Message: "目标节点版本较旧，不支持防窥入侵安全设置。");
+            }
+
+            var parsed = TryDeserialize<PrivacySecurityResultDto>(raw);
+            if (parsed is not null)
+                return parsed;
+
+            return resp.IsSuccessStatusCode
+                ? new PrivacySecurityResultDto(true)
+                : new PrivacySecurityResultDto(false, Error: $"HTTP_{(int)resp.StatusCode}", Message: ExtractErrorMessage(raw, (int)resp.StatusCode));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return new PrivacySecurityResultDto(false, Error: "NETWORK_ERROR", Message: $"更新防窥安全设置失败：{ex.Message}");
+        }
+    }
+
+    public async Task<(bool Ok, int StatusCode, string? Error)> SubscribeEventsAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        Func<AgentEventEnvelopeDto, CancellationToken, Task> onEvent,
+        Action? onConnected = null,
+        Action<string>? onHeartbeat = null,
+        CancellationToken ct = default,
+        TimeSpan? connectTimeoutOverride = null)
+    {
+        ArgumentNullException.ThrowIfNull(onEvent);
+
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/events";
+
+        try
+        {
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey);
+            req.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
+            req.Headers.TryAddWithoutValidation("Cache-Control", "no-cache");
+
+            HttpResponseMessage resp;
+            using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                connectCts.CancelAfter(connectTimeoutOverride ?? RequestTimeout);
+                resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, connectCts.Token).ConfigureAwait(false);
+            }
+
+            using (resp)
+            {
+                var statusCode = (int)resp.StatusCode;
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var rawErr = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    return (false, statusCode, ExtractErrorMessage(rawErr, statusCode));
+                }
+
+                onConnected?.Invoke();
+
+                await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
+
+                var dataBuilder = new StringBuilder();
+                while (!ct.IsCancellationRequested)
+                {
+                    string? line;
+                    try
+                    {
+                        line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        return (true, statusCode, null);
+                    }
+
+                    if (line is null)
+                        break;
+
+                    if (line.Length == 0)
+                    {
+                        if (dataBuilder.Length > 0)
+                        {
+                            var payload = dataBuilder.ToString();
+                            dataBuilder.Clear();
+                            var envelope = TryDeserialize<AgentEventEnvelopeDto>(payload);
+                            if (envelope is not null)
+                                await onEvent(envelope, ct).ConfigureAwait(false);
+                        }
+                        continue;
+                    }
+
+                    if (line[0] == ':')
+                    {
+                        var comment = line.Length > 1 ? line[1..].Trim() : "";
+                        if (comment.StartsWith("heartbeat", StringComparison.OrdinalIgnoreCase))
+                            onHeartbeat?.Invoke(comment);
+                        continue;
+                    }
+
+                    if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var value = line.Length > 5 && line[5] == ' ' ? line[6..] : line[5..];
+                        if (dataBuilder.Length > 0)
+                            dataBuilder.Append('\n');
+                        dataBuilder.Append(value);
+                    }
+                }
+
+                return (true, statusCode, null);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return (true, 200, null);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+        {
+            return (false, 0, $"实时事件流连接中断：{ex.Message}");
+        }
+    }
+
     private static async Task<AgentPrivacyBackgroundResultDto> ParsePrivacyBackgroundResponseAsync(HttpResponseMessage resp, CancellationToken ct)
     {
         var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);

@@ -30,6 +30,8 @@ internal sealed class PrivacyBackgroundStore
 
     public string MetadataPath => Path.Combine(_directory, PrivacyBackgroundConstants.MetadataFileName);
 
+    public string BackdropConfigPath => Path.Combine(_directory, PrivacyBackgroundConstants.BackdropConfigFileName);
+
     public static string GetDefaultProgramDataDirectory() =>
         Path.Combine(AgentIpcConstants.GetProgramDataDirectory(), "privacy");
 
@@ -287,6 +289,19 @@ internal sealed class PrivacyBackgroundStore
                     }
                 }
 
+                // If a v2.3+ backdrop config already exists and was set to another mode,
+                // seamlessly switch active mode to CustomMedia while preserving theme & security settings.
+                var existingBackdrop = TryLoadExplicitBackdropConfigLocked();
+                if (existingBackdrop is not null && existingBackdrop.Mode != PrivacyBackdropMode.CustomMedia)
+                {
+                    var switched = existingBackdrop with
+                    {
+                        Mode = PrivacyBackdropMode.CustomMedia,
+                        UpdatedUtc = NextTimestampUtc(existingBackdrop.UpdatedUtc),
+                    };
+                    WriteBackdropConfigLocked(switched);
+                }
+
                 return new AgentPrivacyBackgroundResultDto(
                     Ok: true,
                     HasBackground: true,
@@ -375,7 +390,7 @@ internal sealed class PrivacyBackgroundStore
         }
     }
 
-    public AgentPrivacyBackgroundResultDto Clear()
+    public AgentPrivacyBackgroundResultDto Clear(bool resetBackdropModeIfCustom = true)
     {
         lock (_sync)
         {
@@ -390,6 +405,20 @@ internal sealed class PrivacyBackgroundStore
                     if (File.Exists(candidate))
                     {
                         try { File.Delete(candidate); } catch { }
+                    }
+                }
+
+                if (resetBackdropModeIfCustom)
+                {
+                    var existingBackdrop = TryLoadExplicitBackdropConfigLocked();
+                    if (existingBackdrop is not null && existingBackdrop.Mode == PrivacyBackdropMode.CustomMedia)
+                    {
+                        var resetMode = existingBackdrop with
+                        {
+                            Mode = PrivacyBackdropMode.SolidBlack,
+                            UpdatedUtc = NextTimestampUtc(existingBackdrop.UpdatedUtc),
+                        };
+                        WriteBackdropConfigLocked(resetMode);
                     }
                 }
 
@@ -408,6 +437,332 @@ internal sealed class PrivacyBackgroundStore
                     Message: $"清除防窥背景失败：{ex.Message}");
             }
         }
+    }
+
+    public PrivacyBackdropConfig? TryLoadExplicitBackdropConfig()
+    {
+        lock (_sync)
+        {
+            return TryLoadExplicitBackdropConfigLocked();
+        }
+    }
+
+    public PrivacyBackdropConfig LoadBackdropConfig()
+    {
+        lock (_sync)
+        {
+            var explicitConfig = TryLoadExplicitBackdropConfigLocked();
+            if (explicitConfig is not null)
+                return explicitConfig;
+
+            var hasMedia = Load() is not null;
+            return new PrivacyBackdropConfig
+            {
+                Mode = hasMedia ? PrivacyBackdropMode.CustomMedia : PrivacyBackdropMode.SolidBlack,
+            }.Normalize();
+        }
+    }
+
+    public (bool Ok, PrivacyBackdropConfig Config, string? Error, string? Message) SaveBackdropConfig(PrivacyBackdropConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+
+        lock (_sync)
+        {
+            var existing = TryLoadExplicitBackdropConfigLocked();
+            var normalized = config.Normalize();
+            var nextUpdated = normalized.UpdatedUtc > 0
+                ? Math.Max(normalized.UpdatedUtc, (existing?.UpdatedUtc ?? 0) + 1)
+                : NextTimestampUtc(existing?.UpdatedUtc ?? 0);
+            var toWrite = normalized with { UpdatedUtc = nextUpdated };
+
+            try
+            {
+                WriteBackdropConfigLocked(toWrite);
+                return (true, toWrite, null, "已保存防窥配置。");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return (false, toWrite, "STORE_WRITE_FAILED", $"保存防窥配置失败：{ex.Message}");
+            }
+        }
+    }
+
+    public PrivacyThemeConfigDto GetThemeConfigDto(bool supported = true)
+    {
+        if (!supported)
+        {
+            return new PrivacyThemeConfigDto(
+                Supported: false,
+                Error: PrivacyBackgroundConstants.ErrorUnsupportedHost,
+                Message: "当前节点不支持动态伪装主题配置。");
+        }
+
+        lock (_sync)
+        {
+            var cfg = LoadBackdropConfig();
+            var hasMedia = Load() is not null;
+            return ToThemeConfigDto(cfg, hasMedia, supported: true);
+        }
+    }
+
+    public PrivacyThemeResultDto UpdateThemeConfig(PrivacyThemeUpdateRequestDto req)
+    {
+        if (req is null)
+            return new PrivacyThemeResultDto(false, Error: "INVALID_REQUEST", Message: "防窥主题配置参数无效。");
+
+        lock (_sync)
+        {
+            var current = LoadBackdropConfig();
+            if (!TryApplyThemeUpdate(current, req, out var next, out var error, out var message))
+                return new PrivacyThemeResultDto(false, Error: error, Message: message);
+
+            try
+            {
+                WriteBackdropConfigLocked(next);
+                var hasMedia = Load() is not null;
+                return new PrivacyThemeResultDto(
+                    Ok: true,
+                    Theme: ToThemeConfigDto(next, hasMedia, supported: true),
+                    Message: "已更新防窥伪装配置。");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return new PrivacyThemeResultDto(false, Error: "STORE_WRITE_FAILED", Message: $"保存防窥主题配置失败：{ex.Message}");
+            }
+        }
+    }
+
+    public PrivacySecuritySettingsDto GetSecuritySettingsDto(bool supported = true)
+    {
+        if (!supported)
+        {
+            return new PrivacySecuritySettingsDto(
+                Supported: false,
+                Error: PrivacyBackgroundConstants.ErrorUnsupportedHost,
+                Message: "当前节点不支持防窥入侵安全设置。");
+        }
+
+        lock (_sync)
+        {
+            var cfg = LoadBackdropConfig();
+            return ToSecuritySettingsDto(cfg, supported: true);
+        }
+    }
+
+    public PrivacySecurityResultDto UpdateSecuritySettings(PrivacySecurityUpdateRequestDto req)
+    {
+        if (req is null)
+            return new PrivacySecurityResultDto(false, Error: "INVALID_REQUEST", Message: "防窥安全设置参数无效。");
+
+        lock (_sync)
+        {
+            var current = LoadBackdropConfig();
+            var next = ApplySecurityUpdate(current, req);
+
+            try
+            {
+                WriteBackdropConfigLocked(next);
+                return new PrivacySecurityResultDto(
+                    Ok: true,
+                    Settings: ToSecuritySettingsDto(next, supported: true),
+                    Message: "已更新防窥安全设置。");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return new PrivacySecurityResultDto(false, Error: "STORE_WRITE_FAILED", Message: $"保存防窥安全设置失败：{ex.Message}");
+            }
+        }
+    }
+
+    public static PrivacyThemeConfigDto ToThemeConfigDto(PrivacyBackdropConfig config, bool hasCustomMedia, bool supported = true)
+    {
+        var norm = config.Normalize();
+        return new PrivacyThemeConfigDto(
+            Supported: supported,
+            Mode: norm.Mode,
+            ThemeId: norm.ThemeId,
+            Title: norm.Title,
+            Subtitle: norm.Subtitle,
+            CountdownMinutes: norm.CountdownMinutes,
+            CountdownStartedAtUtc: norm.CountdownStartedAtUtc,
+            SubMode: norm.SubMode,
+            HasCustomMedia: hasCustomMedia,
+            UpdatedUtc: norm.UpdatedUtc);
+    }
+
+    public static PrivacySecuritySettingsDto ToSecuritySettingsDto(PrivacyBackdropConfig config, bool supported = true)
+    {
+        var norm = config.Normalize();
+        return new PrivacySecuritySettingsDto(
+            Supported: supported,
+            AutoLockOnForceDismiss: norm.AutoLockOnForceDismiss,
+            IntrusionAlertEnabled: norm.IntrusionAlertEnabled,
+            UpdatedUtc: norm.UpdatedUtc);
+    }
+
+    public static bool TryApplyThemeUpdate(
+        PrivacyBackdropConfig current,
+        PrivacyThemeUpdateRequestDto req,
+        out PrivacyBackdropConfig updated,
+        out string? error,
+        out string? message,
+        long? nowUnixSeconds = null)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(req);
+
+        var normCurrent = current.Normalize();
+        var nextMode = req.Mode ?? normCurrent.Mode;
+        if (!Enum.IsDefined(typeof(PrivacyBackdropMode), nextMode))
+        {
+            updated = normCurrent;
+            error = PrivacyBackgroundConstants.ErrorInvalidBackdropMode;
+            message = "防窥遮罩模式无效，仅支持 SolidBlack、CustomMedia 或 BuiltInTheme。";
+            return false;
+        }
+
+        string nextThemeId = normCurrent.ThemeId;
+        if (req.ThemeId is not null)
+        {
+            if (string.IsNullOrWhiteSpace(req.ThemeId) || !PrivacyThemeIds.TryNormalizeThemeId(req.ThemeId, out nextThemeId))
+            {
+                updated = normCurrent;
+                error = PrivacyBackgroundConstants.ErrorInvalidThemeId;
+                message = "不支持的防窥伪装主题 ID，仅支持 clock_badge、system_update、geek_terminal、pomodoro_board。";
+                return false;
+            }
+        }
+
+        int nextCountdown = normCurrent.CountdownMinutes;
+        if (req.CountdownMinutes.HasValue)
+        {
+            if (req.CountdownMinutes.Value < PrivacyBackgroundConstants.MinCountdownMinutes ||
+                req.CountdownMinutes.Value > PrivacyBackgroundConstants.MaxCountdownMinutes)
+            {
+                updated = normCurrent;
+                error = PrivacyBackgroundConstants.ErrorInvalidCountdown;
+                message = $"倒计时分钟数必须在 {PrivacyBackgroundConstants.MinCountdownMinutes} 到 {PrivacyBackgroundConstants.MaxCountdownMinutes} 分钟之间。";
+                return false;
+            }
+
+            nextCountdown = req.CountdownMinutes.Value;
+        }
+
+        string? nextSubMode;
+        if (req.SubMode is not null)
+        {
+            if (req.SubMode.Length == 0)
+            {
+                nextSubMode = null;
+            }
+            else if (!PrivacyThemeIds.TryNormalizeSubMode(nextThemeId, req.SubMode, out nextSubMode))
+            {
+                updated = normCurrent;
+                error = PrivacyBackgroundConstants.ErrorInvalidSubMode;
+                message = $"主题「{nextThemeId}」不支持子模式「{req.SubMode}」。";
+                return false;
+            }
+        }
+        else if (!string.Equals(nextThemeId, normCurrent.ThemeId, StringComparison.Ordinal))
+        {
+            // Switching themes clears incompatible previous sub-mode unless explicitly supplied.
+            nextSubMode = null;
+        }
+        else
+        {
+            nextSubMode = normCurrent.SubMode;
+        }
+
+        var nextTitle = req.Title is null
+            ? normCurrent.Title
+            : PrivacyBackdropConfig.SanitizeText(req.Title, PrivacyBackgroundConstants.MaxTitleLength);
+        var nextSubtitle = req.Subtitle is null
+            ? normCurrent.Subtitle
+            : PrivacyBackdropConfig.SanitizeText(req.Subtitle, PrivacyBackgroundConstants.MaxSubtitleLength);
+
+        var now = nowUnixSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long? nextStartedAt = normCurrent.CountdownStartedAtUtc;
+        if (req.CountdownStartedAtUtc.HasValue)
+        {
+            nextStartedAt = req.CountdownStartedAtUtc.Value > 0 ? req.CountdownStartedAtUtc.Value : null;
+        }
+        else if (req.ResetCountdown ||
+                 (nextMode == PrivacyBackdropMode.BuiltInTheme &&
+                  nextThemeId == PrivacyThemeIds.PomodoroBoard &&
+                  (normCurrent.CountdownStartedAtUtc is null ||
+                   req.CountdownMinutes.HasValue ||
+                   !string.Equals(normCurrent.ThemeId, PrivacyThemeIds.PomodoroBoard, StringComparison.Ordinal) ||
+                   normCurrent.Mode != PrivacyBackdropMode.BuiltInTheme)))
+        {
+            nextStartedAt = now;
+        }
+
+        updated = (normCurrent with
+        {
+            Mode = nextMode,
+            ThemeId = nextThemeId,
+            Title = nextTitle,
+            Subtitle = nextSubtitle,
+            CountdownMinutes = nextCountdown,
+            CountdownStartedAtUtc = nextStartedAt,
+            SubMode = nextSubMode,
+            UpdatedUtc = Math.Max(now, normCurrent.UpdatedUtc + 1),
+        }).Normalize();
+        error = null;
+        message = null;
+        return true;
+    }
+
+    public static PrivacyBackdropConfig ApplySecurityUpdate(
+        PrivacyBackdropConfig current,
+        PrivacySecurityUpdateRequestDto req,
+        long? nowUnixSeconds = null)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(req);
+
+        var normCurrent = current.Normalize();
+        var now = nowUnixSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        return (normCurrent with
+        {
+            AutoLockOnForceDismiss = req.AutoLockOnForceDismiss ?? normCurrent.AutoLockOnForceDismiss,
+            IntrusionAlertEnabled = req.IntrusionAlertEnabled ?? normCurrent.IntrusionAlertEnabled,
+            UpdatedUtc = Math.Max(now, normCurrent.UpdatedUtc + 1),
+        }).Normalize();
+    }
+
+    private PrivacyBackdropConfig? TryLoadExplicitBackdropConfigLocked()
+    {
+        if (!File.Exists(BackdropConfigPath))
+            return null;
+
+        try
+        {
+            var json = File.ReadAllText(BackdropConfigPath);
+            var cfg = JsonSerializer.Deserialize<PrivacyBackdropConfig>(json, JsonOptions);
+            return cfg?.Normalize();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private void WriteBackdropConfigLocked(PrivacyBackdropConfig config)
+    {
+        Directory.CreateDirectory(_directory);
+        _onFileWritten?.Invoke(_directory);
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, JsonOptions);
+        WriteAtomic(BackdropConfigPath, bytes);
+        _onFileWritten?.Invoke(BackdropConfigPath);
+    }
+
+    private static long NextTimestampUtc(long previousUpdatedUtc)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        return previousUpdatedUtc >= now ? previousUpdatedUtc + 1 : now;
     }
 
     private static void WriteAtomic(string targetPath, byte[] bytes)

@@ -66,6 +66,18 @@ internal sealed class LocalHostPeerHost : IDisposable
     public Task<AgentPrivacyBackgroundResultDto> ClearPrivacyBackgroundAsync(CancellationToken ct = default) =>
         _hostOps.ClearPrivacyBackgroundAsync(ct);
 
+    public Task<PrivacyThemeConfigDto> GetPrivacyThemeAsync(CancellationToken ct = default) =>
+        _hostOps.GetPrivacyThemeAsync(ct);
+
+    public Task<PrivacyThemeResultDto> SetPrivacyThemeAsync(PrivacyThemeUpdateRequestDto req, CancellationToken ct = default) =>
+        _hostOps.SetPrivacyThemeAsync(req, ct);
+
+    public Task<PrivacySecuritySettingsDto> GetPrivacySecurityAsync(CancellationToken ct = default) =>
+        _hostOps.GetPrivacySecurityAsync(ct);
+
+    public Task<PrivacySecurityResultDto> SetPrivacySecurityAsync(PrivacySecurityUpdateRequestDto req, CancellationToken ct = default) =>
+        _hostOps.SetPrivacySecurityAsync(req, ct);
+
     public void Reconcile(
         bool shouldRun,
         string deviceKey,
@@ -102,6 +114,7 @@ internal sealed class LocalHostPeerHost : IDisposable
             {
                 server.Start(IPAddress.Any, AgentIpcConstants.DefaultAgentPort);
                 _server = server;
+                _hostOps.StartPrivacyEventRelay(evt => _server?.PublishPrivacyIntrusionEvent(evt));
                 StartSessionWatchdog();
             }
             catch
@@ -114,6 +127,7 @@ internal sealed class LocalHostPeerHost : IDisposable
     public void Stop()
     {
         StopSessionWatchdog();
+        _hostOps.StopPrivacyEventRelay();
         var server = _server;
         _server = null;
         server?.Dispose();

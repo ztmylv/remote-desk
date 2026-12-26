@@ -347,6 +347,7 @@ try
         .Concat(SessionLockAndDisplayRestoreChecks.CreateTests(location))
         .Concat(PrivacyCursorSuppressionChecks.CreateTests())
         .Concat(PrivacyBackgroundAndHelpChecks.CreateTests(location))
+        .Concat(Privacy2Checks.CreateTests(location))
         .Concat(LinuxPrivacyScreenChecks.CreateTests(location));
 
     var failed = 0;

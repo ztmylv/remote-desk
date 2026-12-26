@@ -78,6 +78,7 @@ internal sealed class AgentDaemonRuntime : IDisposable
         }
 
         _peerServer?.Stop();
+        _hostOps.StopPrivacyEventRelay();
 
         var tasks = new List<Task>();
         if (_pipeLoopTask is not null) tasks.Add(_pipeLoopTask);
@@ -200,6 +201,7 @@ internal sealed class AgentDaemonRuntime : IDisposable
         {
             var port = _config.AgentPort > 0 ? _config.AgentPort : AgentIpcConstants.DefaultAgentPort;
             _peerServer.Start(IPAddress.Any, port);
+            _hostOps.StartPrivacyEventRelay(evt => _peerServer?.PublishPrivacyIntrusionEvent(evt));
             Log($"AgentPeerServer listening on 0.0.0.0:{_peerServer.BoundPort}.");
         }
         catch (Exception ex)
@@ -657,6 +659,56 @@ internal sealed class AgentDaemonRuntime : IDisposable
             case "privacy_bg_clear":
             {
                 var res = await _hostOps.ClearPrivacyBackgroundAsync(ct).ConfigureAwait(false);
+                return new AgentIpcResponse(res.Ok, JsonSerializer.Serialize(res, IpcJsonOptions), res.Message);
+            }
+            case "privacy_theme_get":
+            {
+                var theme = await _hostOps.GetPrivacyThemeAsync(ct).ConfigureAwait(false);
+                return new AgentIpcResponse(true, JsonSerializer.Serialize(theme, IpcJsonOptions));
+            }
+            case "privacy_theme_set":
+            {
+                PrivacyThemeUpdateRequestDto? payload;
+                try
+                {
+                    payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                        ? null
+                        : JsonSerializer.Deserialize<PrivacyThemeUpdateRequestDto>(req.PayloadJson, IpcJsonOptions);
+                }
+                catch (JsonException)
+                {
+                    return new AgentIpcResponse(false, null, "防窥主题配置载荷 JSON 无效。");
+                }
+
+                if (payload is null)
+                    return new AgentIpcResponse(false, null, "缺少防窥主题配置参数。");
+
+                var res = await _hostOps.SetPrivacyThemeAsync(payload, ct).ConfigureAwait(false);
+                return new AgentIpcResponse(res.Ok, JsonSerializer.Serialize(res, IpcJsonOptions), res.Message);
+            }
+            case "privacy_security_get":
+            {
+                var settings = await _hostOps.GetPrivacySecurityAsync(ct).ConfigureAwait(false);
+                return new AgentIpcResponse(true, JsonSerializer.Serialize(settings, IpcJsonOptions));
+            }
+            case "privacy_security_set":
+            {
+                PrivacySecurityUpdateRequestDto? payload;
+                try
+                {
+                    payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                        ? null
+                        : JsonSerializer.Deserialize<PrivacySecurityUpdateRequestDto>(req.PayloadJson, IpcJsonOptions);
+                }
+                catch (JsonException)
+                {
+                    return new AgentIpcResponse(false, null, "防窥安全设置载荷 JSON 无效。");
+                }
+
+                if (payload is null)
+                    return new AgentIpcResponse(false, null, "缺少防窥安全设置参数。");
+
+                var res = await _hostOps.SetPrivacySecurityAsync(payload, ct).ConfigureAwait(false);
                 return new AgentIpcResponse(res.Ok, JsonSerializer.Serialize(res, IpcJsonOptions), res.Message);
             }
             case "stop_self":

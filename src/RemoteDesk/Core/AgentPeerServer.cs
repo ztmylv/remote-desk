@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -5,6 +6,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 
 namespace RemoteDesk;
 
@@ -31,7 +33,11 @@ internal sealed record AgentPeerFeatureHandlers(
     Func<string, CancellationToken, Task>? OnSessionEndedAsync = null,
     Func<CancellationToken, Task<AgentPrivacyBackgroundInfoDto>>? GetPrivacyBackgroundAsync = null,
     Func<string, byte[], string, string, CancellationToken, Task<AgentPrivacyBackgroundResultDto>>? SetPrivacyBackgroundAsync = null,
-    Func<CancellationToken, Task<AgentPrivacyBackgroundResultDto>>? ClearPrivacyBackgroundAsync = null);
+    Func<CancellationToken, Task<AgentPrivacyBackgroundResultDto>>? ClearPrivacyBackgroundAsync = null,
+    Func<CancellationToken, Task<PrivacyThemeConfigDto>>? GetPrivacyThemeAsync = null,
+    Func<PrivacyThemeUpdateRequestDto, CancellationToken, Task<PrivacyThemeResultDto>>? SetPrivacyThemeAsync = null,
+    Func<CancellationToken, Task<PrivacySecuritySettingsDto>>? GetPrivacySecurityAsync = null,
+    Func<PrivacySecurityUpdateRequestDto, CancellationToken, Task<PrivacySecurityResultDto>>? SetPrivacySecurityAsync = null);
 
 internal sealed class AgentPeerServer : IDisposable
 {
@@ -39,6 +45,8 @@ internal sealed class AgentPeerServer : IDisposable
     private const int MaxBodyBytes = 32 * 1024;
     private const int MaxClipboardBodyBytes = 12 * 1024 * 1024;
     private const long MaxUploadBytes = 200L * 1024 * 1024;
+    private const int MaxEventSubscribers = 32;
+    private const int EventSubscriberQueueCapacity = 64;
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan UploadTimeout = TimeSpan.FromSeconds(120);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -48,6 +56,8 @@ internal sealed class AgentPeerServer : IDisposable
     private readonly AgentPeerFeatureHandlers _featureHandlers;
     private readonly PeerSessionLeaseTracker _sessionTracker;
     private readonly AgentHmacAuth _hmacAuth = new();
+    private readonly ConcurrentDictionary<Guid, Channel<AgentEventEnvelopeDto>> _eventSubscribers = new();
+    private long _eventSequence;
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -85,6 +95,43 @@ internal sealed class AgentPeerServer : IDisposable
 
     public int BoundPort { get; private set; }
     public PeerSessionLeaseTracker SessionTracker => _sessionTracker;
+    public int EventSubscriberCount => _eventSubscribers.Count;
+    internal TimeSpan EventHeartbeatInterval { get; set; } = TimeSpan.FromSeconds(15);
+
+    public AgentEventEnvelopeDto PublishEvent(
+        string eventType,
+        PrivacyIntrusionEventDto? intrusion = null,
+        string? payloadJson = null,
+        long? occurredAtUtc = null)
+    {
+        if (string.IsNullOrWhiteSpace(eventType))
+            throw new ArgumentException("事件类型不能为空。", nameof(eventType));
+
+        var sanitizedType = eventType.Trim().Replace("\r", "", StringComparison.Ordinal).Replace("\n", "", StringComparison.Ordinal);
+        var state = _getState();
+        var seq = Interlocked.Increment(ref _eventSequence);
+        var ts = occurredAtUtc is > 0 ? occurredAtUtc.Value : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var envelope = new AgentEventEnvelopeDto(
+            Sequence: seq,
+            EventType: sanitizedType,
+            OccurredAtUtc: ts,
+            DeviceKey: state.DeviceKey,
+            Intrusion: intrusion,
+            PayloadJson: payloadJson);
+
+        foreach (var pair in _eventSubscribers)
+        {
+            pair.Value.Writer.TryWrite(envelope);
+        }
+
+        return envelope;
+    }
+
+    public AgentEventEnvelopeDto PublishPrivacyIntrusionEvent(PrivacyIntrusionEventDto intrusion)
+    {
+        ArgumentNullException.ThrowIfNull(intrusion);
+        return PublishEvent(intrusion.EventType, intrusion, payloadJson: null, occurredAtUtc: intrusion.OccurredAtUtc);
+    }
 
     public void Start(IPAddress bindAddress, int port)
     {
@@ -108,6 +155,12 @@ internal sealed class AgentPeerServer : IDisposable
         catch (ObjectDisposedException)
         {
         }
+
+        foreach (var pair in _eventSubscribers)
+        {
+            pair.Value.Writer.TryComplete();
+        }
+        _eventSubscribers.Clear();
 
         try
         {
@@ -213,6 +266,12 @@ internal sealed class AgentPeerServer : IDisposable
         if (string.IsNullOrEmpty(state.AgentAuthKey))
         {
             await WriteJsonResponseAsync(stream, 401, "Unauthorized", new { error = "AGENT_UNCONFIGURED", message = "被控节点尚未绑定同账号认证密钥。" }, headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "GET" && path == "/agent/v1/events")
+        {
+            await HandleEventStreamAsync(stream, headers, state, path, headerCt, ct).ConfigureAwait(false);
             return;
         }
 
@@ -494,6 +553,104 @@ internal sealed class AgentPeerServer : IDisposable
 
             var res = await _featureHandlers.ClearPrivacyBackgroundAsync(effectiveCt).ConfigureAwait(false);
             var (code, reason) = MapPrivacyBackgroundStatusCode(res);
+            await WriteJsonResponseAsync(stream, code, reason, res, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "GET" && path == "/agent/v1/privacy/theme")
+        {
+            if (_featureHandlers.GetPrivacyThemeAsync is null)
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    501,
+                    "Not Implemented",
+                    new PrivacyThemeConfigDto(false, Error: "NOT_IMPLEMENTED", Message: "当前节点不支持动态伪装主题配置。"),
+                    effectiveCt).ConfigureAwait(false);
+                return;
+            }
+
+            var theme = await _featureHandlers.GetPrivacyThemeAsync(effectiveCt).ConfigureAwait(false);
+            await WriteJsonResponseAsync(stream, 200, "OK", theme, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "PUT" && path == "/agent/v1/privacy/theme")
+        {
+            if (_featureHandlers.SetPrivacyThemeAsync is null)
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    501,
+                    "Not Implemented",
+                    new PrivacyThemeResultDto(false, Error: "NOT_IMPLEMENTED", Message: "当前节点不支持动态伪装主题配置。"),
+                    effectiveCt).ConfigureAwait(false);
+                return;
+            }
+
+            var req = TryDeserialize<PrivacyThemeUpdateRequestDto>(body);
+            if (req is null)
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    400,
+                    "Bad Request",
+                    new PrivacyThemeResultDto(false, Error: "INVALID_REQUEST", Message: "防窥主题配置 JSON 无效或包含不支持的模式值。"),
+                    effectiveCt).ConfigureAwait(false);
+                return;
+            }
+
+            var res = await _featureHandlers.SetPrivacyThemeAsync(req, effectiveCt).ConfigureAwait(false);
+            var (code, reason) = MapPrivacyFeatureStatusCode(res.Ok, res.Error);
+            await WriteJsonResponseAsync(stream, code, reason, res, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "GET" && path == "/agent/v1/privacy/security")
+        {
+            if (_featureHandlers.GetPrivacySecurityAsync is null)
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    501,
+                    "Not Implemented",
+                    new PrivacySecuritySettingsDto(false, Error: "NOT_IMPLEMENTED", Message: "当前节点不支持防窥入侵安全设置。"),
+                    effectiveCt).ConfigureAwait(false);
+                return;
+            }
+
+            var settings = await _featureHandlers.GetPrivacySecurityAsync(effectiveCt).ConfigureAwait(false);
+            await WriteJsonResponseAsync(stream, 200, "OK", settings, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "PUT" && path == "/agent/v1/privacy/security")
+        {
+            if (_featureHandlers.SetPrivacySecurityAsync is null)
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    501,
+                    "Not Implemented",
+                    new PrivacySecurityResultDto(false, Error: "NOT_IMPLEMENTED", Message: "当前节点不支持防窥入侵安全设置。"),
+                    effectiveCt).ConfigureAwait(false);
+                return;
+            }
+
+            var req = TryDeserialize<PrivacySecurityUpdateRequestDto>(body);
+            if (req is null)
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    400,
+                    "Bad Request",
+                    new PrivacySecurityResultDto(false, Error: "INVALID_REQUEST", Message: "防窥安全设置 JSON 无效。"),
+                    effectiveCt).ConfigureAwait(false);
+                return;
+            }
+
+            var res = await _featureHandlers.SetPrivacySecurityAsync(req, effectiveCt).ConfigureAwait(false);
+            var (code, reason) = MapPrivacyFeatureStatusCode(res.Ok, res.Error);
             await WriteJsonResponseAsync(stream, code, reason, res, effectiveCt).ConfigureAwait(false);
             return;
         }
@@ -822,14 +979,198 @@ internal sealed class AgentPeerServer : IDisposable
         return Uri.UnescapeDataString(trimmed);
     }
 
-    private static (int StatusCode, string ReasonPhrase) MapPrivacyBackgroundStatusCode(AgentPrivacyBackgroundResultDto res)
+    private async Task HandleEventStreamAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        AgentPeerServerState state,
+        string path,
+        CancellationToken headerCt,
+        CancellationToken serverCt)
     {
-        if (res.Ok)
+        if (!TryVerifySignature(headers, state.AgentAuthKey, "GET", path, bodyHashHex: null, body: []))
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                401,
+                "Unauthorized",
+                new { error = "INVALID_SIGNATURE", message = "同账号签名校验失败或已过期。" },
+                headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (_eventSubscribers.Count >= MaxEventSubscribers)
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                503,
+                "Service Unavailable",
+                new { error = "TOO_MANY_SUBSCRIBERS", message = "实时事件流订阅连接数已达上限。" },
+                headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (stream is NetworkStream netStream)
+        {
+            try
+            {
+                netStream.ReadTimeout = Timeout.Infinite;
+                netStream.WriteTimeout = (int)IoTimeout.TotalMilliseconds;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+        }
+
+        var subscriberId = Guid.NewGuid();
+        var channel = Channel.CreateBounded<AgentEventEnvelopeDto>(new BoundedChannelOptions(EventSubscriberQueueCapacity)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = false,
+        });
+
+        _eventSubscribers[subscriberId] = channel;
+
+        using var connCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+        var connCt = connCts.Token;
+        Task? disconnectWatcher = null;
+
+        try
+        {
+            var initialBytes = Encoding.UTF8.GetBytes(
+                "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: text/event-stream; charset=utf-8\r\n" +
+                "Cache-Control: no-cache, no-store\r\n" +
+                "Connection: keep-alive\r\n" +
+                "X-Accel-Buffering: no\r\n\r\n" +
+                ": connected\n\n");
+            await stream.WriteAsync(initialBytes, headerCt).ConfigureAwait(false);
+            await stream.FlushAsync(headerCt).ConfigureAwait(false);
+
+            disconnectWatcher = WatchClientDisconnectAsync(stream, connCts);
+
+            var heartbeatInterval = EventHeartbeatInterval < TimeSpan.FromMilliseconds(50)
+                ? TimeSpan.FromMilliseconds(50)
+                : EventHeartbeatInterval;
+
+            Task<bool>? readTask = null;
+            Task? heartbeatTask = null;
+
+            while (!connCt.IsCancellationRequested)
+            {
+                readTask ??= channel.Reader.WaitToReadAsync(connCt).AsTask();
+                heartbeatTask ??= Task.Delay(heartbeatInterval, connCt);
+
+                var completed = await Task.WhenAny(readTask, heartbeatTask).ConfigureAwait(false);
+                if (ReferenceEquals(completed, readTask))
+                {
+                    var canRead = await readTask.ConfigureAwait(false);
+                    readTask = null;
+                    if (!canRead)
+                        break;
+
+                    while (channel.Reader.TryRead(out var envelope))
+                    {
+                        var frameBytes = FormatSseFrame(envelope);
+                        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(connCt);
+                        writeCts.CancelAfter(IoTimeout);
+                        await stream.WriteAsync(frameBytes, writeCts.Token).ConfigureAwait(false);
+                    }
+
+                    using (var flushCts = CancellationTokenSource.CreateLinkedTokenSource(connCt))
+                    {
+                        flushCts.CancelAfter(IoTimeout);
+                        await stream.FlushAsync(flushCts.Token).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await heartbeatTask.ConfigureAwait(false);
+                    heartbeatTask = null;
+
+                    var ping = Encoding.ASCII.GetBytes($": heartbeat {DateTimeOffset.UtcNow.ToUnixTimeSeconds()}\n\n");
+                    using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(connCt);
+                    pingCts.CancelAfter(IoTimeout);
+                    await stream.WriteAsync(ping, pingCts.Token).ConfigureAwait(false);
+                    await stream.FlushAsync(pingCts.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (IOException)
+        {
+        }
+        catch (SocketException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            _eventSubscribers.TryRemove(subscriberId, out _);
+            channel.Writer.TryComplete();
+            try { connCts.Cancel(); } catch (ObjectDisposedException) { }
+
+            if (disconnectWatcher is not null)
+            {
+                try { await disconnectWatcher.WaitAsync(TimeSpan.FromMilliseconds(200)).ConfigureAwait(false); } catch { }
+            }
+        }
+    }
+
+    private static async Task WatchClientDisconnectAsync(Stream stream, CancellationTokenSource connCts)
+    {
+        var buffer = new byte[16];
+        try
+        {
+            while (!connCts.IsCancellationRequested)
+            {
+                var read = await stream.ReadAsync(buffer, connCts.Token).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (IOException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (NotSupportedException)
+        {
+            return;
+        }
+
+        try { connCts.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    private static byte[] FormatSseFrame(AgentEventEnvelopeDto envelope)
+    {
+        var eventName = (envelope.EventType ?? "event")
+            .Replace("\r", "", StringComparison.Ordinal)
+            .Replace("\n", "", StringComparison.Ordinal);
+        var json = JsonSerializer.Serialize(envelope, JsonOptions);
+        return Encoding.UTF8.GetBytes($"id: {envelope.Sequence}\nevent: {eventName}\ndata: {json}\n\n");
+    }
+
+    private static (int StatusCode, string ReasonPhrase) MapPrivacyBackgroundStatusCode(AgentPrivacyBackgroundResultDto res) =>
+        MapPrivacyFeatureStatusCode(res.Ok, res.Error);
+
+    private static (int StatusCode, string ReasonPhrase) MapPrivacyFeatureStatusCode(bool ok, string? error)
+    {
+        if (ok)
             return (200, "OK");
 
-        return res.Error switch
+        return error switch
         {
-            PrivacyBackgroundConstants.ErrorLinuxUnsupported or "NOT_IMPLEMENTED" => (501, "Not Implemented"),
+            PrivacyBackgroundConstants.ErrorLinuxUnsupported or PrivacyBackgroundConstants.ErrorUnsupportedHost or "NOT_IMPLEMENTED" => (501, "Not Implemented"),
             PrivacyBackgroundConstants.ErrorFileTooLarge => (413, "Payload Too Large"),
             _ => (400, "Bad Request"),
         };

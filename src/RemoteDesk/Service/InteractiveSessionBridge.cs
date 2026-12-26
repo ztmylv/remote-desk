@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.IO;
 using System.IO.Pipes;
@@ -7,6 +8,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -386,9 +388,14 @@ internal sealed class PrivacyCurtainController : IDisposable
     }
 
     private readonly Dispatcher _dispatcher;
+    private readonly Action<PrivacyIntrusionEventDto>? _onIntrusionEvent;
+    private readonly Func<bool> _lockWorkStation;
     private readonly PrivacyCursorSuppressionGuard _cursorSuppression;
+    private readonly PhysicalInputMonitor _physicalInputMonitor;
     private readonly List<CurtainWindowEntry> _curtainWindows = [];
+    private PrivacyBackdropConfig _activeBackdropConfig = new();
     private PrivacyCurtainMedia? _activeMedia;
+    private IPrivacyDecoyRenderer? _activeDecoy;
     private IntPtr _hotkeyHwnd;
     private bool _hotkeyRegistered;
     private IntPtr _hookHandle;
@@ -398,13 +405,19 @@ internal sealed class PrivacyCurtainController : IDisposable
     private bool _isClosingInternally;
     private bool _disposed;
 
-    public PrivacyCurtainController(Dispatcher dispatcher)
+    public PrivacyCurtainController(
+        Dispatcher dispatcher,
+        Action<PrivacyIntrusionEventDto>? onIntrusionEvent = null,
+        Func<bool>? lockWorkStation = null)
     {
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+        _onIntrusionEvent = onIntrusionEvent;
+        _lockWorkStation = lockWorkStation ?? (() => false);
         _cursorSuppression = new PrivacyCursorSuppressionGuard(
             MagInitialize,
             MagShowSystemCursor,
             MagUninitialize);
+        _physicalInputMonitor = new PhysicalInputMonitor(OnPhysicalInputDetectedOnUiThread);
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
     }
 
@@ -429,15 +442,33 @@ internal sealed class PrivacyCurtainController : IDisposable
 
     public void ReloadBackground()
     {
-        if (_disposed || !IsEnabled)
+        if (_disposed)
             return;
 
         _dispatcher.BeginInvoke(() =>
         {
-            if (_disposed || !IsEnabled || _curtainWindows.Count == 0)
+            if (_disposed)
                 return;
 
-            ApplyBackgroundToActiveCurtainsOnUiThread();
+            _activeBackdropConfig = WindowsPrivacyBackgroundHelper.LoadBackdropConfig();
+            if (!IsEnabled || _curtainWindows.Count == 0)
+                return;
+
+            ApplyBackgroundToActiveCurtainsOnUiThread(_activeBackdropConfig);
+        });
+    }
+
+    public void RefreshSecuritySettings()
+    {
+        if (_disposed)
+            return;
+
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (_disposed)
+                return;
+
+            _activeBackdropConfig = WindowsPrivacyBackgroundHelper.LoadBackdropConfig();
         });
     }
 
@@ -476,9 +507,18 @@ internal sealed class PrivacyCurtainController : IDisposable
         try
         {
             if (_dispatcher.CheckAccess())
+            {
                 DisableOnUiThread();
+                _physicalInputMonitor.Dispose();
+            }
             else
-                _dispatcher.Invoke(DisableOnUiThread);
+            {
+                _dispatcher.Invoke(() =>
+                {
+                    DisableOnUiThread();
+                    _physicalInputMonitor.Dispose();
+                });
+            }
         }
         catch
         {
@@ -502,24 +542,33 @@ internal sealed class PrivacyCurtainController : IDisposable
             if (monitors.Count == 0)
                 throw new InvalidOperationException("未能检测到活动物理显示器。");
 
-            var nextMedia = LoadActiveBackgroundMedia();
+            var backdropConfig = WindowsPrivacyBackgroundHelper.LoadBackdropConfig();
+            var (nextMedia, nextDecoy) = CreateBackdropRenderers(backdropConfig);
             var oldMedia = _activeMedia;
+            var oldDecoy = _activeDecoy;
+            _activeBackdropConfig = backdropConfig;
             _activeMedia = nextMedia;
+            _activeDecoy = nextDecoy;
 
             try
             {
-                RebuildCurtainWindowsOnUiThread(monitors, nextMedia);
+                RebuildCurtainWindowsOnUiThread(monitors, nextMedia, nextDecoy);
                 RegisterEscapeMechanismsOnUiThread();
                 nextMedia?.Start();
+                nextDecoy?.Start();
             }
             finally
             {
                 oldMedia?.Dispose();
+                oldDecoy?.Dispose();
             }
 
             // Best-effort hide DWM hardware cursor sprite on the physical display;
             // process-lifetime scoped by Magnification API and never blocks the curtain.
             _cursorSuppression.TryHide();
+
+            // Best-effort mount Raw Input physical keyboard/mouse intrusion monitor (never blocks curtain).
+            _ = _physicalInputMonitor.Start();
             IsEnabled = true;
         }
         catch (Exception ex)
@@ -528,27 +577,33 @@ internal sealed class PrivacyCurtainController : IDisposable
             return new AgentPrivacyResultDto(false, false, "CURTAIN_FAILED", $"已取消防窥黑屏：{ex.Message}");
         }
 
-        return new AgentPrivacyResultDto(
-            true,
-            true,
-            Message: _activeMedia is not null
+        var activeMessage = _activeDecoy is not null
+            ? "已开启被控端防窥动态伪装（按 Ctrl+Alt+End 可在被控端本地紧急解除）。"
+            : _activeMedia is not null
                 ? "已开启被控端自定义防窥背景（按 Ctrl+Alt+End 可在被控端本地紧急解除）。"
-                : "已开启被控端防窥黑屏（按 Ctrl+Alt+End 可在被控端本地紧急解除）。");
+                : "已开启被控端防窥黑屏（按 Ctrl+Alt+End 可在被控端本地紧急解除）。";
+
+        return new AgentPrivacyResultDto(true, true, Message: activeMessage);
     }
 
-    private void ApplyBackgroundToActiveCurtainsOnUiThread()
+    private void ApplyBackgroundToActiveCurtainsOnUiThread(PrivacyBackdropConfig backdropConfig)
     {
-        var nextMedia = LoadActiveBackgroundMedia();
+        var (nextMedia, nextDecoy) = CreateBackdropRenderers(backdropConfig);
         var oldMedia = _activeMedia;
+        var oldDecoy = _activeDecoy;
+        _activeBackdropConfig = backdropConfig;
         _activeMedia = nextMedia;
+        _activeDecoy = nextDecoy;
 
-        foreach (var entry in _curtainWindows)
+        for (var i = 0; i < _curtainWindows.Count; i++)
         {
-            ApplyMediaToWindow(entry, nextMedia);
+            ApplyBackdropToWindow(_curtainWindows[i], i, nextMedia, nextDecoy);
         }
 
         oldMedia?.Dispose();
+        oldDecoy?.Dispose();
         nextMedia?.Start();
+        nextDecoy?.Start();
     }
 
     private void SyncMonitorCurtainsOnUiThread()
@@ -572,16 +627,34 @@ internal sealed class PrivacyCurtainController : IDisposable
 
         // Monitor topology changed (hot-plug / unplug): rebuild per-monitor curtains seamlessly.
         UnregisterEscapeHotkey();
-        RebuildCurtainWindowsOnUiThread(monitors, _activeMedia);
-        RegisterEscapeMechanismsOnUiThread();
+        IPrivacyDecoyRenderer? rebuiltDecoy = null;
+        if (_activeBackdropConfig.Mode == PrivacyBackdropMode.BuiltInTheme)
+            rebuiltDecoy = PrivacyDecoyThemeFactory.Create(_dispatcher, _activeBackdropConfig);
+
+        var oldDecoy = _activeDecoy;
+        _activeDecoy = rebuiltDecoy;
+        try
+        {
+            RebuildCurtainWindowsOnUiThread(monitors, _activeMedia, rebuiltDecoy);
+            RegisterEscapeMechanismsOnUiThread();
+            rebuiltDecoy?.Start();
+        }
+        finally
+        {
+            oldDecoy?.Dispose();
+        }
     }
 
-    private void RebuildCurtainWindowsOnUiThread(IReadOnlyList<Rect> monitors, PrivacyCurtainMedia? media)
+    private void RebuildCurtainWindowsOnUiThread(
+        IReadOnlyList<Rect> monitors,
+        PrivacyCurtainMedia? media,
+        IPrivacyDecoyRenderer? decoy)
     {
         CloseAllCurtainWindowsOnUiThread();
 
-        foreach (var rect in monitors)
+        for (var i = 0; i < monitors.Count; i++)
         {
+            var rect = monitors[i];
             var win = CreateCurtainWindow();
             win.Closed += OnCurtainWindowClosed;
             var entry = new CurtainWindowEntry
@@ -589,7 +662,7 @@ internal sealed class PrivacyCurtainController : IDisposable
                 Window = win,
                 TargetBounds = rect,
             };
-            ApplyMediaToWindow(entry, media);
+            ApplyBackdropToWindow(entry, i, media, decoy);
             _curtainWindows.Add(entry);
 
             var hwnd = new WindowInteropHelper(win).EnsureHandle();
@@ -611,6 +684,18 @@ internal sealed class PrivacyCurtainController : IDisposable
         }
     }
 
+    private (PrivacyCurtainMedia? Media, IPrivacyDecoyRenderer? Decoy) CreateBackdropRenderers(PrivacyBackdropConfig config)
+    {
+        var norm = config.Normalize();
+        if (norm.Mode == PrivacyBackdropMode.BuiltInTheme)
+            return (null, PrivacyDecoyThemeFactory.Create(_dispatcher, norm));
+
+        if (norm.Mode == PrivacyBackdropMode.CustomMedia)
+            return (LoadActiveBackgroundMedia(), null);
+
+        return (null, null);
+    }
+
     private void RegisterEscapeMechanismsOnUiThread()
     {
         if (_curtainWindows.Count == 0)
@@ -629,6 +714,30 @@ internal sealed class PrivacyCurtainController : IDisposable
             return null;
 
         return PrivacyCurtainMedia.TryLoad(_dispatcher, item);
+    }
+
+    private static void ApplyBackdropToWindow(
+        CurtainWindowEntry entry,
+        int monitorIndex,
+        PrivacyCurtainMedia? media,
+        IPrivacyDecoyRenderer? decoy)
+    {
+        if (decoy is not null)
+        {
+            if (entry.BackgroundImage is not null)
+            {
+                entry.BackgroundImage.Source = null;
+                entry.BackgroundImage = null;
+            }
+
+            var widthDip = Math.Max(640, entry.TargetBounds.Right - entry.TargetBounds.Left);
+            var heightDip = Math.Max(480, entry.TargetBounds.Bottom - entry.TargetBounds.Top);
+            entry.Window.Background = Brushes.Black;
+            entry.Window.Content = decoy.CreateMonitorVisual(monitorIndex, widthDip, heightDip);
+            return;
+        }
+
+        ApplyMediaToWindow(entry, media);
     }
 
     private static void ApplyMediaToWindow(CurtainWindowEntry entry, PrivacyCurtainMedia? media)
@@ -706,6 +815,7 @@ internal sealed class PrivacyCurtainController : IDisposable
 
     private AgentPrivacyResultDto DisableOnUiThread()
     {
+        _physicalInputMonitor.Stop();
         _cursorSuppression.Restore();
         UninstallEscapeHook();
         UnregisterEscapeHotkey();
@@ -714,6 +824,10 @@ internal sealed class PrivacyCurtainController : IDisposable
         var media = _activeMedia;
         _activeMedia = null;
         media?.Dispose();
+
+        var decoy = _activeDecoy;
+        _activeDecoy = null;
+        decoy?.Dispose();
 
         IsEnabled = false;
         Interlocked.Exchange(ref _escapePending, 0);
@@ -902,9 +1016,68 @@ internal sealed class PrivacyCurtainController : IDisposable
 
         _dispatcher.BeginInvoke(() =>
         {
-            if (IsEnabled)
-                DisableOnUiThread();
+            if (!IsEnabled)
+                return;
+
+            var latestConfig = WindowsPrivacyBackgroundHelper.LoadBackdropConfig();
+            _activeBackdropConfig = latestConfig;
+
+            DisableOnUiThread();
+
+            var autoLocked = false;
+            if (latestConfig.AutoLockOnForceDismiss)
+            {
+                try
+                {
+                    autoLocked = _lockWorkStation();
+                }
+                catch
+                {
+                    autoLocked = false;
+                }
+            }
+
+            var message = autoLocked
+                ? "被控端本地通过 Ctrl+Alt+End 强行解除了防窥遮罩，并已自动锁屏。"
+                : "被控端本地通过 Ctrl+Alt+End 强行解除了防窥遮罩。";
+
+            EmitIntrusionEventSafe(new PrivacyIntrusionEventDto(
+                EventType: AgentEventTypes.PrivacyForceDismissed,
+                InputKind: PrivacyIntrusionInputKinds.Hotkey,
+                AutoLocked: autoLocked,
+                OccurredAtUtc: DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                PrivacyEnabled: false,
+                Message: message));
         });
+    }
+
+    private void OnPhysicalInputDetectedOnUiThread(string inputKind)
+    {
+        if (!IsEnabled || _disposed || !_activeBackdropConfig.IntrusionAlertEnabled)
+            return;
+
+        var message = string.Equals(inputKind, PrivacyIntrusionInputKinds.Mouse, StringComparison.Ordinal)
+            ? "检测到被控端本地物理鼠标触碰。"
+            : "检测到被控端本地物理键盘输入。";
+
+        EmitIntrusionEventSafe(new PrivacyIntrusionEventDto(
+            EventType: AgentEventTypes.PhysicalInputDetected,
+            InputKind: inputKind,
+            AutoLocked: false,
+            OccurredAtUtc: DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            PrivacyEnabled: true,
+            Message: message));
+    }
+
+    private void EmitIntrusionEventSafe(PrivacyIntrusionEventDto intrusionEvent)
+    {
+        try
+        {
+            _onIntrusionEvent?.Invoke(intrusionEvent);
+        }
+        catch
+        {
+        }
     }
 
     private IntPtr EscapeHookProc(int nCode, IntPtr wParam, IntPtr lParam)
@@ -1188,6 +1361,10 @@ internal sealed class SessionBridgeServer : IDisposable
     private readonly DisplayModeController _display = new();
     private readonly PrivacyCurtainController _privacy;
     private readonly InteractiveClipboardController _clipboard;
+    private readonly ConcurrentDictionary<Guid, Channel<SessionBridgeEventMessage>> _eventSubscribers = new();
+    private readonly object _recentEventsLock = new();
+    private readonly List<SessionBridgeEventMessage> _recentEvents = [];
+    private long _eventSeq;
 
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
@@ -1197,7 +1374,7 @@ internal sealed class SessionBridgeServer : IDisposable
     public SessionBridgeServer(Dispatcher dispatcher)
     {
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
-        _privacy = new PrivacyCurtainController(_dispatcher);
+        _privacy = new PrivacyCurtainController(_dispatcher, PublishIntrusionEvent, LockWorkStation);
         _clipboard = new InteractiveClipboardController(_dispatcher);
     }
 
@@ -1231,6 +1408,10 @@ internal sealed class SessionBridgeServer : IDisposable
         IsListening = false;
 
         try { _cts?.Cancel(); } catch { }
+        foreach (var pair in _eventSubscribers)
+            pair.Value.Writer.TryComplete();
+        _eventSubscribers.Clear();
+
         _privacy.Dispose();
         try { _display.RestoreMode(); } catch { }
 
@@ -1313,6 +1494,12 @@ internal sealed class SessionBridgeServer : IDisposable
                     return;
 
                 var req = JsonSerializer.Deserialize<SessionBridgeRequest>(line, JsonOptions);
+                if (req is not null && string.Equals(req.Command, SessionBridgePipe.CommandEventsSubscribe, StringComparison.Ordinal))
+                {
+                    await HandleEventSubscriberPipeAsync(pipe, writer, ct).ConfigureAwait(false);
+                    return;
+                }
+
                 var resp = req is null
                     ? new SessionBridgeResponse(false, Error: "请求为空。")
                     : ExecuteRequest(req);
@@ -1322,6 +1509,88 @@ internal sealed class SessionBridgeServer : IDisposable
             catch
             {
             }
+        }
+    }
+
+    private void PublishIntrusionEvent(PrivacyIntrusionEventDto intrusionEvent)
+    {
+        var seq = Interlocked.Increment(ref _eventSeq);
+        var message = new SessionBridgeEventMessage(seq, intrusionEvent, Heartbeat: false);
+
+        lock (_recentEventsLock)
+        {
+            _recentEvents.Add(message);
+            if (_recentEvents.Count > 8)
+                _recentEvents.RemoveAt(0);
+        }
+
+        foreach (var pair in _eventSubscribers)
+            pair.Value.Writer.TryWrite(message);
+    }
+
+    private async Task HandleEventSubscriberPipeAsync(NamedPipeServerStream pipe, StreamWriter writer, CancellationToken ct)
+    {
+        var subscriberId = Guid.NewGuid();
+        var channel = Channel.CreateBounded<SessionBridgeEventMessage>(new BoundedChannelOptions(32)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = false,
+        });
+        _eventSubscribers[subscriberId] = channel;
+
+        try
+        {
+            await writer.WriteLineAsync(JsonSerializer.Serialize(new SessionBridgeEventMessage(0, Event: null, Heartbeat: true), JsonOptions)).ConfigureAwait(false);
+
+            // Replay very recent events (within 5 seconds) in case the daemon reconnected right after an event fired.
+            var cutoffUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 5;
+            SessionBridgeEventMessage[] recent;
+            lock (_recentEventsLock)
+            {
+                recent = _recentEvents
+                    .Where(m => m.Event is not null && m.Event.OccurredAtUtc >= cutoffUtc)
+                    .ToArray();
+            }
+
+            foreach (var item in recent)
+                await writer.WriteLineAsync(JsonSerializer.Serialize(item, JsonOptions)).ConfigureAwait(false);
+
+            var heartbeatInterval = TimeSpan.FromSeconds(15);
+            Task<bool>? readTask = null;
+            Task? heartbeatTask = null;
+
+            while (!ct.IsCancellationRequested && pipe.IsConnected)
+            {
+                readTask ??= channel.Reader.WaitToReadAsync(ct).AsTask();
+                heartbeatTask ??= Task.Delay(heartbeatInterval, ct);
+
+                var completed = await Task.WhenAny(readTask, heartbeatTask).ConfigureAwait(false);
+                if (ReferenceEquals(completed, readTask))
+                {
+                    var canRead = await readTask.ConfigureAwait(false);
+                    readTask = null;
+                    if (!canRead)
+                        break;
+
+                    while (channel.Reader.TryRead(out var msg))
+                        await writer.WriteLineAsync(JsonSerializer.Serialize(msg, JsonOptions)).ConfigureAwait(false);
+                }
+                else
+                {
+                    await heartbeatTask.ConfigureAwait(false);
+                    heartbeatTask = null;
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(new SessionBridgeEventMessage(0, Event: null, Heartbeat: true), JsonOptions)).ConfigureAwait(false);
+                }
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _eventSubscribers.TryRemove(subscriberId, out _);
+            channel.Writer.TryComplete();
         }
     }
 
@@ -1446,6 +1715,68 @@ internal sealed class SessionBridgeServer : IDisposable
 
                 if (res.Ok)
                     _privacy.ReloadBackground();
+
+                return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
+            }
+            case "privacy_theme_get":
+            {
+                var theme = WindowsPrivacyBackgroundHelper.GetThemeConfigDto();
+                return new SessionBridgeResponse(true, JsonSerializer.Serialize(theme, JsonOptions));
+            }
+            case "privacy_theme_set":
+            {
+                var payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                    ? new PrivacyThemeIpcSetPayload(ReloadOnly: true)
+                    : JsonSerializer.Deserialize<PrivacyThemeIpcSetPayload>(req.PayloadJson, JsonOptions)
+                      ?? new PrivacyThemeIpcSetPayload(ReloadOnly: true);
+
+                PrivacyThemeResultDto res;
+                if (payload.ReloadOnly)
+                {
+                    _privacy.ReloadBackground();
+                    res = new PrivacyThemeResultDto(true, WindowsPrivacyBackgroundHelper.GetThemeConfigDto(), Message: "已热更新防窥动态主题。");
+                }
+                else if (payload.Update is not null)
+                {
+                    res = WindowsPrivacyBackgroundHelper.UpdateThemeConfig(payload.Update, preferProgramData: false);
+                    if (res.Ok)
+                        _privacy.ReloadBackground();
+                }
+                else
+                {
+                    res = new PrivacyThemeResultDto(false, Error: "INVALID_REQUEST", Message: "缺少防窥主题配置参数。");
+                }
+
+                return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
+            }
+            case "privacy_security_get":
+            {
+                var settings = WindowsPrivacyBackgroundHelper.GetSecuritySettingsDto();
+                return new SessionBridgeResponse(true, JsonSerializer.Serialize(settings, JsonOptions));
+            }
+            case "privacy_security_set":
+            {
+                var payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                    ? new PrivacySecurityIpcSetPayload(ReloadOnly: true)
+                    : JsonSerializer.Deserialize<PrivacySecurityIpcSetPayload>(req.PayloadJson, JsonOptions)
+                      ?? new PrivacySecurityIpcSetPayload(ReloadOnly: true);
+
+                PrivacySecurityResultDto res;
+                if (payload.ReloadOnly)
+                {
+                    _privacy.RefreshSecuritySettings();
+                    res = new PrivacySecurityResultDto(true, WindowsPrivacyBackgroundHelper.GetSecuritySettingsDto(), Message: "已刷新防窥安全设置。");
+                }
+                else if (payload.Update is not null)
+                {
+                    res = WindowsPrivacyBackgroundHelper.UpdateSecuritySettings(payload.Update, preferProgramData: false);
+                    if (res.Ok)
+                        _privacy.RefreshSecuritySettings();
+                }
+                else
+                {
+                    res = new PrivacySecurityResultDto(false, Error: "INVALID_REQUEST", Message: "缺少防窥安全设置参数。");
+                }
 
                 return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
             }

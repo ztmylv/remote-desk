@@ -21,8 +21,12 @@ internal sealed class HostSystemOperations : IDisposable
     private readonly bool _isSystemService;
     private readonly SemaphoreSlim _bridgeLaunchLock = new(1, 1);
     private readonly SemaphoreSlim _sessionCleanupLock = new(1, 1);
+    private readonly SemaphoreSlim _eventRelayWakeup = new(0, 1);
+    private readonly object _eventRelayLock = new();
     private readonly object _sunshineJobLock = new();
     private readonly Action<string>? _logger;
+    private CancellationTokenSource? _eventRelayCts;
+    private Task? _eventRelayTask;
     private IntPtr _sunshineJobHandle = IntPtr.Zero;
 
     public HostSystemOperations(bool isSystemService, Action<string>? logger = null)
@@ -44,7 +48,128 @@ internal sealed class HostSystemOperations : IDisposable
         OnSessionEndedAsync: onSessionEndedAsync,
         GetPrivacyBackgroundAsync: GetPrivacyBackgroundAsync,
         SetPrivacyBackgroundAsync: SetPrivacyBackgroundAsync,
-        ClearPrivacyBackgroundAsync: ClearPrivacyBackgroundAsync);
+        ClearPrivacyBackgroundAsync: ClearPrivacyBackgroundAsync,
+        GetPrivacyThemeAsync: GetPrivacyThemeAsync,
+        SetPrivacyThemeAsync: SetPrivacyThemeAsync,
+        GetPrivacySecurityAsync: GetPrivacySecurityAsync,
+        SetPrivacySecurityAsync: SetPrivacySecurityAsync);
+
+    public void StartPrivacyEventRelay(Action<PrivacyIntrusionEventDto> onIntrusionEvent)
+    {
+        ArgumentNullException.ThrowIfNull(onIntrusionEvent);
+
+        CancellationTokenSource? oldCts;
+        lock (_eventRelayLock)
+        {
+            oldCts = _eventRelayCts;
+            var cts = new CancellationTokenSource();
+            _eventRelayCts = cts;
+            _eventRelayTask = Task.Run(() => RunPrivacyEventRelayLoopAsync(onIntrusionEvent, cts.Token), cts.Token);
+        }
+
+        if (oldCts is not null)
+        {
+            try { oldCts.Cancel(); } catch { }
+            oldCts.Dispose();
+        }
+    }
+
+    public void StopPrivacyEventRelay()
+    {
+        CancellationTokenSource? oldCts;
+        lock (_eventRelayLock)
+        {
+            oldCts = _eventRelayCts;
+            _eventRelayCts = null;
+            _eventRelayTask = null;
+        }
+
+        if (oldCts is not null)
+        {
+            try { oldCts.Cancel(); } catch { }
+            oldCts.Dispose();
+        }
+    }
+
+    private void NudgePrivacyEventRelay()
+    {
+        try
+        {
+            if (_eventRelayWakeup.CurrentCount == 0)
+                _eventRelayWakeup.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task RunPrivacyEventRelayLoopAsync(Action<PrivacyIntrusionEventDto> onIntrusionEvent, CancellationToken ct)
+    {
+        var deliveredKeys = new Queue<string>();
+        var deliveredSet = new HashSet<string>(StringComparer.Ordinal);
+
+        while (!ct.IsCancellationRequested)
+        {
+            bool wasConnected;
+            try
+            {
+                wasConnected = await SessionBridgePipe.StreamEventsAsync(
+                    AgentIpcConstants.SessionBridgePipeName,
+                    msg =>
+                    {
+                        if (msg.Heartbeat || msg.Event is null)
+                            return;
+
+                        var dedupKey = $"{msg.Seq}:{msg.Event.OccurredAtUtc}:{msg.Event.EventType}:{msg.Event.InputKind}";
+                        if (!deliveredSet.Add(dedupKey))
+                            return;
+
+                        deliveredKeys.Enqueue(dedupKey);
+                        while (deliveredKeys.Count > 32)
+                            deliveredSet.Remove(deliveredKeys.Dequeue());
+
+                        try
+                        {
+                            onIntrusionEvent(msg.Event);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger?.Invoke($"Privacy intrusion event callback error: {ex.Message}");
+                        }
+                    },
+                    ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                wasConnected = false;
+                _logger?.Invoke($"Privacy event relay error: {ex.Message}");
+            }
+
+            if (ct.IsCancellationRequested)
+                break;
+
+            var delay = wasConnected ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(3);
+            try
+            {
+                await _eventRelayWakeup.WaitAsync(delay, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+        }
+    }
 
     public async Task CleanupSessionResourcesAsync(
         string reason,
@@ -169,6 +294,8 @@ internal sealed class HostSystemOperations : IDisposable
 
     public async Task CleanupOnStopAsync(CancellationToken ct = default)
     {
+        StopPrivacyEventRelay();
+
         try
         {
             await SendBridgeDirectOnceAsync(
@@ -190,9 +317,11 @@ internal sealed class HostSystemOperations : IDisposable
 
     public void Dispose()
     {
+        StopPrivacyEventRelay();
         CloseTrackedSunshineJobObject();
         _bridgeLaunchLock.Dispose();
         _sessionCleanupLock.Dispose();
+        _eventRelayWakeup.Dispose();
     }
 
     private async Task<AgentClipboardDto> GetClipboardAsync(CancellationToken ct)
@@ -258,8 +387,11 @@ internal sealed class HostSystemOperations : IDisposable
         var resp = await SendToSessionBridgeAsync(
             new SessionBridgeRequest("privacy_set", JsonSerializer.Serialize(new AgentPrivacyRequestDto(enabled), JsonOptions)),
             ct).ConfigureAwait(false);
-        return TryDeserializePayload<AgentPrivacyResultDto>(resp.PayloadJson)
+        var result = TryDeserializePayload<AgentPrivacyResultDto>(resp.PayloadJson)
             ?? new AgentPrivacyResultDto(false, false, "BRIDGE_UNAVAILABLE", resp.Error ?? "桌面交互会话不可用，无法启用防窥黑屏。");
+        if (enabled && result.Ok)
+            NudgePrivacyEventRelay();
+        return result;
     }
 
     public async Task<AgentPrivacyBackgroundInfoDto> GetPrivacyBackgroundAsync(CancellationToken ct = default)
@@ -368,6 +500,68 @@ internal sealed class HostSystemOperations : IDisposable
         return result;
     }
 
+    public async Task<PrivacyThemeConfigDto> GetPrivacyThemeAsync(CancellationToken ct = default)
+    {
+        var local = WindowsPrivacyBackgroundHelper.GetThemeConfigDto();
+        if (local.UpdatedUtc > 0 || !_isSystemService)
+            return local;
+
+        try
+        {
+            var resp = await SendBridgeDirectOnceAsync(new SessionBridgeRequest("privacy_theme_get"), ct).ConfigureAwait(false);
+            if (resp is { Ok: true })
+            {
+                var bridgeTheme = TryDeserializePayload<PrivacyThemeConfigDto>(resp.PayloadJson);
+                if (bridgeTheme is not null && bridgeTheme.UpdatedUtc >= local.UpdatedUtc)
+                    return bridgeTheme;
+            }
+        }
+        catch
+        {
+        }
+
+        return local;
+    }
+
+    public async Task<PrivacyThemeResultDto> SetPrivacyThemeAsync(PrivacyThemeUpdateRequestDto req, CancellationToken ct = default)
+    {
+        var result = WindowsPrivacyBackgroundHelper.UpdateThemeConfig(req, preferProgramData: _isSystemService);
+        if (result.Ok)
+            await NotifyBridgePrivacyThemeReloadAsync(ct).ConfigureAwait(false);
+        return result;
+    }
+
+    public async Task<PrivacySecuritySettingsDto> GetPrivacySecurityAsync(CancellationToken ct = default)
+    {
+        var local = WindowsPrivacyBackgroundHelper.GetSecuritySettingsDto();
+        if (local.UpdatedUtc > 0 || !_isSystemService)
+            return local;
+
+        try
+        {
+            var resp = await SendBridgeDirectOnceAsync(new SessionBridgeRequest("privacy_security_get"), ct).ConfigureAwait(false);
+            if (resp is { Ok: true })
+            {
+                var bridgeSettings = TryDeserializePayload<PrivacySecuritySettingsDto>(resp.PayloadJson);
+                if (bridgeSettings is not null && bridgeSettings.UpdatedUtc >= local.UpdatedUtc)
+                    return bridgeSettings;
+            }
+        }
+        catch
+        {
+        }
+
+        return local;
+    }
+
+    public async Task<PrivacySecurityResultDto> SetPrivacySecurityAsync(PrivacySecurityUpdateRequestDto req, CancellationToken ct = default)
+    {
+        var result = WindowsPrivacyBackgroundHelper.UpdateSecuritySettings(req, preferProgramData: _isSystemService);
+        if (result.Ok)
+            await NotifyBridgePrivacySecurityReloadAsync(ct).ConfigureAwait(false);
+        return result;
+    }
+
     private async Task NotifyBridgePrivacyBackgroundReloadAsync(bool cleared, CancellationToken ct)
     {
         try
@@ -375,6 +569,30 @@ internal sealed class HostSystemOperations : IDisposable
             var req = cleared
                 ? new SessionBridgeRequest("privacy_bg_clear", JsonSerializer.Serialize(new PrivacyBackgroundIpcClearPayload(ReloadOnly: true), JsonOptions))
                 : new SessionBridgeRequest("privacy_bg_set", JsonSerializer.Serialize(new PrivacyBackgroundIpcSetPayload(ReloadOnly: true), JsonOptions));
+            await SendBridgeDirectOnceAsync(req, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task NotifyBridgePrivacyThemeReloadAsync(CancellationToken ct)
+    {
+        try
+        {
+            var req = new SessionBridgeRequest("privacy_theme_set", JsonSerializer.Serialize(new PrivacyThemeIpcSetPayload(ReloadOnly: true), JsonOptions));
+            await SendBridgeDirectOnceAsync(req, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task NotifyBridgePrivacySecurityReloadAsync(CancellationToken ct)
+    {
+        try
+        {
+            var req = new SessionBridgeRequest("privacy_security_set", JsonSerializer.Serialize(new PrivacySecurityIpcSetPayload(ReloadOnly: true), JsonOptions));
             await SendBridgeDirectOnceAsync(req, ct).ConfigureAwait(false);
         }
         catch

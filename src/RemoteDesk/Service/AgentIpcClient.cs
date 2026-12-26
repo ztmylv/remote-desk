@@ -203,6 +203,84 @@ internal static class AgentIpcClient
         return new AgentPrivacyBackgroundResultDto(resp.Ok, false, Error: resp.Ok ? null : "IPC_ERROR", Message: resp.Error);
     }
 
+    public static async Task<PrivacyThemeConfigDto?> TryGetPrivacyThemeAsync(CancellationToken ct = default)
+    {
+        var resp = await SendAsync(new AgentIpcRequest("privacy_theme_get"), ct).ConfigureAwait(false);
+        if (!resp.Ok || string.IsNullOrWhiteSpace(resp.PayloadJson))
+            return null;
+
+        try
+        {
+            return JsonSerializer.Deserialize<PrivacyThemeConfigDto>(resp.PayloadJson, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static async Task<PrivacyThemeResultDto> SetPrivacyThemeAsync(
+        PrivacyThemeUpdateRequestDto update,
+        CancellationToken ct = default)
+    {
+        var resp = await SendAsync(
+            new AgentIpcRequest("privacy_theme_set", JsonSerializer.Serialize(update, JsonOptions)),
+            ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(resp.PayloadJson))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<PrivacyThemeResultDto>(resp.PayloadJson, JsonOptions);
+                if (parsed is not null)
+                    return parsed;
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return new PrivacyThemeResultDto(resp.Ok, Error: resp.Ok ? null : "IPC_ERROR", Message: resp.Error);
+    }
+
+    public static async Task<PrivacySecuritySettingsDto?> TryGetPrivacySecurityAsync(CancellationToken ct = default)
+    {
+        var resp = await SendAsync(new AgentIpcRequest("privacy_security_get"), ct).ConfigureAwait(false);
+        if (!resp.Ok || string.IsNullOrWhiteSpace(resp.PayloadJson))
+            return null;
+
+        try
+        {
+            return JsonSerializer.Deserialize<PrivacySecuritySettingsDto>(resp.PayloadJson, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static async Task<PrivacySecurityResultDto> SetPrivacySecurityAsync(
+        PrivacySecurityUpdateRequestDto update,
+        CancellationToken ct = default)
+    {
+        var resp = await SendAsync(
+            new AgentIpcRequest("privacy_security_set", JsonSerializer.Serialize(update, JsonOptions)),
+            ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(resp.PayloadJson))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<PrivacySecurityResultDto>(resp.PayloadJson, JsonOptions);
+                if (parsed is not null)
+                    return parsed;
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return new PrivacySecurityResultDto(resp.Ok, Error: resp.Ok ? null : "IPC_ERROR", Message: resp.Error);
+    }
+
     public static async Task<bool> TryRequestServiceStopAsync(CancellationToken ct = default)
     {
         var resp = await SendAsync(new AgentIpcRequest("stop_self"), ct).ConfigureAwait(false);

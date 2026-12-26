@@ -14,6 +14,14 @@ internal sealed record PrivacyBackgroundIpcSetPayload(
 internal sealed record PrivacyBackgroundIpcClearPayload(
     bool ReloadOnly = false);
 
+internal sealed record PrivacyThemeIpcSetPayload(
+    PrivacyThemeUpdateRequestDto? Update = null,
+    bool ReloadOnly = false);
+
+internal sealed record PrivacySecurityIpcSetPayload(
+    PrivacySecurityUpdateRequestDto? Update = null,
+    bool ReloadOnly = false);
+
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 internal static class WindowsPrivacyBackgroundHelper
 {
@@ -112,6 +120,97 @@ internal static class WindowsPrivacyBackgroundHelper
             IsAnimated: m.IsAnimated);
     }
 
+    public static PrivacyBackdropConfig LoadBackdropConfig()
+    {
+        PrivacyBackdropConfig? primary = null;
+        PrivacyBackdropConfig? fallback = null;
+
+        try
+        {
+            primary = new PrivacyBackgroundStore(PrimaryDirectory).TryLoadExplicitBackdropConfig();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            if (!string.Equals(PrimaryDirectory, FallbackDirectory, StringComparison.OrdinalIgnoreCase))
+                fallback = new PrivacyBackgroundStore(FallbackDirectory).TryLoadExplicitBackdropConfig();
+        }
+        catch
+        {
+        }
+
+        if (primary is not null && fallback is not null)
+            return primary.UpdatedUtc >= fallback.UpdatedUtc ? primary : fallback;
+
+        if (primary is not null)
+            return primary;
+
+        if (fallback is not null)
+            return fallback;
+
+        var hasMedia = LoadActiveItem() is not null;
+        return new PrivacyBackdropConfig
+        {
+            Mode = hasMedia ? PrivacyBackdropMode.CustomMedia : PrivacyBackdropMode.SolidBlack,
+        }.Normalize();
+    }
+
+    public static PrivacyThemeConfigDto GetThemeConfigDto()
+    {
+        var cfg = LoadBackdropConfig();
+        var hasMedia = LoadActiveItem() is not null;
+        return PrivacyBackgroundStore.ToThemeConfigDto(cfg, hasMedia, supported: true);
+    }
+
+    public static PrivacyThemeResultDto UpdateThemeConfig(PrivacyThemeUpdateRequestDto req, bool preferProgramData)
+    {
+        if (req is null)
+            return new PrivacyThemeResultDto(false, Error: "INVALID_REQUEST", Message: "防窥主题配置参数无效。");
+
+        var current = LoadBackdropConfig();
+        if (!PrivacyBackgroundStore.TryApplyThemeUpdate(current, req, out var next, out var error, out var message))
+            return new PrivacyThemeResultDto(false, Error: error, Message: message);
+
+        var store = CreateWritableStore(preferProgramData);
+        var (ok, saved, saveErr, saveMsg) = store.SaveBackdropConfig(next);
+        if (!ok)
+            return new PrivacyThemeResultDto(false, Error: saveErr, Message: saveMsg);
+
+        var hasMedia = LoadActiveItem() is not null;
+        return new PrivacyThemeResultDto(
+            Ok: true,
+            Theme: PrivacyBackgroundStore.ToThemeConfigDto(saved, hasMedia, supported: true),
+            Message: "已更新防窥伪装配置。");
+    }
+
+    public static PrivacySecuritySettingsDto GetSecuritySettingsDto()
+    {
+        var cfg = LoadBackdropConfig();
+        return PrivacyBackgroundStore.ToSecuritySettingsDto(cfg, supported: true);
+    }
+
+    public static PrivacySecurityResultDto UpdateSecuritySettings(PrivacySecurityUpdateRequestDto req, bool preferProgramData)
+    {
+        if (req is null)
+            return new PrivacySecurityResultDto(false, Error: "INVALID_REQUEST", Message: "防窥安全设置参数无效。");
+
+        var current = LoadBackdropConfig();
+        var next = PrivacyBackgroundStore.ApplySecurityUpdate(current, req);
+
+        var store = CreateWritableStore(preferProgramData);
+        var (ok, saved, saveErr, saveMsg) = store.SaveBackdropConfig(next);
+        if (!ok)
+            return new PrivacySecurityResultDto(false, Error: saveErr, Message: saveMsg);
+
+        return new PrivacySecurityResultDto(
+            Ok: true,
+            Settings: PrivacyBackgroundStore.ToSecuritySettingsDto(saved, supported: true),
+            Message: "已更新防窥安全设置。");
+    }
+
     public static AgentPrivacyBackgroundResultDto SaveBytes(
         string fileName,
         byte[] bytes,
@@ -119,10 +218,22 @@ internal static class WindowsPrivacyBackgroundHelper
         string? fitMode,
         bool preferProgramData)
     {
+        var currentBackdrop = LoadBackdropConfig();
         var store = CreateWritableStore(preferProgramData);
         var result = store.Save(fileName, bytes, expectedSha256, fitMode);
         if (result.Ok)
+        {
             ClearAlternateStoreIfDifferent(store.DirectoryPath);
+            if (currentBackdrop.UpdatedUtc > 0 || currentBackdrop.Mode != PrivacyBackdropMode.CustomMedia)
+            {
+                var nextUtc = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), currentBackdrop.UpdatedUtc + 1);
+                _ = store.SaveBackdropConfig(currentBackdrop with
+                {
+                    Mode = PrivacyBackdropMode.CustomMedia,
+                    UpdatedUtc = nextUtc,
+                });
+            }
+        }
         return result;
     }
 
@@ -190,7 +301,7 @@ internal static class WindowsPrivacyBackgroundHelper
         try
         {
             if (Directory.Exists(PrimaryDirectory))
-                primaryResult = new PrivacyBackgroundStore(PrimaryDirectory).Clear();
+                primaryResult = new PrivacyBackgroundStore(PrimaryDirectory, EnsureInteractiveReadableAcl).Clear();
         }
         catch
         {
@@ -201,7 +312,7 @@ internal static class WindowsPrivacyBackgroundHelper
             if (!string.Equals(PrimaryDirectory, FallbackDirectory, StringComparison.OrdinalIgnoreCase) &&
                 Directory.Exists(FallbackDirectory))
             {
-                fallbackResult = new PrivacyBackgroundStore(FallbackDirectory).Clear();
+                fallbackResult = new PrivacyBackgroundStore(FallbackDirectory, EnsureInteractiveReadableAcl).Clear();
             }
         }
         catch
@@ -224,7 +335,7 @@ internal static class WindowsPrivacyBackgroundHelper
                 ? FallbackDirectory
                 : PrimaryDirectory;
             if (!string.Equals(writtenDirectory, alt, StringComparison.OrdinalIgnoreCase) && Directory.Exists(alt))
-                new PrivacyBackgroundStore(alt).Clear();
+                new PrivacyBackgroundStore(alt).Clear(resetBackdropModeIfCustom: false);
         }
         catch
         {
