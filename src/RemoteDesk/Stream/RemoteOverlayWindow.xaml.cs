@@ -12,12 +12,15 @@ public partial class RemoteOverlayWindow : Window
     private readonly DispatcherTimer _barAutoHideTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromMilliseconds(2600) };
     private readonly DispatcherTimer _lockHintDimTimer = new() { Interval = TimeSpan.FromMilliseconds(3500) };
+    private readonly DispatcherTimer _intrusionAutoHideTimer = new() { Interval = TimeSpan.FromSeconds(14) };
     private bool _isFullscreen;
     private bool _isExternalPopupOpen;
     private bool _isGameMode;
     private bool _isPointerLocked;
     private int _barAnimGen;
     private int _toastAnimGen;
+    private Action? _toastActionCallback;
+    private bool _intrusionIsCritical;
 
     public RemoteOverlayWindow()
     {
@@ -42,6 +45,13 @@ public partial class RemoteOverlayWindow : Window
             if (_isPointerLocked && LockHintBanner.Visibility == Visibility.Visible)
                 LockHintBanner.BeginAnimation(OpacityProperty, new DoubleAnimation(0.62, TimeSpan.FromMilliseconds(280)));
         };
+
+        _intrusionAutoHideTimer.Tick += (_, _) =>
+        {
+            _intrusionAutoHideTimer.Stop();
+            if (!_intrusionIsCritical && !IntrusionAlertBanner.IsMouseOver && IntrusionTimelineBox.Visibility != Visibility.Visible)
+                IntrusionAlertBanner.Visibility = Visibility.Collapsed;
+        };
     }
 
     internal event Action<ControlInputMode>? InputModeRequested;
@@ -53,6 +63,11 @@ public partial class RemoteOverlayWindow : Window
     internal event Action? RefreshRequested;
     internal event Action? PrivacyToggleRequested;
     internal event Action<FrameworkElement>? PrivacyBackgroundMenuRequested;
+    internal event Action? ScreenshotRequested;
+    internal event Action? ReplaySaveRequested;
+    internal event Action<FrameworkElement>? ReplayMenuRequested;
+    internal event Action? RecordToggleRequested;
+    internal event Action? IntrusionBannerDismissed;
     internal event Action<string[]>? FilesDropped;
     internal event Action? MuteToggleRequested;
     internal event Action? TelemetryHudToggleRequested;
@@ -110,6 +125,9 @@ public partial class RemoteOverlayWindow : Window
         UpdateFsModeIndicator(animate: IsLoaded && FullscreenExpandedBar.Visibility == Visibility.Visible);
 
         FullscreenBarRoot.IsHitTestVisible = !isPointerLocked;
+        IntrusionAlertBanner.IsHitTestVisible = !isPointerLocked;
+        if (ToastActionBtn.Visibility == Visibility.Visible)
+            ToastBanner.IsHitTestVisible = !isPointerLocked;
         if (isPointerLocked && FullscreenExpandedBar.Visibility == Visibility.Visible)
         {
             _barAutoHideTimer.Stop();
@@ -145,6 +163,7 @@ public partial class RemoteOverlayWindow : Window
     private void UpdateLockHintBannerLayout()
     {
         LockHintBanner.Margin = new Thickness(0, _isFullscreen ? 42 : 12, 0, 0);
+        IntrusionAlertBanner.Margin = new Thickness(16, _isFullscreen ? 64 : 18, 16, 0);
     }
 
     private void FsModeTrackGridSizeChanged(object sender, SizeChangedEventArgs e) =>
@@ -193,6 +212,88 @@ public partial class RemoteOverlayWindow : Window
     {
         FsPrivacyBtn.Content = state.Label;
         FsPrivacyBtn.Tag = state.NeedsProbe ? "MutedActive" : null;
+    }
+
+    internal void SetRecorderState(
+        bool canOperate,
+        bool replayEnabled,
+        int replayDurationSeconds,
+        bool isRecording,
+        string recordingElapsedText)
+    {
+        FsScreenshotBtn.IsEnabled = canOperate;
+        FsReplayBtn.IsEnabled = canOperate;
+        FsReplayMenuBtn.IsEnabled = canOperate;
+        FsRecordBtn.IsEnabled = canOperate;
+
+        FsReplayBtn.Content = replayEnabled ? $"回放 {replayDurationSeconds}s" : "保存回放";
+        FsReplayBtn.Tag = replayEnabled ? "Selected" : null;
+
+        FsRecordDot.Visibility = isRecording ? Visibility.Visible : Visibility.Collapsed;
+        FsRecordText.Text = isRecording ? recordingElapsedText : "录制";
+        FsRecordBtn.Tag = isRecording ? "Danger" : null;
+
+        PullTabRecBadge.Visibility = isRecording ? Visibility.Visible : Visibility.Collapsed;
+        PullTabRecText.Text = recordingElapsedText;
+    }
+
+    internal void ShowIntrusionAlert(
+        SessionIntrusionTimelineEntry entry,
+        IReadOnlyList<SessionIntrusionTimelineEntry> timeline)
+    {
+        var isCritical = string.Equals(entry.EventType, AgentEventTypes.PrivacyForceDismissed, StringComparison.Ordinal);
+        _intrusionIsCritical = isCritical;
+
+        var accent = (Brush)FindResource(isCritical ? "DangerBrush" : "WarningBrush");
+        IntrusionAlertBanner.BorderBrush = accent;
+        IntrusionAlertBanner.Background = new SolidColorBrush(isCritical
+            ? Color.FromArgb(0xF2, 0x33, 0x14, 0x16)
+            : Color.FromArgb(0xF0, 0x2B, 0x1E, 0x10));
+        IntrusionAlertDot.Fill = accent;
+        IntrusionAlertTitleText.Text = isCritical
+            ? "高优先级警告 · 防窥已被本地强行解除"
+            : "防窥入侵预警 · 检测到物理键鼠触碰";
+
+        var localTime = DateTimeOffset.FromUnixTimeSeconds(entry.OccurredAtUtc).ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        IntrusionAlertDetailText.Text = $"[{localTime}] {entry.Message}";
+
+        var count = Math.Max(1, timeline.Count);
+        IntrusionTimelineToggleBtn.Content = IntrusionTimelineBox.Visibility == Visibility.Visible
+            ? $"收起时间线 ({count})"
+            : $"时间线 ({count})";
+        IntrusionTimelineText.Text = FormatIntrusionTimeline(timeline);
+
+        IntrusionAlertBanner.IsHitTestVisible = !_isPointerLocked;
+        IntrusionAlertBanner.Visibility = Visibility.Visible;
+
+        _intrusionAutoHideTimer.Stop();
+        if (!isCritical)
+            _intrusionAutoHideTimer.Start();
+    }
+
+    internal void ClearIntrusionAlert()
+    {
+        _intrusionAutoHideTimer.Stop();
+        _intrusionIsCritical = false;
+        IntrusionTimelineBox.Visibility = Visibility.Collapsed;
+        IntrusionAlertBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private static string FormatIntrusionTimeline(IReadOnlyList<SessionIntrusionTimelineEntry> timeline)
+    {
+        if (timeline.Count == 0)
+            return "暂无预警事件记录。";
+
+        var lines = new List<string>(Math.Min(6, timeline.Count));
+        foreach (var item in timeline.Take(6))
+        {
+            var t = DateTimeOffset.FromUnixTimeSeconds(item.OccurredAtUtc).ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            var tag = string.Equals(item.EventType, AgentEventTypes.PrivacyForceDismissed, StringComparison.Ordinal)
+                ? "强行解除"
+                : "物理触碰";
+            lines.Add($"• [{t}] [{tag}] {item.Message}");
+        }
+        return string.Join(Environment.NewLine, lines);
     }
 
     internal void UpdateStats(RdStreamStats stats, string linkHint, bool isPoorConnection)
@@ -258,13 +359,19 @@ public partial class RemoteOverlayWindow : Window
         FsStatusDot.Fill = dotBrush;
     }
 
-    public void ShowToast(string message, int durationMs = 2600)
+    public void ShowToast(string message, int durationMs = 2600, string? actionText = null, Action? onAction = null)
     {
         if (string.IsNullOrWhiteSpace(message))
             return;
 
         var gen = ++_toastAnimGen;
         ToastText.Text = message;
+        _toastActionCallback = onAction;
+        var hasAction = !string.IsNullOrWhiteSpace(actionText) && onAction is not null;
+        ToastActionBtn.Content = actionText ?? "打开目录";
+        ToastActionBtn.Visibility = hasAction ? Visibility.Visible : Visibility.Collapsed;
+        ToastBanner.IsHitTestVisible = hasAction && !_isPointerLocked;
+
         ToastBanner.BeginAnimation(OpacityProperty, null);
         ToastSlide.BeginAnimation(TranslateTransform.YProperty, null);
         ToastBanner.Opacity = 0;
@@ -276,7 +383,8 @@ public partial class RemoteOverlayWindow : Window
         ToastSlide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
 
         _toastTimer.Stop();
-        _toastTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(durationMs, 1000, 10000));
+        var effectiveMs = hasAction ? Math.Max(durationMs, 5200) : durationMs;
+        _toastTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(effectiveMs, 1000, 12000));
         _toastTimer.Start();
         _ = gen;
     }
@@ -284,12 +392,17 @@ public partial class RemoteOverlayWindow : Window
     private void HideToastAnimated()
     {
         var gen = ++_toastAnimGen;
+        _toastActionCallback = null;
+        ToastBanner.IsHitTestVisible = false;
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         var fade = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease };
         fade.Completed += (_, _) =>
         {
             if (gen == _toastAnimGen)
+            {
+                ToastActionBtn.Visibility = Visibility.Collapsed;
                 ToastBanner.Visibility = Visibility.Collapsed;
+            }
         };
         ToastBanner.BeginAnimation(OpacityProperty, fade);
         ToastSlide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(6.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
@@ -399,6 +512,34 @@ public partial class RemoteOverlayWindow : Window
     private void RefreshClicked(object sender, RoutedEventArgs e) => RefreshRequested?.Invoke();
     private void PrivacyClicked(object sender, RoutedEventArgs e) => PrivacyToggleRequested?.Invoke();
     private void PrivacyBgClicked(object sender, RoutedEventArgs e) => PrivacyBackgroundMenuRequested?.Invoke(FsPrivacyBgBtn);
+    private void ScreenshotClicked(object sender, RoutedEventArgs e) => ScreenshotRequested?.Invoke();
+    private void ReplaySaveClicked(object sender, RoutedEventArgs e) => ReplaySaveRequested?.Invoke();
+    private void ReplayMenuClicked(object sender, RoutedEventArgs e) => ReplayMenuRequested?.Invoke(FsReplayBtn);
+    private void RecordToggleClicked(object sender, RoutedEventArgs e) => RecordToggleRequested?.Invoke();
+
+    private void ToastActionClicked(object sender, RoutedEventArgs e)
+    {
+        var cb = _toastActionCallback;
+        _toastTimer.Stop();
+        HideToastAnimated();
+        try { cb?.Invoke(); } catch { }
+    }
+
+    private void IntrusionTimelineToggleClicked(object sender, RoutedEventArgs e)
+    {
+        var show = IntrusionTimelineBox.Visibility != Visibility.Visible;
+        IntrusionTimelineBox.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        var text = IntrusionTimelineToggleBtn.Content as string ?? "";
+        var idx = text.IndexOf('(');
+        var suffix = idx >= 0 ? text[idx..] : "(1)";
+        IntrusionTimelineToggleBtn.Content = show ? $"收起时间线 {suffix}" : $"时间线 {suffix}";
+    }
+
+    private void IntrusionDismissClicked(object sender, RoutedEventArgs e)
+    {
+        ClearIntrusionAlert();
+        IntrusionBannerDismissed?.Invoke();
+    }
     private void MuteClicked(object sender, RoutedEventArgs e) => MuteToggleRequested?.Invoke();
     private void ToggleHudClicked(object sender, RoutedEventArgs e) => TelemetryHudToggleRequested?.Invoke();
     private void ExitFullscreenClicked(object sender, RoutedEventArgs e) => ExitFullscreenRequested?.Invoke();

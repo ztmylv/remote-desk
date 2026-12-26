@@ -201,6 +201,42 @@
             </Setter>
         </Style>
 
+        <Style x:Key="GraphiteTextBox" TargetType="TextBox">
+            <Setter Property="Background" Value="#1C1C1E" />
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+            <Setter Property="CaretBrush" Value="{StaticResource TextPrimary}" />
+            <Setter Property="SelectionBrush" Value="{StaticResource AccentBrush}" />
+            <Setter Property="BorderBrush" Value="#26FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="9,6" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="InputMethod.IsInputMethodEnabled" Value="True" />
+            <Setter Property="InputMethod.IsInputMethodSuspended" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="GraphiteSlider" TargetType="Slider">
             <Setter Property="MinHeight" Value="22" />
             <Setter Property="IsMoveToPointEnabled" Value="True" />
@@ -377,11 +413,45 @@
                             Click="PrivacyBtnClicked" />
 
                     <Button x:Name="PrivacyBgBtn"
-                            Content="防窥背景"
+                            Content="防窥外观"
                             Style="{StaticResource BarBtn}"
                             Margin="0,0,5,0"
-                            ToolTip="上传被控端自定义防窥背景（图片 / GIF）或恢复默认纯黑"
+                            ToolTip="远程切换防窥模式、4 套动态伪装皮肤、自定义图片/GIF 与入侵安全设置"
                             Click="PrivacyBgBtnClicked" />
+
+                    <Button x:Name="ScreenshotBtn"
+                            Content="原画截图"
+                            Style="{StaticResource BarBtn}"
+                            Margin="0,0,5,0"
+                            ToolTip="导出无损原画 PNG 至 Pictures\RemoteDesk 并可选写入剪贴板"
+                            Click="ScreenshotBtnClicked" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,0,5,0">
+                        <Button x:Name="ReplayBtn"
+                                Content="保存回放"
+                                Style="{StaticResource BarBtn}"
+                                Margin="0,0,2,0"
+                                ToolTip="保存过去 30/60/120s 零重编码 MP4 即时回放至 Videos\RemoteDesk"
+                                Click="ReplayBtnClicked" />
+                        <Button x:Name="ReplayMenuBtn"
+                                Content="▾"
+                                Style="{StaticResource BarBtn}"
+                                Padding="6,5"
+                                ToolTip="会话内开关即时回放缓冲与切换 30 / 60 / 120 秒时长"
+                                Click="ReplayMenuBtnClicked" />
+                    </StackPanel>
+
+                    <Button x:Name="RecordBtn"
+                            Style="{StaticResource BarBtn}"
+                            Margin="0,0,5,0"
+                            ToolTip="开始或停止零重编码 MP4 长录制"
+                            Click="RecordBtnClicked">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="RecordDot" Width="7" Height="7" Fill="{StaticResource DangerBrush}"
+                                     Margin="0,0,5,0" Visibility="Collapsed" ui:MotionBehaviors.EnablePulse="True" />
+                            <TextBlock x:Name="RecordBtnText" Text="录制" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
 
                     <Button x:Name="HotkeysBtn"
                             Content="热键/电源"
@@ -603,7 +673,81 @@
             </Border>
         </Popup>
 
-        <!-- Remote Privacy Background Popup -->
+        <!-- Instant Replay & Capture Quick Controls Popup -->
+        <Popup x:Name="ReplayPopup"
+               StaysOpen="False"
+               AllowsTransparency="True"
+               Placement="Bottom"
+               VerticalOffset="6"
+               PopupAnimation="Fade"
+               Opened="MenuPopupOpened"
+               Closed="MenuPopupClosed">
+            <Border Background="{StaticResource PopupBg}"
+                    BorderBrush="{StaticResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="14"
+                    Width="316"
+                    Padding="14">
+                <Border.Effect>
+                    <DropShadowEffect Color="#000000" BlurRadius="16" ShadowDepth="4" Opacity="0.35" />
+                </Border.Effect>
+                <StackPanel>
+                    <TextBlock Text="即时回放与原画截图" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                    <TextBlock x:Name="ReplayPopupStatusText"
+                               Text="环形回放缓冲：未开启"
+                               FontSize="11.5"
+                               Foreground="{StaticResource TextMuted}"
+                               TextWrapping="Wrap"
+                               Margin="0,4,0,10" />
+
+                    <CheckBox x:Name="ReplayPopupEnabledCheck"
+                              Content="开启环形回放缓冲（零重编码）"
+                              Foreground="{StaticResource TextPrimary}"
+                              FontSize="12"
+                              Margin="0,0,0,10"
+                              Checked="ReplayPopupEnabledChanged"
+                              Unchecked="ReplayPopupEnabledChanged" />
+
+                    <TextBlock Text="回放缓冲时长" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,5" />
+                    <UniformGrid Columns="3" Margin="0,0,0,10">
+                        <Button x:Name="ReplayDur30Btn" Content="30 秒" Tag="30" Style="{StaticResource BarBtn}" Padding="6,6" Margin="0,0,4,0" Click="ReplayDurationQuickClicked" />
+                        <Button x:Name="ReplayDur60Btn" Content="60 秒" Tag="60" Style="{StaticResource BarBtn}" Padding="6,6" Margin="2,0" Click="ReplayDurationQuickClicked" />
+                        <Button x:Name="ReplayDur120Btn" Content="120 秒" Tag="120" Style="{StaticResource BarBtn}" Padding="6,6" Margin="4,0,0,0" Click="ReplayDurationQuickClicked" />
+                    </UniformGrid>
+
+                    <CheckBox x:Name="ReplayPopupCopyClipCheck"
+                              Content="原画截图自动复制到本机剪贴板"
+                              Foreground="{StaticResource TextPrimary}"
+                              FontSize="12"
+                              Margin="0,0,0,10"
+                              Checked="ReplayPopupCopyClipChanged"
+                              Unchecked="ReplayPopupCopyClipChanged" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="6" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="ReplayPopupSaveNowBtn"
+                                Grid.Column="0"
+                                Content="立即保存回放"
+                                Style="{StaticResource BarBtn}"
+                                Tag="Selected"
+                                Padding="10,7"
+                                Click="ReplayPopupSaveNowClicked" />
+                        <Button x:Name="ReplayPopupOpenDirBtn"
+                                Grid.Column="2"
+                                Content="打开目录"
+                                Style="{StaticResource BarBtn}"
+                                Padding="10,7"
+                                Click="OpenRecordingDirClicked" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </Popup>
+
+        <!-- Remote Privacy 2.0 Backdrop, Decoy Skins & Security Popup -->
         <Popup x:Name="PrivacyBgPopup"
                StaysOpen="False"
                AllowsTransparency="True"
@@ -616,57 +760,167 @@
                     BorderBrush="{StaticResource BorderSubtle}"
                     BorderThickness="1"
                     CornerRadius="14"
-                    Width="296"
-                    Padding="14">
+                    Width="356"
+                    Padding="15">
                 <Border.Effect>
                     <DropShadowEffect Color="#000000" BlurRadius="16" ShadowDepth="4" Opacity="0.35" />
                 </Border.Effect>
-                <StackPanel>
-                    <TextBlock Text="被控端防窥背景" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
-                    <TextBlock x:Name="PrivacyBgStatusText"
-                               Text="当前：默认纯黑"
-                               FontSize="11.5"
-                               Foreground="{StaticResource TextMuted}"
-                               TextWrapping="Wrap"
-                               Margin="0,4,0,10" />
+                <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="560">
+                    <StackPanel>
+                        <TextBlock Text="被控端防窥 2.0 外观与安全" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                        <TextBlock x:Name="PrivacyBgStatusText"
+                                   Text="当前：默认纯黑"
+                                   FontSize="11.5"
+                                   Foreground="{StaticResource TextMuted}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,4,0,10" />
 
-                    <TextBlock Text="填充模式" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,5" />
-                    <UniformGrid Columns="2" Margin="0,0,0,10">
-                        <Button x:Name="PrivacyBgFitCoverBtn"
-                                Content="铺满裁剪"
-                                Style="{StaticResource BarBtn}"
-                                Tag="Selected"
-                                Padding="8,6"
-                                Margin="0,0,4,0"
-                                Click="PrivacyBgFitCoverClicked" />
-                        <Button x:Name="PrivacyBgFitContainBtn"
-                                Content="完整居中"
-                                Style="{StaticResource BarBtn}"
-                                Padding="8,6"
-                                Margin="4,0,0,0"
-                                Click="PrivacyBgFitContainClicked" />
-                    </UniformGrid>
+                        <!-- Mode Switcher -->
+                        <TextBlock Text="遮罩模式（支持防窥开启中热切换）" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,5" />
+                        <UniformGrid Columns="3" Margin="0,0,0,10">
+                            <Button x:Name="PrivacyModeSolidBtn"
+                                    Content="纯黑"
+                                    Style="{StaticResource BarBtn}"
+                                    Padding="6,6"
+                                    Margin="0,0,3,0"
+                                    Click="PrivacyModeSolidClicked" />
+                            <Button x:Name="PrivacyModeCustomBtn"
+                                    Content="自定义图"
+                                    Style="{StaticResource BarBtn}"
+                                    Padding="6,6"
+                                    Margin="2,0"
+                                    Click="PrivacyModeCustomClicked" />
+                            <Button x:Name="PrivacyModeThemeBtn"
+                                    Content="伪装皮肤"
+                                    Style="{StaticResource BarBtn}"
+                                    Padding="6,6"
+                                    Margin="3,0,0,0"
+                                    Click="PrivacyModeThemeClicked" />
+                        </UniformGrid>
 
-                    <Button x:Name="PrivacyBgUploadBtn"
-                            Content="上传图片 / GIF 动图…"
-                            Style="{StaticResource BarBtn}"
-                            Tag="Selected"
-                            Padding="10,8"
-                            Margin="0,0,0,6"
-                            Click="PrivacyBgUploadClicked" />
-                    <Button x:Name="PrivacyBgClearBtn"
-                            Content="恢复默认纯黑"
-                            Style="{StaticResource BarBtn}"
-                            Padding="10,7"
-                            IsEnabled="False"
-                            Click="PrivacyBgClearClicked" />
+                        <!-- Built-in 4 Native Decoy Themes -->
+                        <StackPanel x:Name="PrivacyThemeSection" Visibility="Collapsed" Margin="0,0,0,8">
+                            <TextBlock Text="选择原生伪装皮肤" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4" />
+                            <ComboBox x:Name="PrivacyThemeCombo" Style="{StaticResource GraphiteCombo}" Margin="0,0,0,8"
+                                      SelectionChanged="PrivacyThemeComboSelectionChanged">
+                                <ComboBoxItem Content="极简大时钟 + 电子铭牌" Tag="clock_badge" />
+                                <ComboBoxItem Content="柔和系统更新界面" Tag="system_update" />
+                                <ComboBoxItem Content="极客编译终端 &amp; 数字雨" Tag="geek_terminal" />
+                                <ComboBoxItem Content="专注番茄钟 / 倒计时看板" Tag="pomodoro_board" />
+                            </ComboBox>
 
-                    <TextBlock Text="支持 PNG / JPG / BMP / WebP / GIF（最大 20 MB），上传后保存在被控端并即时生效。"
-                               FontSize="11"
-                               Foreground="{StaticResource TextMuted}"
-                               TextWrapping="Wrap"
-                               Margin="0,9,0,0" />
-                </StackPanel>
+                            <TextBlock x:Name="PrivacyThemeSubModeLabel" Text="皮肤子模式" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4" />
+                            <ComboBox x:Name="PrivacyThemeSubModeCombo" Style="{StaticResource GraphiteCombo}" Margin="0,0,0,8" />
+
+                            <TextBlock Text="主标题（可选）" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4" />
+                            <TextBox x:Name="PrivacyThemeTitleBox" Style="{StaticResource GraphiteTextBox}" MaxLength="120" Margin="0,0,0,8" />
+
+                            <TextBlock Text="副标题 / 状态文案（可选）" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4" />
+                            <TextBox x:Name="PrivacyThemeSubtitleBox" Style="{StaticResource GraphiteTextBox}" MaxLength="200" Margin="0,0,0,8" />
+
+                            <Grid x:Name="PrivacyThemeCountdownRow" Visibility="Collapsed" Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="120" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="倒计时（分钟）" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,0,0,3" />
+                                    <TextBox x:Name="PrivacyThemeCountdownBox" Style="{StaticResource GraphiteTextBox}" Text="25" MaxLength="4" />
+                                </StackPanel>
+                                <CheckBox x:Name="PrivacyThemeResetCountdownCheck" Grid.Column="2"
+                                          Content="立即重置倒计时"
+                                          Foreground="{StaticResource TextPrimary}"
+                                          FontSize="11.5"
+                                          VerticalAlignment="Bottom"
+                                          Margin="0,0,0,7" />
+                            </Grid>
+
+                            <Button x:Name="PrivacyThemeApplyBtn"
+                                    Content="热应用伪装皮肤到被控端"
+                                    Style="{StaticResource BarBtn}"
+                                    Tag="Selected"
+                                    Padding="10,8"
+                                    Click="PrivacyThemeApplyClicked" />
+                        </StackPanel>
+
+                        <!-- Custom Image / GIF Section (v2.2.9 preserved) -->
+                        <StackPanel x:Name="PrivacyCustomSection" Margin="0,0,0,8">
+                            <TextBlock Text="自定义图片 / GIF 填充模式" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,5" />
+                            <UniformGrid Columns="2" Margin="0,0,0,8">
+                                <Button x:Name="PrivacyBgFitCoverBtn"
+                                        Content="铺满裁剪"
+                                        Style="{StaticResource BarBtn}"
+                                        Tag="Selected"
+                                        Padding="8,6"
+                                        Margin="0,0,4,0"
+                                        Click="PrivacyBgFitCoverClicked" />
+                                <Button x:Name="PrivacyBgFitContainBtn"
+                                        Content="完整居中"
+                                        Style="{StaticResource BarBtn}"
+                                        Padding="8,6"
+                                        Margin="4,0,0,0"
+                                        Click="PrivacyBgFitContainClicked" />
+                            </UniformGrid>
+
+                            <Button x:Name="PrivacyBgUploadBtn"
+                                    Content="上传图片 / GIF 动图…"
+                                    Style="{StaticResource BarBtn}"
+                                    Tag="Selected"
+                                    Padding="10,8"
+                                    Margin="0,0,0,6"
+                                    Click="PrivacyBgUploadClicked" />
+                            <Button x:Name="PrivacyBgClearBtn"
+                                    Content="恢复默认纯黑"
+                                    Style="{StaticResource BarBtn}"
+                                    Padding="10,7"
+                                    IsEnabled="False"
+                                    Click="PrivacyBgClearClicked" />
+
+                            <TextBlock Text="支持 PNG / JPG / BMP / WebP / GIF（最大 20 MB），上传后保存在被控端并即时生效。"
+                                       FontSize="11"
+                                       Foreground="{StaticResource TextMuted}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,7,0,0" />
+                        </StackPanel>
+
+                        <!-- Remote Privacy Security Settings -->
+                        <Border Height="1" Background="#1AFFFFFF" Margin="0,4,0,8" />
+                        <StackPanel x:Name="PrivacySecuritySection">
+                            <TextBlock Text="被控端防窥入侵安全" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6" />
+                            <TextBlock x:Name="PrivacySecurityHintText"
+                                       Text="实时同步被控端安全策略"
+                                       FontSize="11" Foreground="{StaticResource TextMuted}"
+                                       Margin="0,0,0,6" Visibility="Collapsed" />
+                            <CheckBox x:Name="PrivacyRemoteIntrusionCheck"
+                                      Content="防窥期间检测物理键鼠触碰并推送预警"
+                                      Foreground="{StaticResource TextPrimary}"
+                                      FontSize="11.5"
+                                      Margin="0,0,0,6"
+                                      Checked="PrivacyRemoteSecurityChanged"
+                                      Unchecked="PrivacyRemoteSecurityChanged" />
+                            <CheckBox x:Name="PrivacyRemoteAutoLockCheck"
+                                      Content="被本地 Ctrl+Alt+End 强解时自动锁屏"
+                                      Foreground="{StaticResource WarningBrush}"
+                                      FontSize="11.5"
+                                      Margin="0,0,0,6"
+                                      Checked="PrivacyRemoteSecurityChanged"
+                                      Unchecked="PrivacyRemoteSecurityChanged" />
+                        </StackPanel>
+
+                        <!-- Recent Intrusion Timeline -->
+                        <Border Height="1" Background="#1AFFFFFF" Margin="0,4,0,8" />
+                        <TextBlock Text="本次会话入侵事件时间线" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4" />
+                        <Border Background="#12FFFFFF" CornerRadius="8" Padding="9,7">
+                            <TextBlock x:Name="PrivacyPopupTimelineText"
+                                       Text="暂无物理键鼠触碰或强行解除事件。"
+                                       FontSize="11"
+                                       Foreground="{StaticResource TextMuted}"
+                                       TextWrapping="Wrap"
+                                       LineHeight="16" />
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
             </Border>
         </Popup>
 

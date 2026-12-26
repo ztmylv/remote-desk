@@ -946,6 +946,70 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- Instant Replay, Recording & Screenshot Defaults Card -->
+                    <Border Classes="card">
+                        <StackPanel Spacing="12">
+                            <StackPanel Spacing="3">
+                                <TextBlock Text="即时回放、录制与原画截图" FontSize="16" FontWeight="Bold" />
+                                <TextBlock Text="视频采用零重编码原始码流封装，导出瞬间自动将 Opus 转为 AAC 生成标准 Faststart MP4；原画截图默认保存至 Pictures/RemoteDesk。"
+                                           FontSize="12" Classes="muted" TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <Grid ColumnDefinitions="*,*">
+                                <Border Grid.Column="0" Classes="card-subtle" Margin="0,0,7,0">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Grid.Column="0" Spacing="2">
+                                            <TextBlock Text="默认开启环形回放缓冲" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock Text="默认关闭；开启后可在远控中随时保存过去 30/60/120s 片段" FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ToggleSwitch Grid.Column="1" x:Name="ReplayBufferEnabledToggle" OnContent="开启" OffContent="关闭" IsCheckedChanged="ReplayPrefsChanged" />
+                                    </Grid>
+                                </Border>
+
+                                <Border Grid.Column="1" Classes="card-subtle" Margin="7,0,0,0">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Grid.Column="0" Spacing="2">
+                                            <TextBlock Text="原画截图自动复制剪贴板" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock Text="保存无损 PNG 的同时写入剪贴板（支持 Wayland/X11）" FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ToggleSwitch Grid.Column="1" x:Name="ScreenshotCopyClipboardToggle" OnContent="开启" OffContent="关闭" IsCheckedChanged="ReplayPrefsChanged" />
+                                    </Grid>
+                                </Border>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,*">
+                                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,7,0">
+                                    <TextBlock Text="即时回放缓冲时长" FontSize="12" Classes="muted" />
+                                    <ComboBox x:Name="ReplayDurationCombo" HorizontalAlignment="Stretch" SelectionChanged="ReplayComboChanged">
+                                        <ComboBoxItem Content="30 秒" Tag="30" />
+                                        <ComboBoxItem Content="60 秒（默认）" Tag="60" />
+                                        <ComboBoxItem Content="120 秒" Tag="120" />
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="4" Margin="7,0,0,0">
+                                    <TextBlock Text="回放缓冲区内存上限" FontSize="12" Classes="muted" />
+                                    <ComboBox x:Name="ReplayMaxMemoryCombo" HorizontalAlignment="Stretch" SelectionChanged="ReplayComboChanged">
+                                        <ComboBoxItem Content="192 MB" Tag="192" />
+                                        <ComboBoxItem Content="256 MB" Tag="256" />
+                                        <ComboBoxItem Content="384 MB（默认）" Tag="384" />
+                                        <ComboBoxItem Content="512 MB" Tag="512" />
+                                        <ComboBoxItem Content="768 MB" Tag="768" />
+                                        <ComboBoxItem Content="1024 MB" Tag="1024" />
+                                    </ComboBox>
+                                </StackPanel>
+                            </Grid>
+
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="回放与录制默认保存目录（留空则使用系统 Videos/RemoteDesk）" FontSize="12" Classes="muted" />
+                                <Grid ColumnDefinitions="*,Auto,Auto">
+                                    <TextBox Grid.Column="0" x:Name="RecordingOutputDirInput" IsReadOnly="True" />
+                                    <Button Grid.Column="1" Classes="quiet" Margin="8,0,0,0" Content="选择目录" Click="BrowseRecordingDirClicked" />
+                                    <Button Grid.Column="2" Classes="quiet" Margin="8,0,0,0" Content="恢复默认" Click="ResetRecordingDirClicked" />
+                                </Grid>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
                     <!-- App Update Card -->
                     <Border Classes="card">
                         <StackPanel Spacing="10">

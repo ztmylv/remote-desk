@@ -141,6 +141,14 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Ellipse x:Name="PullTabDot" Width="7" Height="7" Fill="{StaticResource ReadyBrush}" Margin="0,0,7,0"
                                  ui:MotionBehaviors.EnablePulse="True" />
+                        <Border x:Name="PullTabRecBadge" Visibility="Collapsed" Background="#33FF453A" BorderBrush="#66FF453A"
+                                BorderThickness="1" CornerRadius="6" Padding="5,1" Margin="0,0,7,0" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse Width="6" Height="6" Fill="{StaticResource DangerBrush}" Margin="0,0,4,0"
+                                         ui:MotionBehaviors.EnablePulse="True" />
+                                <TextBlock x:Name="PullTabRecText" Text="00:00" Foreground="#FF6961" FontSize="10.5" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </Border>
                         <Border Width="24" Height="3" CornerRadius="1.5" Background="#88D1D1D6" Margin="0,0,8,0" />
                         <TextBlock x:Name="PullTabHintText" Text="展开控制栏" Foreground="{StaticResource TextMuted}" FontSize="11" />
                     </StackPanel>
@@ -240,11 +248,44 @@
                             Margin="0,0,5,0"
                             Click="PrivacyClicked" />
                     <Button x:Name="FsPrivacyBgBtn"
-                            Content="防窥背景"
+                            Content="防窥外观"
                             Style="{StaticResource OverlayBtn}"
                             Margin="0,0,5,0"
-                            ToolTip="上传被控端自定义防窥背景（图片 / GIF）或恢复默认纯黑"
+                            ToolTip="远程切换防窥模式、4 套动态伪装皮肤、自定义图片/GIF 与安全设置"
                             Click="PrivacyBgClicked" />
+
+                    <Button x:Name="FsScreenshotBtn"
+                            Content="原画截图"
+                            Style="{StaticResource OverlayBtn}"
+                            Margin="0,0,5,0"
+                            ToolTip="无损原画 PNG 截图并可选写入剪贴板"
+                            Click="ScreenshotClicked" />
+                    <StackPanel Orientation="Horizontal" Margin="0,0,5,0">
+                        <Button x:Name="FsReplayBtn"
+                                Content="保存回放"
+                                Style="{StaticResource OverlayBtn}"
+                                Margin="0,0,2,0"
+                                ToolTip="保存过去 30/60/120s 零重编码 MP4 即时回放"
+                                Click="ReplaySaveClicked" />
+                        <Button x:Name="FsReplayMenuBtn"
+                                Content="▾"
+                                Style="{StaticResource OverlayBtn}"
+                                Padding="6,5"
+                                ToolTip="会话内开关即时回放与切换 30/60/120 秒时长"
+                                Click="ReplayMenuClicked" />
+                    </StackPanel>
+                    <Button x:Name="FsRecordBtn"
+                            Style="{StaticResource OverlayBtn}"
+                            Margin="0,0,5,0"
+                            ToolTip="开始或停止零重编码 MP4 录制"
+                            Click="RecordToggleClicked">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="FsRecordDot" Width="7" Height="7" Fill="{StaticResource DangerBrush}"
+                                     Margin="0,0,5,0" Visibility="Collapsed" ui:MotionBehaviors.EnablePulse="True" />
+                            <TextBlock x:Name="FsRecordText" Text="录制" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
                     <Button x:Name="FsHotkeysBtn"
                             Content="热键/电源"
                             Style="{StaticResource OverlayBtn}"
@@ -391,7 +432,80 @@
             </StackPanel>
         </Border>
 
-        <!-- Bottom-Center Click-Through Toast Capsule -->
+        <!-- Non-Blocking SSE Privacy Intrusion Alert Banner -->
+        <Border x:Name="IntrusionAlertBanner"
+                Visibility="Collapsed"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="16,52,16,0"
+                MaxWidth="620"
+                Background="#F0241A16"
+                BorderBrush="{StaticResource WarningBrush}"
+                BorderThickness="1.2"
+                CornerRadius="14"
+                Padding="14,9">
+            <Border.Effect>
+                <DropShadowEffect Color="#000000" BlurRadius="16" ShadowDepth="4" Opacity="0.45" />
+            </Border.Effect>
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Ellipse x:Name="IntrusionAlertDot" Grid.Column="0" Width="9" Height="9"
+                             Fill="{StaticResource WarningBrush}" VerticalAlignment="Center" Margin="0,0,9,0"
+                             ui:MotionBehaviors.EnablePulse="True" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <TextBlock x:Name="IntrusionAlertTitleText"
+                                   Text="防窥入侵预警"
+                                   Foreground="#FFFFFF"
+                                   FontSize="12.5"
+                                   FontWeight="Bold" />
+                        <TextBlock x:Name="IntrusionAlertDetailText"
+                                   Text=""
+                                   Foreground="#F2E7E5"
+                                   FontSize="11.5"
+                                   TextWrapping="Wrap"
+                                   Margin="0,2,0,0" />
+                    </StackPanel>
+                    <Button x:Name="IntrusionTimelineToggleBtn"
+                            Grid.Column="2"
+                            Content="时间线 (1)"
+                            Style="{StaticResource OverlayBtn}"
+                            Padding="8,4"
+                            FontSize="11"
+                            Margin="0,0,6,0"
+                            VerticalAlignment="Center"
+                            Click="IntrusionTimelineToggleClicked" />
+                    <Button x:Name="IntrusionDismissBtn"
+                            Grid.Column="3"
+                            Content="✕"
+                            Style="{StaticResource OverlayBtn}"
+                            Padding="7,3"
+                            FontSize="11"
+                            VerticalAlignment="Center"
+                            ToolTip="关闭提醒"
+                            Click="IntrusionDismissClicked" />
+                </Grid>
+                <Border x:Name="IntrusionTimelineBox"
+                        Visibility="Collapsed"
+                        Background="#40000000"
+                        CornerRadius="8"
+                        Padding="10,7"
+                        Margin="0,8,0,0">
+                    <TextBlock x:Name="IntrusionTimelineText"
+                               Foreground="#E5E5EA"
+                               FontSize="11"
+                               TextWrapping="Wrap"
+                               LineHeight="17" />
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!-- Bottom-Center Toast Capsule (click-through unless action button is shown) -->
         <Border x:Name="ToastBanner"
                 Visibility="Collapsed"
                 IsHitTestVisible="False"
@@ -409,10 +523,23 @@
             <Border.Effect>
                 <DropShadowEffect Color="#000000" BlurRadius="14" ShadowDepth="3" Opacity="0.34" />
             </Border.Effect>
-            <TextBlock x:Name="ToastText"
-                       Foreground="{StaticResource TextPrimary}"
-                       FontSize="12.5"
-                       FontWeight="Medium" />
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock x:Name="ToastText"
+                           Foreground="{StaticResource TextPrimary}"
+                           FontSize="12.5"
+                           FontWeight="Medium"
+                           VerticalAlignment="Center" />
+                <Button x:Name="ToastActionBtn"
+                        Visibility="Collapsed"
+                        Content="打开目录"
+                        Style="{StaticResource OverlayBtn}"
+                        Tag="Selected"
+                        Padding="9,3"
+                        FontSize="11.5"
+                        Margin="10,0,0,0"
+                        VerticalAlignment="Center"
+                        Click="ToastActionClicked" />
+            </StackPanel>
         </Border>
     </Grid>
 </Window>

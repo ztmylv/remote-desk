@@ -52,6 +52,9 @@ public partial class RemoteSessionWindow : Window
     private readonly DispatcherTimer _powerConfirmResetTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     private readonly DispatcherTimer _toastHideTimer = new() { Interval = TimeSpan.FromSeconds(3.2) };
     private readonly DispatcherTimer _capsuleAutoHideTimer = new() { Interval = TimeSpan.FromMilliseconds(1400) };
+    private readonly DispatcherTimer _recordingUiTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private readonly DispatcherTimer _intrusionAutoHideTimer = new() { Interval = TimeSpan.FromSeconds(14) };
+    private readonly AgentEventSessionFilter _eventFilter = new();
 
     private StreamOptions _currentOptions;
     private StreamPresetKind _pendingPreset;
@@ -61,9 +64,12 @@ public partial class RemoteSessionWindow : Window
     private SyncApiClient? _syncApiClient;
     private LinuxNativeStreamSession? _activeSession;
     private CancellationTokenSource? _connectCts;
+    private CancellationTokenSource? _eventStreamCts;
     private Task _teardownTask = Task.CompletedTask;
     private int _connectionGeneration;
     private int _watchdogGeneration;
+    private Action? _toastActionCallback;
+    private bool _intrusionIsCritical;
 
     private bool _isFullscreen;
     private WindowState _savedWindowState = WindowState.Normal;
@@ -77,11 +83,24 @@ public partial class RemoteSessionWindow : Window
 
     private bool _autoMatchResolution;
     private bool _clipboardSyncEnabled;
+    private bool _replayBufferEnabled;
+    private int _replayDurationSeconds = ReplaySettingsPolicy.DefaultReplayDurationSeconds;
+    private int _replayMaxMemoryMb = ReplaySettingsPolicy.DefaultReplayMaxMemoryMb;
+    private string? _recordingOutputDirectory;
+    private bool _screenshotCopyToClipboard = true;
+    private bool _isRecording;
+    private DateTimeOffset _recordingStartedUtc;
+
     private PrivacyScreenState _privacyState;
     private string _privacyBgFitMode = PrivacyBackgroundConstants.DefaultFitMode;
     private bool _privacyBgSupported = true;
     private bool _privacyBgHasCustom;
     private bool _privacyBgBusy;
+    private PrivacyThemeConfigDto? _remotePrivacyThemeInfo;
+    private PrivacySecuritySettingsDto? _remotePrivacySecurityInfo;
+    private PrivacyBackdropMode _selectedPrivacyPopupMode = PrivacyBackdropMode.SolidBlack;
+    private bool _privacyThemeBusy;
+    private bool _privacySecurityBusy;
     private bool _displayOverrideApplied;
     private bool _displayApplyAttempted;
     private bool _clipboardPollInFlight;
@@ -134,6 +153,8 @@ public partial class RemoteSessionWindow : Window
         _currentOptions = StreamOptions.Normalize(device.Stream);
         _pendingPreset = _currentOptions.Preset;
 
+        LoadRecorderPreferencesFromStore();
+
         Title = $"RemoteDesk · {device.Name} ({_targetHost})";
         ToolbarDeviceName.Text = device.Name;
         ToolbarLinkBadge.Text = _linkHint;
@@ -141,6 +162,7 @@ public partial class RemoteSessionWindow : Window
         SyncQualityPopupControls(_currentOptions);
         UpdateCodecCapabilityHint();
         ApplyPeerCapabilityUi();
+        UpdateRecorderUi();
 
         VideoSurface.InputModeChanged += OnVideoSurfaceInputModeChanged;
         VideoSurface.FullscreenToggleRequested += ToggleFullscreen;
@@ -163,6 +185,9 @@ public partial class RemoteSessionWindow : Window
         _toastHideTimer.Tick += (_, _) =>
         {
             _toastHideTimer.Stop();
+            _toastActionCallback = null;
+            ToastActionBtn.IsVisible = false;
+            ToastBanner.IsHitTestVisible = false;
             ToastBanner.IsVisible = false;
         };
         _capsuleAutoHideTimer.Tick += (_, _) =>
@@ -170,6 +195,19 @@ public partial class RemoteSessionWindow : Window
             _capsuleAutoHideTimer.Stop();
             if (_isFullscreen && !_isPointerInCapsule && !HasOpenPopover())
                 SetFullscreenCapsuleExpanded(false);
+        };
+        _recordingUiTimer.Tick += (_, _) =>
+        {
+            if (!_isRecording || _isClosing)
+                _recordingUiTimer.Stop();
+            else
+                UpdateRecorderUi();
+        };
+        _intrusionAutoHideTimer.Tick += (_, _) =>
+        {
+            _intrusionAutoHideTimer.Stop();
+            if (!_intrusionIsCritical && !IntrusionTimelineBox.IsVisible)
+                IntrusionAlertBanner.IsVisible = false;
         };
 
         KeyDown += OnWindowKeyDown;
@@ -211,6 +249,8 @@ public partial class RemoteSessionWindow : Window
 
     private async Task StartOrReconnectAsync(bool cancelExistingRemoteSession)
     {
+        StopAgentEventSubscription();
+        ClearIntrusionAlert();
         var gen = Interlocked.Increment(ref _connectionGeneration);
         _connectWatchdogTimer.Stop();
         _firstFrameWatchdogTimer.Stop();
@@ -218,6 +258,7 @@ public partial class RemoteSessionWindow : Window
 
         CancellationTokenSource? oldCts;
         LinuxNativeStreamSession? oldSession;
+        bool wasRecording;
         lock (this)
         {
             oldCts = _connectCts;
@@ -225,7 +266,11 @@ public partial class RemoteSessionWindow : Window
             oldSession = _activeSession;
             _activeSession = null;
             VideoSurface.Session = null;
+            wasRecording = _isRecording;
+            _isRecording = false;
         }
+        _recordingUiTimer.Stop();
+        UpdateRecorderUi();
 
         try { oldCts?.Cancel(); } catch { }
         oldCts?.Dispose();
@@ -239,6 +284,10 @@ public partial class RemoteSessionWindow : Window
         {
             await Task.Run(() =>
             {
+                if (wasRecording)
+                {
+                    try { oldSession.StopRecording(); } catch { }
+                }
                 try { oldSession.Dispose(); } catch { }
             });
         }
@@ -476,6 +525,9 @@ public partial class RemoteSessionWindow : Window
             var isRemoteNet = !_linkHint.Contains("局域网", StringComparison.Ordinal);
             var streamOpts = _currentOptions;
             var initialMuted = _isMuted;
+            var replayEnabledSnap = _replayBufferEnabled;
+            var replayDurationSnap = _replayDurationSeconds;
+            var replayMaxMemSnap = _replayMaxMemoryMb;
 
             SetConnectingStatus("正在建立加密音视频通道…", "握手 RTSP / ENet 媒体传输流");
             StartConnectWatchdog(gen);
@@ -496,6 +548,7 @@ public partial class RemoteSessionWindow : Window
                     isRemoteNet);
 
                 session.SetAudioMuted(initialMuted);
+                session.SetReplayConfig(replayEnabledSnap, replayDurationSnap, replayMaxMemSnap);
             }, ct);
 
             if (ct.IsCancellationRequested || _isClosing || gen != Volatile.Read(ref _connectionGeneration))
@@ -615,6 +668,13 @@ public partial class RemoteSessionWindow : Window
 
     private async Task CleanupFailedOrEndedSessionAsync(bool restoreDisplay, bool cancelRemoteStream = false)
     {
+        StopAgentEventSubscription();
+        if (_isRecording)
+        {
+            _isRecording = false;
+            _recordingUiTimer.Stop();
+            UpdateRecorderUi();
+        }
         _connectWatchdogTimer.Stop();
         _firstFrameWatchdogTimer.Stop();
         _sessionHeartbeatTimer.Stop();
@@ -680,6 +740,8 @@ public partial class RemoteSessionWindow : Window
                 _hasConnectedOnce = true;
                 _connectWatchdogTimer.Stop();
                 ToolbarStatusDot.Fill = Brush.Parse("#30D158");
+                UpdateRecorderUi();
+                StartAgentEventSubscription(generation);
 
                 if (!_firstFrameReceived)
                 {
@@ -769,6 +831,11 @@ public partial class RemoteSessionWindow : Window
                 UpdateHudStats(stats);
             });
         };
+
+        session.RecorderEvent += evt =>
+        {
+            Dispatcher.UIThread.Post(() => HandleRecorderEventOnUiThread(generation, evt));
+        };
     }
 
     private void UpdateHudStats(RdStreamStats stats)
@@ -807,16 +874,33 @@ public partial class RemoteSessionWindow : Window
         StatusCard.IsVisible = true;
     }
 
-    private void ShowToast(string message, int durationMs = 3200)
+    private void ShowToast(string message, int durationMs = 3200, string? actionText = null, Action? onAction = null)
     {
         if (string.IsNullOrWhiteSpace(message))
             return;
 
         ToastText.Text = message;
+        _toastActionCallback = onAction;
+        var hasAction = !string.IsNullOrWhiteSpace(actionText) && onAction is not null;
+        ToastActionBtn.Content = actionText ?? "打开目录";
+        ToastActionBtn.IsVisible = hasAction;
+        ToastBanner.IsHitTestVisible = hasAction;
         ToastBanner.IsVisible = true;
         _toastHideTimer.Stop();
-        _toastHideTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(durationMs, 1000, 10000));
+        var effectiveMs = hasAction ? Math.Max(durationMs, 5200) : durationMs;
+        _toastHideTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(effectiveMs, 1000, 12000));
         _toastHideTimer.Start();
+    }
+
+    private void ToastActionClicked(object? sender, RoutedEventArgs e)
+    {
+        var cb = _toastActionCallback;
+        _toastHideTimer.Stop();
+        _toastActionCallback = null;
+        ToastActionBtn.IsVisible = false;
+        ToastBanner.IsHitTestVisible = false;
+        ToastBanner.IsVisible = false;
+        try { cb?.Invoke(); } catch { }
     }
 
     // ==================== FULLSCREEN & DYNAMIC CAPSULE ====================
@@ -881,12 +965,13 @@ public partial class RemoteSessionWindow : Window
     }
 
     private bool HasOpenPopover() =>
-        QualityPopoverCard.IsVisible || PrivacyBgPopoverCard.IsVisible || HotkeysPopoverCard.IsVisible || HelpPopoverCard.IsVisible;
+        QualityPopoverCard.IsVisible || PrivacyBgPopoverCard.IsVisible || ReplayPopoverCard.IsVisible || HotkeysPopoverCard.IsVisible || HelpPopoverCard.IsVisible;
 
     private void CloseAllPopovers()
     {
         QualityPopoverCard.IsVisible = false;
         PrivacyBgPopoverCard.IsVisible = false;
+        ReplayPopoverCard.IsVisible = false;
         HotkeysPopoverCard.IsVisible = false;
         HelpPopoverCard.IsVisible = false;
         VideoSurface.SuspendKeyboardCapture(false);
@@ -928,13 +1013,19 @@ public partial class RemoteSessionWindow : Window
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
-        if (HasOpenPopover() && e.Key == Key.Escape)
+        if (HasOpenPopover())
         {
-            CloseAllPopovers();
-            VideoSurface.FocusVideoSurface();
-            e.Handled = true;
+            if (e.Key == Key.Escape)
+            {
+                CloseAllPopovers();
+                VideoSurface.FocusVideoSurface();
+                e.Handled = true;
+            }
             return;
         }
+
+        if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox)
+            return;
 
         if (VideoSurface.TryHandleWindowShortcut(e.Key, e.KeyModifiers))
             e.Handled = true;
@@ -1730,8 +1821,862 @@ public partial class RemoteSessionWindow : Window
         VideoSurface.ReleaseCaptureForDeactivation();
         VideoSurface.SuspendKeyboardCapture(true);
         UpdatePrivacyBgFitUi();
+        UpdatePrivacy2PopoverUi();
+        UpdatePrivacyPopoverTimelineUi();
         PrivacyBgPopoverCard.IsVisible = true;
-        await RefreshPrivacyBackgroundInfoAsync(Volatile.Read(ref _connectionGeneration));
+        var gen = Volatile.Read(ref _connectionGeneration);
+        await Task.WhenAll(
+            RefreshPrivacyBackgroundInfoAsync(gen),
+            RefreshPrivacyThemeInfoAsync(gen),
+            RefreshPrivacySecurityInfoAsync(gen));
+    }
+
+    // ==================== RECORDER / INSTANT REPLAY / SCREENSHOT ====================
+
+    private void LoadRecorderPreferencesFromStore()
+    {
+        try
+        {
+            var loaded = new SettingsStore().Load();
+            _replayBufferEnabled = loaded.ReplayBufferEnabled;
+            _replayDurationSeconds = ReplaySettingsPolicy.NormalizeReplayDurationSeconds(loaded.ReplayDurationSeconds);
+            _replayMaxMemoryMb = ReplaySettingsPolicy.NormalizeReplayMaxMemoryMb(loaded.ReplayMaxMemoryMb);
+            _recordingOutputDirectory = loaded.RecordingOutputDirectory;
+            _screenshotCopyToClipboard = loaded.ScreenshotCopyToClipboard;
+        }
+        catch
+        {
+        }
+    }
+
+    private void UpdateRecorderUi()
+    {
+        var canOperate = _hasConnectedOnce && !_isClosing && _activeSession is not null && LinuxNativeStreamBridge.IsRecorderSupported;
+        var elapsed = _isRecording ? FormatCurrentRecordingElapsed() : "录制";
+
+        ScreenshotBtn.IsEnabled = canOperate;
+        ReplayBtn.IsEnabled = canOperate;
+        ReplayBtn.Content = _replayBufferEnabled ? $"回放 {_replayDurationSeconds}s" : "保存回放";
+        ReplayBtn.Tag = _replayBufferEnabled ? "Selected" : null;
+        ReplayMenuBtn.IsEnabled = canOperate;
+
+        RecordBtn.IsEnabled = canOperate;
+        RecordDot.IsVisible = _isRecording;
+        RecordBtnText.Text = elapsed;
+        RecordBtn.Tag = _isRecording ? "Danger" : null;
+
+        PullTabRecBadge.IsVisible = _isRecording;
+        PullTabRecText.Text = elapsed;
+    }
+
+    private string FormatCurrentRecordingElapsed()
+    {
+        if (_activeSession is { } session && session.TryGetRecorderStatus(out var status) && status.IsRecording != 0)
+            return RecorderPathHelper.FormatDuration(status.RecordingDurationMs);
+
+        var elapsedMs = (ulong)Math.Max(0, (DateTimeOffset.UtcNow - _recordingStartedUtc).TotalMilliseconds);
+        return RecorderPathHelper.FormatDuration(elapsedMs);
+    }
+
+    private void ReplayMenuBtnClicked(object? sender, RoutedEventArgs e)
+    {
+        var open = !ReplayPopoverCard.IsVisible;
+        CloseAllPopovers();
+        if (!open)
+            return;
+
+        VideoSurface.ReleaseCaptureForDeactivation();
+        VideoSurface.SuspendKeyboardCapture(true);
+        SyncReplayPopoverUi();
+        ReplayPopoverCard.IsVisible = true;
+    }
+
+    private void SyncReplayPopoverUi()
+    {
+        _suppressPopupUiSync = true;
+        try
+        {
+            ReplayPopoverEnabledCheck.IsChecked = _replayBufferEnabled;
+            ReplayPopoverCopyClipCheck.IsChecked = _screenshotCopyToClipboard;
+            ReplayDur30Btn.Tag = _replayDurationSeconds == 30 ? "Selected" : null;
+            ReplayDur60Btn.Tag = _replayDurationSeconds == 60 ? "Selected" : null;
+            ReplayDur120Btn.Tag = _replayDurationSeconds == 120 ? "Selected" : null;
+            ReplayPopoverSaveNowBtn.IsEnabled = _hasConnectedOnce && _activeSession is not null && _replayBufferEnabled && LinuxNativeStreamBridge.IsRecorderSupported;
+
+            if (!LinuxNativeStreamBridge.IsRecorderSupported)
+            {
+                ReplayPopoverStatusText.Text = "当前 libRemoteDesk.StreamCore.so 不支持回放或录制功能。";
+            }
+            else if (_replayBufferEnabled && _activeSession is { } session && session.TryGetRecorderStatus(out var st))
+            {
+                var bufferedSec = st.ReplayBufferedMs / 1000.0;
+                var memText = RecorderPathHelper.FormatFileSize(st.ReplayMemoryBytes);
+                ReplayPopoverStatusText.Text = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"缓冲运行中 · 已缓存 {bufferedSec:0.0} / {_replayDurationSeconds} 秒 · 内存 {memText} / {_replayMaxMemoryMb} MB");
+            }
+            else if (_replayBufferEnabled)
+            {
+                ReplayPopoverStatusText.Text = $"环形回放已开启（上限 {_replayDurationSeconds} 秒 · {_replayMaxMemoryMb} MB）";
+            }
+            else
+            {
+                ReplayPopoverStatusText.Text = "环形回放缓冲已关闭（开启后可随时一键保存过去 30/60/120 秒 MP4）";
+            }
+        }
+        finally
+        {
+            _suppressPopupUiSync = false;
+        }
+    }
+
+    private void ApplyLiveReplayConfig(bool enabled, int durationSeconds)
+    {
+        _replayBufferEnabled = enabled;
+        _replayDurationSeconds = ReplaySettingsPolicy.NormalizeReplayDurationSeconds(durationSeconds);
+        var rc = _activeSession?.SetReplayConfig(_replayBufferEnabled, _replayDurationSeconds, _replayMaxMemoryMb)
+            ?? LinuxNativeStreamBridge.RecorderOk;
+        UpdateRecorderUi();
+        SyncReplayPopoverUi();
+
+        if (rc != LinuxNativeStreamBridge.RecorderOk)
+            ShowToast(LinuxNativeStreamBridge.FormatRecorderError(rc));
+        else
+            ShowToast(_replayBufferEnabled
+                ? $"已开启环形回放缓冲（{_replayDurationSeconds} 秒 · 上限 {_replayMaxMemoryMb} MB）"
+                : "已关闭本会话环形回放缓冲");
+    }
+
+    private void ReplayPopoverEnabledChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_suppressPopupUiSync)
+            return;
+        ApplyLiveReplayConfig(ReplayPopoverEnabledCheck.IsChecked == true, _replayDurationSeconds);
+    }
+
+    private void ReplayDurationQuickClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn ||
+            !int.TryParse(btn.Tag as string, NumberStyles.Integer, CultureInfo.InvariantCulture, out var secs))
+        {
+            return;
+        }
+        ApplyLiveReplayConfig(true, secs);
+    }
+
+    private void ReplayPopoverCopyClipChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_suppressPopupUiSync)
+            return;
+        _screenshotCopyToClipboard = ReplayPopoverCopyClipCheck.IsChecked == true;
+        ShowToast(_screenshotCopyToClipboard ? "原画截图将自动复制到本机剪贴板" : "已关闭截图自动复制剪贴板");
+    }
+
+    private void ReplayPopoverSaveNowClicked(object? sender, RoutedEventArgs e)
+    {
+        CloseAllPopovers();
+        TriggerSaveReplay();
+    }
+
+    private void OpenRecordingDirClicked(object? sender, RoutedEventArgs e)
+    {
+        CloseAllPopovers();
+        var dir = ReplaySettingsPolicy.ResolveRecordingOutputDirectory(_recordingOutputDirectory);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            OpenDirectoryInFileManager(dir);
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"无法打开录制目录：{ex.Message}");
+        }
+    }
+
+    private void ScreenshotBtnClicked(object? sender, RoutedEventArgs e)
+    {
+        if (!_hasConnectedOnce || _isClosing || _activeSession is not { } session)
+            return;
+
+        string outputPath;
+        try
+        {
+            outputPath = RecorderPathHelper.BuildScreenshotPath(_device.Name);
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"准备截图输出路径失败：{ex.Message}");
+            return;
+        }
+
+        var rc = session.CaptureScreenshot(outputPath);
+        if (rc != LinuxNativeStreamBridge.RecorderOk)
+            ShowToast(LinuxNativeStreamBridge.FormatRecorderError(rc));
+        VideoSurface.FocusVideoSurface();
+    }
+
+    private void ReplayBtnClicked(object? sender, RoutedEventArgs e) => TriggerSaveReplay();
+
+    private void TriggerSaveReplay()
+    {
+        if (!_hasConnectedOnce || _isClosing || _activeSession is not { } session)
+            return;
+
+        if (!_replayBufferEnabled)
+        {
+            ReplayMenuBtnClicked(null, new RoutedEventArgs());
+            ShowToast("即时回放缓冲尚未开启，请先勾选开启后再保存回放");
+            return;
+        }
+
+        string outputPath;
+        try
+        {
+            outputPath = RecorderPathHelper.BuildReplayPath(_device.Name, _recordingOutputDirectory);
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"准备回放输出路径失败：{ex.Message}");
+            return;
+        }
+
+        var rc = session.SaveReplay(outputPath);
+        if (rc == LinuxNativeStreamBridge.RecorderOk)
+            ShowToast("正在导出即时回放 MP4（零重编码 + AAC 音频）…");
+        else
+            ShowToast(LinuxNativeStreamBridge.FormatRecorderError(rc));
+        VideoSurface.FocusVideoSurface();
+    }
+
+    private void RecordBtnClicked(object? sender, RoutedEventArgs e)
+    {
+        if (!_hasConnectedOnce || _isClosing || _activeSession is not { } session)
+            return;
+
+        if (_isRecording)
+        {
+            var stopRc = session.StopRecording();
+            _isRecording = false;
+            _recordingUiTimer.Stop();
+            UpdateRecorderUi();
+            ShowToast(stopRc == LinuxNativeStreamBridge.RecorderOk
+                ? "正在收尾并封装录制 MP4…"
+                : LinuxNativeStreamBridge.FormatRecorderError(stopRc));
+            VideoSurface.FocusVideoSurface();
+            return;
+        }
+
+        string outputPath;
+        try
+        {
+            outputPath = RecorderPathHelper.BuildRecordingPath(_device.Name, _recordingOutputDirectory);
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"准备录制输出路径失败：{ex.Message}");
+            return;
+        }
+
+        var rc = session.StartRecording(outputPath);
+        if (rc == LinuxNativeStreamBridge.RecorderOk)
+        {
+            _isRecording = true;
+            _recordingStartedUtc = DateTimeOffset.UtcNow;
+            _recordingUiTimer.Start();
+            UpdateRecorderUi();
+            ShowToast("已开始零重编码 MP4 录制");
+        }
+        else
+        {
+            ShowToast(LinuxNativeStreamBridge.FormatRecorderError(rc));
+        }
+
+        VideoSurface.FocusVideoSurface();
+    }
+
+    private async void HandleRecorderEventOnUiThread(int generation, RdRecorderEvent evt)
+    {
+        if (_isClosing || generation != Volatile.Read(ref _connectionGeneration))
+            return;
+
+        if (evt.ErrorCode != LinuxNativeStreamBridge.RecorderOk || evt.EventType == LinuxNativeStreamBridge.RecorderEventError)
+        {
+            if (_isRecording && evt.ErrorCode == LinuxNativeStreamBridge.RecorderErrNotRecording)
+            {
+                _isRecording = false;
+                _recordingUiTimer.Stop();
+                UpdateRecorderUi();
+            }
+            ShowToast(LinuxNativeStreamBridge.FormatRecorderError(evt.ErrorCode, evt.Message), durationMs: 4200);
+            return;
+        }
+
+        var savedPath = evt.OutputPath;
+        var sizeText = RecorderPathHelper.FormatFileSize(evt.FileSizeBytes);
+        var durText = RecorderPathHelper.FormatDuration(evt.DurationMs);
+        var targetDir = !string.IsNullOrWhiteSpace(savedPath) ? Path.GetDirectoryName(savedPath) : null;
+        Action? openAction = !string.IsNullOrWhiteSpace(targetDir)
+            ? () => OpenDirectoryInFileManager(targetDir)
+            : null;
+
+        switch (evt.EventType)
+        {
+            case LinuxNativeStreamBridge.RecorderEventScreenshotSaved:
+                var copied = false;
+                if (_screenshotCopyToClipboard && !string.IsNullOrWhiteSpace(savedPath) && File.Exists(savedPath))
+                {
+                    try
+                    {
+                        var bytes = await File.ReadAllBytesAsync(savedPath);
+                        if (bytes.Length > 0)
+                        {
+                            _lastClipboardSha256 = ComputeClipboardSha256("image", bytes);
+                            await TryWriteLinuxClipboardPngAsync(bytes);
+                            copied = true;
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+                if (_isClosing || generation != Volatile.Read(ref _connectionGeneration))
+                    return;
+                var clipTag = copied ? " · 已复制剪贴板" : "";
+                ShowToast(
+                    $"原画截图已保存（{sizeText}{clipTag}）",
+                    durationMs: 5200,
+                    actionText: openAction is not null ? "打开目录" : null,
+                    onAction: openAction);
+                break;
+
+            case LinuxNativeStreamBridge.RecorderEventReplaySaved:
+                ShowToast(
+                    $"即时回放已保存（{durText} · {sizeText}）",
+                    durationMs: 6000,
+                    actionText: openAction is not null ? "打开目录" : null,
+                    onAction: openAction);
+                break;
+
+            case LinuxNativeStreamBridge.RecorderEventRecordingStopped:
+                _isRecording = false;
+                _recordingUiTimer.Stop();
+                UpdateRecorderUi();
+                ShowToast(
+                    $"录制已保存（{durText} · {sizeText}）",
+                    durationMs: 6000,
+                    actionText: openAction is not null ? "打开目录" : null,
+                    onAction: openAction);
+                break;
+        }
+    }
+
+    private static void OpenDirectoryInFileManager(string dir)
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux())
+            {
+                var psi = new ProcessStartInfo("xdg-open")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                psi.ArgumentList.Add(dir);
+                using var _ = Process.Start(psi);
+            }
+            else
+            {
+                using var _ = Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    // ==================== SSE PRIVACY INTRUSION STREAM ====================
+
+    private void StartAgentEventSubscription(int generation)
+    {
+        StopAgentEventSubscription();
+        if (_peerContext is null || _peerClient is null || _isClosing)
+            return;
+
+        var cts = new CancellationTokenSource();
+        _eventStreamCts = cts;
+        _eventFilter.BeginSession(_sessionId, generation, _lockContext?.TargetDeviceKey);
+
+        var peerClient = _peerClient;
+        var peerContext = _peerContext;
+        var targetHost = _targetHost;
+        var sessionId = _sessionId;
+
+        _ = Task.Run(async () =>
+        {
+            var backoffMs = 1000;
+            while (!cts.Token.IsCancellationRequested &&
+                   !_isClosing &&
+                   generation == Volatile.Read(ref _connectionGeneration))
+            {
+                var (ok, statusCode, _) = await peerClient.SubscribeEventsAsync(
+                    targetHost,
+                    peerContext.AgentPort,
+                    peerContext.AgentAuthKey,
+                    onEvent: (envelope, _) =>
+                    {
+                        if (_eventFilter.TryAccept(sessionId, generation, envelope, out var entry) && entry is not null)
+                            Dispatcher.UIThread.Post(() => HandleAcceptedIntrusionEventOnUiThread(generation, entry));
+                        return Task.CompletedTask;
+                    },
+                    onConnected: () => backoffMs = 1000,
+                    onHeartbeat: null,
+                    ct: cts.Token).ConfigureAwait(false);
+
+                if (cts.Token.IsCancellationRequested || _isClosing || generation != Volatile.Read(ref _connectionGeneration))
+                    break;
+
+                if (!ok && statusCode is 401 or 403 or 404 or 501)
+                    break;
+
+                try
+                {
+                    await Task.Delay(backoffMs, cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                backoffMs = Math.Min(backoffMs * 2, 10_000);
+            }
+        }, cts.Token);
+    }
+
+    private void StopAgentEventSubscription()
+    {
+        _eventFilter.Invalidate();
+        var old = Interlocked.Exchange(ref _eventStreamCts, null);
+        if (old is not null)
+        {
+            try { old.Cancel(); } catch { }
+            old.Dispose();
+        }
+    }
+
+    private void HandleAcceptedIntrusionEventOnUiThread(int generation, SessionIntrusionTimelineEntry entry)
+    {
+        if (_isClosing || generation != Volatile.Read(ref _connectionGeneration))
+            return;
+
+        var isCritical = string.Equals(entry.EventType, AgentEventTypes.PrivacyForceDismissed, StringComparison.Ordinal);
+        if (isCritical)
+        {
+            _privacyState = new PrivacyScreenState(false);
+            UpdatePrivacyUi();
+        }
+
+        _intrusionIsCritical = isCritical;
+        IntrusionAlertBanner.BorderBrush = Brush.Parse(isCritical ? "#FF453A" : "#FF9F0A");
+        IntrusionAlertBanner.Background = Brush.Parse(isCritical ? "#F2331416" : "#F02B1E10");
+        IntrusionAlertDot.Fill = Brush.Parse(isCritical ? "#FF453A" : "#FF9F0A");
+        IntrusionAlertTitleText.Text = isCritical
+            ? "高优先级警告 · 防窥已被本地强行解除"
+            : "防窥入侵预警 · 检测到物理键鼠触碰";
+
+        var localTime = DateTimeOffset.FromUnixTimeSeconds(entry.OccurredAtUtc).ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        IntrusionAlertDetailText.Text = $"[{localTime}] {entry.Message}";
+
+        var snapshot = _eventFilter.GetTimelineSnapshot();
+        var count = Math.Max(1, snapshot.Count);
+        IntrusionTimelineToggleBtn.Content = IntrusionTimelineBox.IsVisible ? $"收起时间线 ({count})" : $"时间线 ({count})";
+        var formattedTimeline = FormatIntrusionTimeline(snapshot);
+        IntrusionTimelineText.Text = formattedTimeline;
+        PrivacyPopoverTimelineText.Text = formattedTimeline;
+
+        IntrusionAlertBanner.IsVisible = true;
+        _intrusionAutoHideTimer.Stop();
+        if (!isCritical)
+            _intrusionAutoHideTimer.Start();
+    }
+
+    private void ClearIntrusionAlert()
+    {
+        _intrusionAutoHideTimer.Stop();
+        _intrusionIsCritical = false;
+        IntrusionTimelineBox.IsVisible = false;
+        IntrusionAlertBanner.IsVisible = false;
+    }
+
+    private void IntrusionTimelineToggleClicked(object? sender, RoutedEventArgs e)
+    {
+        var show = !IntrusionTimelineBox.IsVisible;
+        IntrusionTimelineBox.IsVisible = show;
+        var count = Math.Max(1, _eventFilter.GetTimelineSnapshot().Count);
+        IntrusionTimelineToggleBtn.Content = show ? $"收起时间线 ({count})" : $"时间线 ({count})";
+    }
+
+    private void IntrusionDismissClicked(object? sender, RoutedEventArgs e)
+    {
+        ClearIntrusionAlert();
+        if (!HasOpenPopover())
+            VideoSurface.FocusVideoSurface();
+    }
+
+    private void UpdatePrivacyPopoverTimelineUi()
+    {
+        PrivacyPopoverTimelineText.Text = FormatIntrusionTimeline(_eventFilter.GetTimelineSnapshot());
+    }
+
+    private static string FormatIntrusionTimeline(IReadOnlyList<SessionIntrusionTimelineEntry> timeline)
+    {
+        if (timeline.Count == 0)
+            return "暂无物理键鼠触碰或强行解除事件。";
+
+        var lines = new List<string>(Math.Min(6, timeline.Count));
+        foreach (var item in timeline.Take(6))
+        {
+            var t = DateTimeOffset.FromUnixTimeSeconds(item.OccurredAtUtc).ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            var tag = string.Equals(item.EventType, AgentEventTypes.PrivacyForceDismissed, StringComparison.Ordinal)
+                ? "强行解除"
+                : "物理触碰";
+            lines.Add($"• [{t}] [{tag}] {item.Message}");
+        }
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    // ==================== REMOTE PRIVACY 2.0 THEMES & SECURITY ====================
+
+    private void PopulateRemotePrivacySubModeItems(string themeId, string? selectedSubMode)
+    {
+        var normalizedTheme = PrivacyThemeIds.NormalizeThemeIdOrDefault(themeId);
+        var (label, options, fallback) = normalizedTheme switch
+        {
+            PrivacyThemeIds.GeekTerminal => (
+                "终端视觉模式",
+                new (string Tag, string Text)[]
+                {
+                    (PrivacyThemeIds.GeekSubModeBuildLog, "模拟编译 / 训练日志流"),
+                    (PrivacyThemeIds.GeekSubModeMatrixRain, "低亮度极客数字雨"),
+                },
+                PrivacyThemeIds.GeekSubModeBuildLog),
+            PrivacyThemeIds.SystemUpdate => (
+                "更新界面系统风格",
+                new (string Tag, string Text)[]
+                {
+                    (PrivacyThemeIds.SystemUpdateSubModeAuto, "自动匹配宿主机风格"),
+                    (PrivacyThemeIds.SystemUpdateSubModeWindows, "Windows 系统更新风格"),
+                    (PrivacyThemeIds.SystemUpdateSubModeMacOS, "macOS 系统更新风格"),
+                },
+                PrivacyThemeIds.SystemUpdateSubModeAuto),
+            PrivacyThemeIds.PomodoroBoard => (
+                "看板状态预设",
+                new (string Tag, string Text)[]
+                {
+                    (PrivacyThemeIds.PomodoroSubModeFocus, "专注中"),
+                    (PrivacyThemeIds.PomodoroSubModeAway, "外出离开"),
+                    (PrivacyThemeIds.PomodoroSubModeMeeting, "会议中"),
+                },
+                PrivacyThemeIds.PomodoroSubModeFocus),
+            _ => (
+                "时钟制式",
+                new (string Tag, string Text)[]
+                {
+                    (PrivacyThemeIds.ClockSubMode24H, "24 小时制"),
+                    (PrivacyThemeIds.ClockSubMode12H, "12 小时制"),
+                },
+                PrivacyThemeIds.ClockSubMode24H),
+        };
+
+        PrivacyThemeSubModeLabel.Text = label;
+        PrivacyThemeSubModeCombo.ItemsSource = options
+            .Select(o => new ComboBoxItem { Content = o.Text, Tag = o.Tag })
+            .ToList();
+
+        var effectiveSub = PrivacyThemeIds.NormalizeSubModeOrDefault(normalizedTheme, selectedSubMode) ?? fallback;
+        SelectComboItemByTag(PrivacyThemeSubModeCombo, effectiveSub);
+        if (PrivacyThemeSubModeCombo.SelectedIndex < 0 && PrivacyThemeSubModeCombo.ItemCount > 0)
+            PrivacyThemeSubModeCombo.SelectedIndex = 0;
+    }
+
+    private void UpdatePrivacy2PopoverUi()
+    {
+        _suppressPopupUiSync = true;
+        try
+        {
+            PrivacyModeSolidBtn.Tag = _selectedPrivacyPopupMode == PrivacyBackdropMode.SolidBlack ? "Selected" : null;
+            PrivacyModeCustomBtn.Tag = _selectedPrivacyPopupMode == PrivacyBackdropMode.CustomMedia ? "Selected" : null;
+            PrivacyModeThemeBtn.Tag = _selectedPrivacyPopupMode == PrivacyBackdropMode.BuiltInTheme ? "Selected" : null;
+
+            PrivacyThemeSection.IsVisible = _selectedPrivacyPopupMode == PrivacyBackdropMode.BuiltInTheme;
+            PrivacyCustomSection.IsVisible = _selectedPrivacyPopupMode == PrivacyBackdropMode.CustomMedia;
+
+            var canPeer = _peerContext is not null && !_isClosing;
+            var themeSupported = _remotePrivacyThemeInfo is null || _remotePrivacyThemeInfo.Supported;
+            PrivacyModeSolidBtn.IsEnabled = canPeer && !_privacyThemeBusy;
+            PrivacyModeCustomBtn.IsEnabled = canPeer && !_privacyThemeBusy;
+            PrivacyModeThemeBtn.IsEnabled = canPeer && themeSupported && !_privacyThemeBusy;
+            PrivacyThemeApplyBtn.IsEnabled = canPeer && themeSupported && !_privacyThemeBusy;
+
+            var secSupported = _remotePrivacySecurityInfo is { Supported: true };
+            PrivacyRemoteIntrusionCheck.IsEnabled = canPeer && secSupported && !_privacySecurityBusy;
+            PrivacyRemoteAutoLockCheck.IsEnabled = canPeer && secSupported && !_privacySecurityBusy;
+            if (_remotePrivacySecurityInfo is { Supported: true } sec)
+            {
+                PrivacyRemoteIntrusionCheck.IsChecked = sec.IntrusionAlertEnabled;
+                PrivacyRemoteAutoLockCheck.IsChecked = sec.AutoLockOnForceDismiss;
+                PrivacySecurityHintText.IsVisible = false;
+            }
+            else if (_remotePrivacySecurityInfo is { Supported: false } unsupportedSec)
+            {
+                PrivacySecurityHintText.Text = unsupportedSec.Message ?? "目标被控端暂不支持防窥安全设置。";
+                PrivacySecurityHintText.IsVisible = true;
+            }
+        }
+        finally
+        {
+            _suppressPopupUiSync = false;
+        }
+    }
+
+    private async Task RefreshPrivacyThemeInfoAsync(int expectedGeneration)
+    {
+        if (_peerContext is null || _peerClient is null || _isClosing)
+            return;
+
+        var (ok, theme, _) = await _peerClient.GetPrivacyThemeAsync(
+            _targetHost, _peerContext.AgentPort, _peerContext.AgentAuthKey);
+        if (_isClosing || expectedGeneration != Volatile.Read(ref _connectionGeneration))
+            return;
+
+        if (theme is not null)
+        {
+            _remotePrivacyThemeInfo = theme;
+            if (ok && theme.Supported)
+            {
+                _selectedPrivacyPopupMode = theme.Mode;
+                _suppressPopupUiSync = true;
+                try
+                {
+                    var normTheme = PrivacyThemeIds.NormalizeThemeIdOrDefault(theme.ThemeId);
+                    SelectComboItemByTag(PrivacyThemeCombo, normTheme);
+                    PopulateRemotePrivacySubModeItems(normTheme, theme.SubMode);
+                    PrivacyThemeTitleBox.Text = theme.Title ?? "";
+                    PrivacyThemeSubtitleBox.Text = theme.Subtitle ?? "";
+                    PrivacyThemeCountdownBox.Text = theme.CountdownMinutes.ToString(CultureInfo.InvariantCulture);
+                    PrivacyThemeCountdownRow.IsVisible = normTheme == PrivacyThemeIds.PomodoroBoard;
+                    PrivacyThemeResetCountdownCheck.IsChecked = false;
+                }
+                finally
+                {
+                    _suppressPopupUiSync = false;
+                }
+            }
+        }
+
+        UpdatePrivacy2PopoverUi();
+    }
+
+    private async Task RefreshPrivacySecurityInfoAsync(int expectedGeneration)
+    {
+        if (_peerContext is null || _peerClient is null || _isClosing)
+            return;
+
+        var (_, sec, _) = await _peerClient.GetPrivacySecurityAsync(
+            _targetHost, _peerContext.AgentPort, _peerContext.AgentAuthKey);
+        if (_isClosing || expectedGeneration != Volatile.Read(ref _connectionGeneration))
+            return;
+
+        if (sec is not null)
+            _remotePrivacySecurityInfo = sec;
+
+        UpdatePrivacy2PopoverUi();
+    }
+
+    private async void PrivacyModeSolidClicked(object? sender, RoutedEventArgs e) =>
+        await ApplyRemotePrivacyModeAsync(PrivacyBackdropMode.SolidBlack);
+
+    private async void PrivacyModeCustomClicked(object? sender, RoutedEventArgs e) =>
+        await ApplyRemotePrivacyModeAsync(PrivacyBackdropMode.CustomMedia);
+
+    private async void PrivacyModeThemeClicked(object? sender, RoutedEventArgs e)
+    {
+        _selectedPrivacyPopupMode = PrivacyBackdropMode.BuiltInTheme;
+        if (PrivacyThemeCombo.SelectedIndex < 0)
+        {
+            _suppressPopupUiSync = true;
+            try
+            {
+                SelectComboItemByTag(PrivacyThemeCombo, PrivacyThemeIds.ClockBadge);
+                PopulateRemotePrivacySubModeItems(PrivacyThemeIds.ClockBadge, null);
+            }
+            finally
+            {
+                _suppressPopupUiSync = false;
+            }
+        }
+        UpdatePrivacy2PopoverUi();
+        await ApplyRemotePrivacyModeAsync(PrivacyBackdropMode.BuiltInTheme);
+    }
+
+    private async Task ApplyRemotePrivacyModeAsync(PrivacyBackdropMode mode)
+    {
+        _selectedPrivacyPopupMode = mode;
+        UpdatePrivacy2PopoverUi();
+
+        if (_peerContext is null || _peerClient is null || _privacyThemeBusy)
+            return;
+        if (_remotePrivacyThemeInfo is { Supported: false })
+            return;
+
+        var gen = Volatile.Read(ref _connectionGeneration);
+        _privacyThemeBusy = true;
+        UpdatePrivacy2PopoverUi();
+        try
+        {
+            var res = await _peerClient.SetPrivacyThemeAsync(
+                _targetHost, _peerContext.AgentPort, _peerContext.AgentAuthKey,
+                new PrivacyThemeUpdateRequestDto(Mode: mode));
+            if (_isClosing || gen != Volatile.Read(ref _connectionGeneration))
+                return;
+
+            if (res.Ok)
+            {
+                if (res.Theme is not null)
+                    _remotePrivacyThemeInfo = res.Theme;
+                ShowToast(res.Message ?? "已热切换被控端防窥模式");
+            }
+            else
+            {
+                if (res.Error is PrivacyBackgroundConstants.ErrorUnsupportedHost or "NOT_IMPLEMENTED")
+                    _remotePrivacyThemeInfo = new PrivacyThemeConfigDto(false, Error: res.Error, Message: res.Message);
+                ShowToast(res.Message ?? "切换被控端防窥模式失败");
+            }
+        }
+        finally
+        {
+            _privacyThemeBusy = false;
+            if (!_isClosing)
+                UpdatePrivacy2PopoverUi();
+        }
+    }
+
+    private void PrivacyThemeComboSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressPopupUiSync)
+            return;
+
+        var themeId = (PrivacyThemeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? PrivacyThemeIds.ClockBadge;
+        _suppressPopupUiSync = true;
+        try
+        {
+            PopulateRemotePrivacySubModeItems(themeId, null);
+            PrivacyThemeCountdownRow.IsVisible = themeId == PrivacyThemeIds.PomodoroBoard;
+        }
+        finally
+        {
+            _suppressPopupUiSync = false;
+        }
+    }
+
+    private async void PrivacyThemeApplyClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_peerContext is null || _peerClient is null || _privacyThemeBusy)
+            return;
+
+        var themeId = (PrivacyThemeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? PrivacyThemeIds.ClockBadge;
+        var subMode = (PrivacyThemeSubModeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        var title = PrivacyThemeTitleBox.Text ?? "";
+        var subtitle = PrivacyThemeSubtitleBox.Text ?? "";
+        var resetCountdown = PrivacyThemeResetCountdownCheck.IsChecked == true;
+
+        int? countdownMins = null;
+        if (themeId == PrivacyThemeIds.PomodoroBoard)
+        {
+            if (!int.TryParse(PrivacyThemeCountdownBox.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+                || parsed < PrivacyBackgroundConstants.MinCountdownMinutes
+                || parsed > PrivacyBackgroundConstants.MaxCountdownMinutes)
+            {
+                ShowToast($"倒计时分钟数需在 {PrivacyBackgroundConstants.MinCountdownMinutes}–{PrivacyBackgroundConstants.MaxCountdownMinutes} 之间");
+                return;
+            }
+            countdownMins = parsed;
+        }
+
+        var gen = Volatile.Read(ref _connectionGeneration);
+        _privacyThemeBusy = true;
+        UpdatePrivacy2PopoverUi();
+        try
+        {
+            var res = await _peerClient.SetPrivacyThemeAsync(
+                _targetHost, _peerContext.AgentPort, _peerContext.AgentAuthKey,
+                new PrivacyThemeUpdateRequestDto(
+                    Mode: PrivacyBackdropMode.BuiltInTheme,
+                    ThemeId: themeId,
+                    Title: title,
+                    Subtitle: subtitle,
+                    CountdownMinutes: countdownMins,
+                    SubMode: subMode,
+                    ResetCountdown: resetCountdown));
+            if (_isClosing || gen != Volatile.Read(ref _connectionGeneration))
+                return;
+
+            if (res.Ok)
+            {
+                if (res.Theme is not null)
+                    _remotePrivacyThemeInfo = res.Theme;
+                _selectedPrivacyPopupMode = PrivacyBackdropMode.BuiltInTheme;
+                ShowToast(res.Message ?? "已热更新被控端动态伪装皮肤");
+            }
+            else
+            {
+                ShowToast(res.Message ?? "热更新伪装皮肤失败");
+            }
+        }
+        finally
+        {
+            _privacyThemeBusy = false;
+            if (!_isClosing)
+                UpdatePrivacy2PopoverUi();
+        }
+    }
+
+    private async void PrivacyRemoteSecurityChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_suppressPopupUiSync || _peerContext is null || _peerClient is null || _privacySecurityBusy)
+            return;
+
+        var intrusion = PrivacyRemoteIntrusionCheck.IsChecked == true;
+        var autoLock = PrivacyRemoteAutoLockCheck.IsChecked == true;
+        var gen = Volatile.Read(ref _connectionGeneration);
+        _privacySecurityBusy = true;
+        UpdatePrivacy2PopoverUi();
+        try
+        {
+            var res = await _peerClient.SetPrivacySecurityAsync(
+                _targetHost, _peerContext.AgentPort, _peerContext.AgentAuthKey,
+                new PrivacySecurityUpdateRequestDto(AutoLockOnForceDismiss: autoLock, IntrusionAlertEnabled: intrusion));
+            if (_isClosing || gen != Volatile.Read(ref _connectionGeneration))
+                return;
+
+            if (res.Ok && res.Settings is not null)
+            {
+                _remotePrivacySecurityInfo = res.Settings;
+                ShowToast(res.Message ?? "已更新被控端防窥安全设置");
+            }
+            else
+            {
+                ShowToast(res.Message ?? "更新被控端防窥安全设置失败");
+            }
+        }
+        finally
+        {
+            _privacySecurityBusy = false;
+            if (!_isClosing)
+                UpdatePrivacy2PopoverUi();
+        }
     }
 
     private async Task RefreshPrivacyBackgroundInfoAsync(int expectedGeneration)
@@ -1938,7 +2883,9 @@ public partial class RemoteSessionWindow : Window
                 _privacyBgSupported = true;
                 _privacyBgHasCustom = res.HasBackground;
                 _privacyBgFitMode = PrivacyBackgroundStore.NormalizeFitMode(res.FitMode);
+                _selectedPrivacyPopupMode = PrivacyBackdropMode.CustomMedia;
                 UpdatePrivacyBgFitUi();
+                UpdatePrivacy2PopoverUi();
                 PrivacyBgStatusText.Text = FormatPrivacyBackgroundSummary(res.HasBackground, res.FileName, res.FitMode, res.SizeBytes, res.IsAnimated);
                 ShowToast(res.Message ?? "已上传并应用远程防窥背景");
             }
@@ -1981,6 +2928,9 @@ public partial class RemoteSessionWindow : Window
             if (res.Ok)
             {
                 _privacyBgHasCustom = false;
+                if (_selectedPrivacyPopupMode == PrivacyBackdropMode.CustomMedia)
+                    _selectedPrivacyPopupMode = PrivacyBackdropMode.SolidBlack;
+                UpdatePrivacy2PopoverUi();
                 PrivacyBgStatusText.Text = "当前：默认纯黑防窥背景";
                 ShowToast(res.Message ?? "已恢复默认纯黑防窥背景");
             }
@@ -2009,6 +2959,7 @@ public partial class RemoteSessionWindow : Window
     {
         _isClosing = true;
         Interlocked.Increment(ref _connectionGeneration);
+        StopAgentEventSubscription();
         VideoSurface.SetInputMode(ControlInputMode.OfficeFreePointer, null);
         VideoSurface.ReleaseCaptureForDeactivation();
 
@@ -2019,16 +2970,21 @@ public partial class RemoteSessionWindow : Window
         _powerConfirmResetTimer.Stop();
         _toastHideTimer.Stop();
         _capsuleAutoHideTimer.Stop();
+        _recordingUiTimer.Stop();
+        _intrusionAutoHideTimer.Stop();
 
         try { _connectCts?.Cancel(); } catch { }
         _connectCts?.Dispose();
         _connectCts = null;
 
         LinuxNativeStreamSession? session;
+        bool wasRecording;
         lock (this)
         {
             session = _activeSession;
             _activeSession = null;
+            wasRecording = _isRecording;
+            _isRecording = false;
         }
         VideoSurface.Session = null;
         VideoSurface.Dispose();
@@ -2055,9 +3011,13 @@ public partial class RemoteSessionWindow : Window
         {
             try
             {
-                // 1. Stop native stream off the Avalonia UI thread.
+                // 1. Safely finalize active recording & stop native stream off the Avalonia UI thread.
                 if (session is not null)
                 {
+                    if (wasRecording)
+                    {
+                        try { session.StopRecording(); } catch { }
+                    }
                     try { session.Dispose(); } catch { }
                 }
 

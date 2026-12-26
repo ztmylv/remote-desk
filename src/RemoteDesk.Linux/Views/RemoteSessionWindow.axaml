@@ -30,6 +30,13 @@
                     Padding="14,5">
                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <Ellipse x:Name="PullTabDot" Width="7" Height="7" Fill="#30D158" VerticalAlignment="Center" />
+                    <Border x:Name="PullTabRecBadge" IsVisible="False" Background="#33FF453A" BorderBrush="#66FF453A"
+                            BorderThickness="1" CornerRadius="6" Padding="5,1" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <Ellipse Width="6" Height="6" Fill="#FF453A" VerticalAlignment="Center" />
+                            <TextBlock x:Name="PullTabRecText" Text="00:00" Foreground="#FF6961" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
                     <Border Width="26" Height="3" CornerRadius="1.5" Background="#88D1D1D6" VerticalAlignment="Center" />
                     <TextBlock Text="展开控制栏" Foreground="#98989D" FontSize="11" VerticalAlignment="Center" />
                 </StackPanel>
@@ -48,6 +55,7 @@
                 Padding="12,6"
                 PointerEntered="CapsuleBarPointerEntered"
                 PointerExited="CapsuleBarPointerExited">
+            <Viewbox StretchDirection="DownOnly">
             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <Ellipse x:Name="ToolbarStatusDot" Width="8" Height="8" Fill="#FF9F0A" VerticalAlignment="Center" Margin="2,0,2,0" />
                 <TextBlock x:Name="ToolbarDeviceName" Text="远程主机" Foreground="#F5F5F7" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
@@ -69,7 +77,18 @@
                 <Button x:Name="UploadFilesBtn" Classes="capsule-btn" Content="传文件" Click="UploadFilesBtnClicked" />
                 <Button x:Name="ClipboardSyncBtn" Classes="capsule-btn" Tag="Selected" Content="剪贴板" Click="ClipboardSyncBtnClicked" />
                 <Button x:Name="PrivacyBtn" Classes="capsule-btn" Content="防窥" Click="PrivacyBtnClicked" />
-                <Button x:Name="PrivacyBgBtn" Classes="capsule-btn" Content="防窥背景" ToolTip.Tip="为远程 Windows / macOS 主机设置自定义防窥图片或 GIF 动图" Click="PrivacyBgBtnClicked" />
+                <Button x:Name="PrivacyBgBtn" Classes="capsule-btn" Content="防窥外观" ToolTip.Tip="远程热切换防窥模式、4 套动态伪装皮肤、自定义图片/GIF 与安全设置" Click="PrivacyBgBtnClicked" />
+                <Button x:Name="ScreenshotBtn" Classes="capsule-btn" Content="原画截图" ToolTip.Tip="导出无损原画 PNG 并可选写入本机剪贴板" Click="ScreenshotBtnClicked" />
+                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <Button x:Name="ReplayBtn" Classes="capsule-btn" Content="保存回放" ToolTip.Tip="保存过去 30/60/120s 零重编码 MP4 即时回放" Click="ReplayBtnClicked" />
+                    <Button x:Name="ReplayMenuBtn" Classes="capsule-btn" Padding="6,4" Content="▾" ToolTip.Tip="开关环形回放缓冲与切换 30/60/120 秒时长" Click="ReplayMenuBtnClicked" />
+                </StackPanel>
+                <Button x:Name="RecordBtn" Classes="capsule-btn" ToolTip.Tip="开始或停止零重编码 MP4 录制" Click="RecordBtnClicked">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <Ellipse x:Name="RecordDot" Width="7" Height="7" Fill="#FF453A" IsVisible="False" VerticalAlignment="Center" />
+                        <TextBlock x:Name="RecordBtnText" Text="录制" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
                 <Button x:Name="HotkeysBtn" Classes="capsule-btn" Content="热键/电源" Click="HotkeysBtnClicked" />
                 <Button x:Name="MuteBtn" Classes="capsule-btn" Content="声音" Click="MuteBtnClicked" />
                 <Button x:Name="HudBtn" Classes="capsule-btn" Content="仪表盘" Click="ToggleHudClicked" />
@@ -77,6 +96,7 @@
                 <Button x:Name="HelpBtn" Classes="capsule-btn" Content="提示" ToolTip.Tip="Ctrl+Alt+H" Click="HelpBtnClicked" />
                 <Button x:Name="DisconnectBtn" Classes="capsule-btn" Tag="Danger" Content="断开" ToolTip.Tip="Ctrl+Alt+Shift+Q" Click="DisconnectBtnClicked" />
             </StackPanel>
+            </Viewbox>
         </Border>
 
         <!-- Pointer Lock Hint Banner -->
@@ -204,13 +224,41 @@
             </StackPanel>
         </Border>
 
-        <!-- Privacy Background Popover Card -->
-        <Border x:Name="PrivacyBgPopoverCard"
+        <!-- Non-Blocking SSE Privacy Intrusion Alert Banner -->
+        <Border x:Name="IntrusionAlertBanner"
+                IsVisible="False"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="16,58,16,0"
+                MaxWidth="620"
+                Background="#F02B1E10"
+                BorderBrush="#FF9F0A"
+                BorderThickness="1.2"
+                CornerRadius="14"
+                Padding="14,9">
+            <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                    <Ellipse x:Name="IntrusionAlertDot" Grid.Column="0" Width="9" Height="9" Fill="#FF9F0A" VerticalAlignment="Center" Margin="0,0,9,0" />
+                    <StackPanel Grid.Column="1" Spacing="2" Margin="0,0,10,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="IntrusionAlertTitleText" Text="防窥入侵预警" Foreground="#FFFFFF" FontSize="12.5" FontWeight="Bold" />
+                        <TextBlock x:Name="IntrusionAlertDetailText" Text="" Foreground="#F2E7E5" FontSize="11.5" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button x:Name="IntrusionTimelineToggleBtn" Grid.Column="2" Classes="capsule-btn" Padding="8,4" FontSize="11" Content="时间线 (1)" Margin="0,0,6,0" Click="IntrusionTimelineToggleClicked" />
+                    <Button x:Name="IntrusionDismissBtn" Grid.Column="3" Classes="capsule-btn" Padding="7,3" FontSize="11" Content="✕" Click="IntrusionDismissClicked" />
+                </Grid>
+                <Border x:Name="IntrusionTimelineBox" IsVisible="False" Background="#40000000" CornerRadius="8" Padding="10,7">
+                    <TextBlock x:Name="IntrusionTimelineText" Foreground="#E5E5EA" FontSize="11" TextWrapping="Wrap" />
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!-- Instant Replay Quick Popover Card -->
+        <Border x:Name="ReplayPopoverCard"
                 IsVisible="False"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top"
                 Margin="0,60,0,0"
-                Width="380"
+                Width="348"
                 Background="#F21C1C1E"
                 BorderBrush="#30FFFFFF"
                 BorderThickness="1"
@@ -218,55 +266,167 @@
                 Padding="16">
             <StackPanel Spacing="10">
                 <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Grid.Column="0" Text="远程防窥背景（图片 / GIF）" Foreground="#F5F5F7" FontSize="14" FontWeight="Bold" />
+                    <TextBlock Grid.Column="0" Text="即时回放与原画截图" Foreground="#F5F5F7" FontSize="14" FontWeight="Bold" />
                     <Button Grid.Column="1" Classes="capsule-btn" Padding="8,3" Content="关闭" Click="ClosePopoversClicked" />
                 </Grid>
 
-                <TextBlock x:Name="PrivacyBgStatusText"
-                           Text="正在查询目标主机防窥背景…"
+                <TextBlock x:Name="ReplayPopoverStatusText"
+                           Text="环形回放缓冲：未开启"
                            Foreground="#D1D1D6"
-                           FontSize="12"
+                           FontSize="11.5"
                            TextWrapping="Wrap" />
 
-                <StackPanel Spacing="4">
-                    <TextBlock Text="显示填充方式" Foreground="#98989D" FontSize="11.5" />
-                    <Border Background="#1CFFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="9" Padding="2" HorizontalAlignment="Left">
-                        <StackPanel Orientation="Horizontal" Spacing="2">
-                            <Button x:Name="PrivacyBgFitCoverBtn" Classes="capsule-btn" Padding="10,4" Tag="Selected" Content="铺满裁剪" Click="PrivacyBgFitCoverClicked" />
-                            <Button x:Name="PrivacyBgFitContainBtn" Classes="capsule-btn" Padding="10,4" Content="完整居中" Click="PrivacyBgFitContainClicked" />
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
+                <CheckBox x:Name="ReplayPopoverEnabledCheck"
+                          Content="开启环形回放缓冲（零重编码）"
+                          Foreground="#F5F5F7"
+                          IsCheckedChanged="ReplayPopoverEnabledChanged" />
 
-                <StackPanel Spacing="6">
-                    <Button x:Name="PrivacyBgUploadBtn"
-                            Classes="primary"
-                            HorizontalAlignment="Stretch"
-                            Content="上传图片 / GIF 动图（≤ 20 MB）"
-                            Click="PrivacyBgUploadClicked" />
-                    <Grid ColumnDefinitions="*,*">
-                        <Button Grid.Column="0"
-                                x:Name="PrivacyBgClearBtn"
-                                Classes="capsule-btn"
-                                HorizontalAlignment="Stretch"
-                                Margin="0,0,4,0"
-                                Content="恢复默认纯黑"
-                                Click="PrivacyBgClearClicked" />
-                        <Button Grid.Column="1"
-                                x:Name="PrivacyRefreshStateBtn"
-                                Classes="capsule-btn"
-                                HorizontalAlignment="Stretch"
-                                Margin="4,0,0,0"
-                                Content="刷新防窥状态"
-                                Click="PrivacyRefreshStateClicked" />
+                <StackPanel Spacing="4">
+                    <TextBlock Text="回放缓冲时长" Foreground="#98989D" FontSize="11.5" />
+                    <Grid ColumnDefinitions="*,*,*">
+                        <Button x:Name="ReplayDur30Btn" Grid.Column="0" Classes="capsule-btn" Content="30 秒" Tag="30" HorizontalAlignment="Stretch" Margin="0,0,4,0" Click="ReplayDurationQuickClicked" />
+                        <Button x:Name="ReplayDur60Btn" Grid.Column="1" Classes="capsule-btn" Content="60 秒" Tag="60" HorizontalAlignment="Stretch" Margin="2,0" Click="ReplayDurationQuickClicked" />
+                        <Button x:Name="ReplayDur120Btn" Grid.Column="2" Classes="capsule-btn" Content="120 秒" Tag="120" HorizontalAlignment="Stretch" Margin="4,0,0,0" Click="ReplayDurationQuickClicked" />
                     </Grid>
                 </StackPanel>
 
-                <TextBlock Text="支持 PNG / JPG / BMP / WebP / GIF（≤ 20 MB）。背景将保存在被控端（Windows / macOS）；Ubuntu 被控端采用硬件黑屏机制暂不支持图片背景。"
-                           Foreground="#98989D"
-                           FontSize="11"
-                           TextWrapping="Wrap" />
+                <CheckBox x:Name="ReplayPopoverCopyClipCheck"
+                          Content="原画截图自动复制到本机剪贴板"
+                          Foreground="#F5F5F7"
+                          IsCheckedChanged="ReplayPopoverCopyClipChanged" />
+
+                <Grid ColumnDefinitions="*,Auto">
+                    <Button x:Name="ReplayPopoverSaveNowBtn" Grid.Column="0" Classes="primary" HorizontalAlignment="Stretch" Margin="0,0,6,0" Content="立即保存回放" Click="ReplayPopoverSaveNowClicked" />
+                    <Button x:Name="ReplayPopoverOpenDirBtn" Grid.Column="1" Classes="capsule-btn" Content="打开目录" Click="OpenRecordingDirClicked" />
+                </Grid>
             </StackPanel>
+        </Border>
+
+        <!-- Privacy 2.0 Backdrop, Decoy Themes & Security Popover Card -->
+        <Border x:Name="PrivacyBgPopoverCard"
+                IsVisible="False"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,60,0,0"
+                Width="410"
+                MaxHeight="580"
+                Background="#F21C1C1E"
+                BorderBrush="#30FFFFFF"
+                BorderThickness="1"
+                CornerRadius="16"
+                Padding="16">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="远程防窥 2.0 外观与安全" Foreground="#F5F5F7" FontSize="14" FontWeight="Bold" />
+                        <Button Grid.Column="1" Classes="capsule-btn" Padding="8,3" Content="关闭" Click="ClosePopoversClicked" />
+                    </Grid>
+
+                    <TextBlock x:Name="PrivacyBgStatusText"
+                               Text="正在查询目标主机防窥配置…"
+                               Foreground="#D1D1D6"
+                               FontSize="12"
+                               TextWrapping="Wrap" />
+
+                    <!-- 3-Way Backdrop Mode Switch -->
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="遮罩模式（支持防窥开启中热切换）" Foreground="#98989D" FontSize="11.5" />
+                        <Grid ColumnDefinitions="*,*,*">
+                            <Button x:Name="PrivacyModeSolidBtn" Grid.Column="0" Classes="capsule-btn" HorizontalAlignment="Stretch" Margin="0,0,3,0" Content="纯黑" Click="PrivacyModeSolidClicked" />
+                            <Button x:Name="PrivacyModeCustomBtn" Grid.Column="1" Classes="capsule-btn" HorizontalAlignment="Stretch" Margin="2,0" Content="自定义图" Click="PrivacyModeCustomClicked" />
+                            <Button x:Name="PrivacyModeThemeBtn" Grid.Column="2" Classes="capsule-btn" HorizontalAlignment="Stretch" Margin="3,0,0,0" Content="伪装皮肤" Click="PrivacyModeThemeClicked" />
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- Built-in 4 Native Decoy Themes -->
+                    <StackPanel x:Name="PrivacyThemeSection" IsVisible="False" Spacing="7">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="选择原生动态伪装皮肤" Foreground="#98989D" FontSize="11.5" />
+                            <ComboBox x:Name="PrivacyThemeCombo" HorizontalAlignment="Stretch" SelectionChanged="PrivacyThemeComboSelectionChanged">
+                                <ComboBoxItem Content="极简大时钟 + 电子铭牌" Tag="clock_badge" />
+                                <ComboBoxItem Content="柔和系统更新界面" Tag="system_update" />
+                                <ComboBoxItem Content="极客编译终端 &amp; 数字雨" Tag="geek_terminal" />
+                                <ComboBoxItem Content="专注番茄钟 / 倒计时看板" Tag="pomodoro_board" />
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Spacing="3">
+                            <TextBlock x:Name="PrivacyThemeSubModeLabel" Text="皮肤子模式" Foreground="#98989D" FontSize="11.5" />
+                            <ComboBox x:Name="PrivacyThemeSubModeCombo" HorizontalAlignment="Stretch" />
+                        </StackPanel>
+
+                        <TextBox x:Name="PrivacyThemeTitleBox" Watermark="主标题（可选，留空使用主题默认文案）" MaxLength="120" />
+                        <TextBox x:Name="PrivacyThemeSubtitleBox" Watermark="副标题 / 状态文案（可选）" MaxLength="200" />
+
+                        <Grid x:Name="PrivacyThemeCountdownRow" IsVisible="False" ColumnDefinitions="130,*" >
+                            <TextBox x:Name="PrivacyThemeCountdownBox" Grid.Column="0" Text="25" Watermark="分钟 (1-1440)" MaxLength="4" Margin="0,0,8,0" />
+                            <CheckBox x:Name="PrivacyThemeResetCountdownCheck" Grid.Column="1" Content="重新开始倒计时" Foreground="#F5F5F7" VerticalAlignment="Center" />
+                        </Grid>
+
+                        <Button x:Name="PrivacyThemeApplyBtn" Classes="primary" HorizontalAlignment="Stretch" Content="热应用伪装皮肤到被控端" Click="PrivacyThemeApplyClicked" />
+                    </StackPanel>
+
+                    <!-- Custom Media Section -->
+                    <StackPanel x:Name="PrivacyCustomSection" Spacing="8">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="显示填充方式" Foreground="#98989D" FontSize="11.5" />
+                            <Border Background="#1CFFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="9" Padding="2" HorizontalAlignment="Left">
+                                <StackPanel Orientation="Horizontal" Spacing="2">
+                                    <Button x:Name="PrivacyBgFitCoverBtn" Classes="capsule-btn" Padding="10,4" Tag="Selected" Content="铺满裁剪" Click="PrivacyBgFitCoverClicked" />
+                                    <Button x:Name="PrivacyBgFitContainBtn" Classes="capsule-btn" Padding="10,4" Content="完整居中" Click="PrivacyBgFitContainClicked" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <StackPanel Spacing="6">
+                            <Button x:Name="PrivacyBgUploadBtn"
+                                    Classes="primary"
+                                    HorizontalAlignment="Stretch"
+                                    Content="上传图片 / GIF 动图（≤ 20 MB）"
+                                    Click="PrivacyBgUploadClicked" />
+                            <Grid ColumnDefinitions="*,*">
+                                <Button Grid.Column="0"
+                                        x:Name="PrivacyBgClearBtn"
+                                        Classes="capsule-btn"
+                                        HorizontalAlignment="Stretch"
+                                        Margin="0,0,4,0"
+                                        Content="恢复默认纯黑"
+                                        Click="PrivacyBgClearClicked" />
+                                <Button Grid.Column="1"
+                                        x:Name="PrivacyRefreshStateBtn"
+                                        Classes="capsule-btn"
+                                        HorizontalAlignment="Stretch"
+                                        Margin="4,0,0,0"
+                                        Content="刷新防窥状态"
+                                        Click="PrivacyRefreshStateClicked" />
+                            </Grid>
+                        </StackPanel>
+
+                        <TextBlock Text="支持 PNG / JPG / BMP / WebP / GIF（≤ 20 MB）。背景将保存在被控端（Windows / macOS）；Ubuntu 被控端采用硬件黑屏机制暂不支持图片背景。"
+                                   Foreground="#98989D"
+                                   FontSize="11"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <!-- Remote Privacy Security Settings -->
+                    <Border Height="1" Background="#20FFFFFF" Margin="0,2" />
+                    <StackPanel Spacing="5">
+                        <TextBlock Text="被控端防窥入侵安全" Foreground="#F5F5F7" FontSize="12" FontWeight="SemiBold" />
+                        <TextBlock x:Name="PrivacySecurityHintText" IsVisible="False" Foreground="#98989D" FontSize="11" TextWrapping="Wrap" />
+                        <CheckBox x:Name="PrivacyRemoteIntrusionCheck" Content="防窥期间检测物理键鼠触碰并推送预警" Foreground="#F5F5F7" IsCheckedChanged="PrivacyRemoteSecurityChanged" />
+                        <CheckBox x:Name="PrivacyRemoteAutoLockCheck" Content="被本地 Ctrl+Alt+End 强解时自动锁屏" Foreground="#FF9F0A" IsCheckedChanged="PrivacyRemoteSecurityChanged" />
+                    </StackPanel>
+
+                    <!-- Intrusion Timeline -->
+                    <Border Height="1" Background="#20FFFFFF" Margin="0,2" />
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="本次会话入侵事件时间线" Foreground="#98989D" FontSize="11.5" FontWeight="SemiBold" />
+                        <Border Background="#14FFFFFF" CornerRadius="8" Padding="9,7">
+                            <TextBlock x:Name="PrivacyPopoverTimelineText" Text="暂无物理键鼠触碰或强行解除事件。" Foreground="#98989D" FontSize="11" TextWrapping="Wrap" />
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
         </Border>
 
         <!-- Hotkeys & Remote Power Popover Card -->
@@ -367,7 +527,10 @@
                 BorderThickness="1"
                 CornerRadius="12"
                 Padding="16,8">
-            <TextBlock x:Name="ToastText" Text="" Foreground="#F5F5F7" FontSize="12.5" FontWeight="Medium" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock x:Name="ToastText" Text="" Foreground="#F5F5F7" FontSize="12.5" FontWeight="Medium" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <Button x:Name="ToastActionBtn" Classes="capsule-btn" Tag="Selected" Padding="9,3" FontSize="11.5" Content="打开目录" IsVisible="False" Click="ToastActionClicked" />
+            </StackPanel>
         </Border>
     </Grid>
 </Window>

@@ -1358,7 +1358,7 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- Custom Privacy Background Card -->
+                        <!-- Privacy 2.0 Backdrop, Decoy Themes & Security Card -->
                         <Border x:Name="HostPrivacyBgCard" Style="{StaticResource DashboardCard}" Padding="20,17" Margin="0,0,0,14">
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,12">
@@ -1370,11 +1370,87 @@
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="&#xEB9F;" Style="{StaticResource Icon}" FontSize="17"
                                                    Foreground="{DynamicResource Accent}" Margin="0,0,9,0" />
-                                        <TextBlock Text="防窥背景（图片 / GIF 动图）" FontSize="15.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <TextBlock Text="防窥 2.0 遮罩外观与入侵安全" FontSize="15.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </DockPanel>
 
-                                <Grid>
+                                <!-- 3-Way Privacy Backdrop Mode Switcher -->
+                                <Border Background="{DynamicResource SurfaceSubtle}"
+                                        BorderBrush="{DynamicResource CardBorder}"
+                                        BorderThickness="1" CornerRadius="10" Padding="3"
+                                        Margin="0,0,0,12" HorizontalAlignment="Left">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton x:Name="HostPrivacyModeSolidRadio"
+                                                     GroupName="HostPrivacyBackdropMode"
+                                                     Content="纯黑防窥"
+                                                     Checked="HostPrivacyModeChanged"
+                                                     Padding="12,6" FontSize="12.5" Cursor="Hand"
+                                                     AutomationProperties.AutomationId="HostPrivacyModeSolid">
+                                            <RadioButton.Template>
+                                                <ControlTemplate TargetType="RadioButton">
+                                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsChecked" Value="True">
+                                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SegmentThumb}" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </RadioButton.Template>
+                                        </RadioButton>
+                                        <RadioButton x:Name="HostPrivacyModeCustomRadio"
+                                                     GroupName="HostPrivacyBackdropMode"
+                                                     Content="自定义图片 / GIF"
+                                                     Checked="HostPrivacyModeChanged"
+                                                     Padding="12,6" FontSize="12.5" Cursor="Hand"
+                                                     AutomationProperties.AutomationId="HostPrivacyModeCustom">
+                                            <RadioButton.Template>
+                                                <ControlTemplate TargetType="RadioButton">
+                                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsChecked" Value="True">
+                                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SegmentThumb}" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </RadioButton.Template>
+                                        </RadioButton>
+                                        <RadioButton x:Name="HostPrivacyModeThemeRadio"
+                                                     GroupName="HostPrivacyBackdropMode"
+                                                     Content="内置动态伪装皮肤"
+                                                     Checked="HostPrivacyModeChanged"
+                                                     Padding="12,6" FontSize="12.5" Cursor="Hand"
+                                                     AutomationProperties.AutomationId="HostPrivacyModeTheme">
+                                            <RadioButton.Template>
+                                                <ControlTemplate TargetType="RadioButton">
+                                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsChecked" Value="True">
+                                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SegmentThumb}" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </RadioButton.Template>
+                                        </RadioButton>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Mode 0: Solid Black Summary -->
+                                <Border x:Name="HostPrivacySolidPanel" Style="{StaticResource SubPanelCard}" Padding="14,11" Margin="0,0,0,12">
+                                    <TextBlock Text="当前为经典纯黑防窥遮罩：开启防窥后将在本机所有物理显示器上覆盖纯黑保护层，远控端仍可正常查看与操作；本地按 Ctrl+Alt+End 可随时紧急解除。"
+                                               FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" />
+                                </Border>
+
+                                <!-- Mode 1: Custom Image / GIF (v2.2.9 fully preserved) -->
+                                <Grid x:Name="HostPrivacyCustomPanel" Visibility="Collapsed" Margin="0,0,0,12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="16" />
@@ -1486,6 +1562,119 @@
                                         </WrapPanel>
                                     </StackPanel>
                                 </Grid>
+
+                                <!-- Mode 2: Built-in Native Dynamic Decoy Themes -->
+                                <Border x:Name="HostPrivacyThemePanel" Style="{StaticResource SubPanelCard}" Padding="14,12" Margin="0,0,0,12" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="12" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="动态伪装皮肤（原生低功耗渲染）" FontSize="12" Foreground="{DynamicResource Muted}" Margin="2,0,0,4" />
+                                                <ComboBox x:Name="HostPrivacyThemeCombo" Style="{StaticResource ModernComboBox}"
+                                                          MinHeight="36" SelectionChanged="HostPrivacyThemeSelectionChanged"
+                                                          AutomationProperties.AutomationId="HostPrivacyThemeCombo">
+                                                    <ComboBoxItem Content="极简大时钟 + 电子铭牌" Tag="clock_badge" />
+                                                    <ComboBoxItem Content="柔和系统更新界面" Tag="system_update" />
+                                                    <ComboBoxItem Content="极客编译终端 &amp; 数字雨" Tag="geek_terminal" />
+                                                    <ComboBoxItem Content="专注番茄钟 / 倒计时看板" Tag="pomodoro_board" />
+                                                </ComboBox>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock x:Name="HostPrivacyThemeSubModeLabel" Text="皮肤子模式" FontSize="12" Foreground="{DynamicResource Muted}" Margin="2,0,0,4" />
+                                                <ComboBox x:Name="HostPrivacyThemeSubModeCombo" Style="{StaticResource ModernComboBox}"
+                                                          MinHeight="36" SelectionChanged="HostPrivacyThemeSubModeChanged"
+                                                          AutomationProperties.AutomationId="HostPrivacyThemeSubModeCombo" />
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <Grid Margin="0,0,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="12" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="主标题（可选，留空使用主题默认文案）" FontSize="12" Foreground="{DynamicResource Muted}" Margin="2,0,0,4" />
+                                                <TextBox x:Name="HostPrivacyThemeTitleInput" Style="{StaticResource DeviceField}"
+                                                         MaxLength="120" MinHeight="36"
+                                                         AutomationProperties.AutomationId="HostPrivacyThemeTitleInput" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="副标题 / 状态文案（可选）" FontSize="12" Foreground="{DynamicResource Muted}" Margin="2,0,0,4" />
+                                                <TextBox x:Name="HostPrivacyThemeSubtitleInput" Style="{StaticResource DeviceField}"
+                                                         MaxLength="200" MinHeight="36"
+                                                         AutomationProperties.AutomationId="HostPrivacyThemeSubtitleInput" />
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <Grid x:Name="HostPrivacyThemeCountdownRow" Margin="0,0,0,10" Visibility="Collapsed">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="180" />
+                                                <ColumnDefinition Width="14" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="番茄钟倒计时（1–1440 分钟）" FontSize="12" Foreground="{DynamicResource Muted}" Margin="2,0,0,4" />
+                                                <TextBox x:Name="HostPrivacyThemeCountdownInput" Style="{StaticResource DeviceField}"
+                                                         Text="25" MaxLength="4" MinHeight="36"
+                                                         AutomationProperties.AutomationId="HostPrivacyThemeCountdownInput" />
+                                            </StackPanel>
+                                            <CheckBox x:Name="HostPrivacyThemeResetCountdownCheck" Grid.Column="2"
+                                                      Content="应用时重新开始倒计时"
+                                                      VerticalAlignment="Bottom" Margin="0,0,0,8" FontSize="12.5" />
+                                        </Grid>
+
+                                        <DockPanel>
+                                            <Button x:Name="ApplyHostPrivacyThemeButton" DockPanel.Dock="Right"
+                                                    Click="ApplyHostPrivacyThemeClicked"
+                                                    Style="{StaticResource CompactPrimaryButton}" MinHeight="34"
+                                                    AutomationProperties.AutomationId="ApplyHostPrivacyTheme">
+                                                <TextBlock Text="保存并热更新伪装皮肤" VerticalAlignment="Center" />
+                                            </Button>
+                                            <TextBlock x:Name="HostPrivacyThemeHintText"
+                                                       Text="零 WebView 纯原生低帧率绘制，不抢占 Sunshine 编码算力；防窥开启中保存可立即热切换。"
+                                                       FontSize="11.5" Foreground="{DynamicResource Muted}"
+                                                       TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                        </DockPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Privacy 2.0 Physical Intrusion & Force-Dismiss Security Switches -->
+                                <Border Height="1" Background="{DynamicResource Line}" Margin="0,2,0,12" />
+                                <StackPanel x:Name="HostPrivacySecurityPanel">
+                                    <DockPanel Margin="0,0,0,10">
+                                        <CheckBox x:Name="HostPrivacyIntrusionAlertToggle" DockPanel.Dock="Right"
+                                                  Style="{StaticResource ModernToggleSwitch}" Content="已开启"
+                                                  VerticalAlignment="Center"
+                                                  Checked="HostPrivacySecurityToggled" Unchecked="HostPrivacySecurityToggled"
+                                                  AutomationProperties.AutomationId="HostPrivacyIntrusionAlertToggle" />
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                                            <TextBlock Text="防窥期间检测到本地物理键鼠触碰时推送预警" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock Text="通过底层 Raw Input 精准过滤远控输入；检测到本机真实键鼠触碰时立即向控制端发送预警通知（默认开启）。"
+                                                       FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                        </StackPanel>
+                                    </DockPanel>
+
+                                    <Border Background="{DynamicResource WarningSoft}" BorderBrush="{DynamicResource CardBorder}"
+                                            BorderThickness="1" CornerRadius="10" Padding="12,9">
+                                        <DockPanel>
+                                            <CheckBox x:Name="HostPrivacyAutoLockToggle" DockPanel.Dock="Right"
+                                                      Style="{StaticResource ModernToggleSwitch}" Content="已关闭"
+                                                      VerticalAlignment="Center"
+                                                      Checked="HostPrivacySecurityToggled" Unchecked="HostPrivacySecurityToggled"
+                                                      AutomationProperties.AutomationId="HostPrivacyAutoLockToggle" />
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                                                <TextBlock Text="防窥被本地 Ctrl+Alt+End 强行解除时自动锁屏" FontSize="13" FontWeight="SemiBold" />
+                                                <TextBlock Text="默认关闭。开启后，一旦有人在本机按 Ctrl+Alt+End 强行解除防窥，将立即执行 Win+L 锁屏保护桌面（请确认知晓本机登录密码）。"
+                                                           FontSize="11.5" Foreground="{DynamicResource Warning}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                </StackPanel>
                             </StackPanel>
                         </Border>
 
@@ -2422,6 +2611,91 @@
                                 </Grid>
                                 <TextBlock x:Name="MirrorFeedbackText" FontSize="12" Foreground="{DynamicResource Muted}"
                                            Margin="2,8,0,0" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Instant Replay, Recording & Screenshot Defaults Card -->
+                        <Border x:Name="SettingsReplayCard" Style="{StaticResource DashboardCard}" Padding="18,16" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="即时回放、录制与原画截图" FontSize="15.5" FontWeight="Bold" />
+                                <TextBlock Text="视频采用零重编码原始码流直出，导出瞬间将 Opus 音频转为 AAC 封装为标准 MP4（Faststart）。原画截图默认保存至 Pictures\RemoteDesk。"
+                                           FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,12" />
+
+                                <DockPanel Margin="0,0,0,10">
+                                    <CheckBox x:Name="ReplayBufferEnabledToggle" DockPanel.Dock="Right"
+                                              Style="{StaticResource ModernToggleSwitch}" Content="已关闭"
+                                              VerticalAlignment="Center"
+                                              Checked="ReplaySettingsToggled" Unchecked="ReplaySettingsToggled"
+                                              AutomationProperties.AutomationId="ReplayBufferEnabledToggle" />
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                                        <TextBlock Text="串流时默认开启环形回放缓冲" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBlock Text="默认关闭。开启后在远控会话中可随时一键保存过去 30 / 60 / 120 秒高光画面（仅缓存压缩码流，几乎零 CPU/GPU 占用）。"
+                                                   FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="即时回放缓冲时长" FontSize="12" Foreground="{DynamicResource Muted}" Margin="2,0,0,4" />
+                                        <ComboBox x:Name="ReplayDurationCombo" Style="{StaticResource ModernComboBox}"
+                                                  MinHeight="36" SelectionChanged="ReplayComboSelectionChanged"
+                                                  AutomationProperties.AutomationId="ReplayDurationCombo">
+                                            <ComboBoxItem Content="30 秒" Tag="30" />
+                                            <ComboBoxItem Content="60 秒（默认）" Tag="60" />
+                                            <ComboBoxItem Content="120 秒" Tag="120" />
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="回放缓冲区内存上限" FontSize="12" Foreground="{DynamicResource Muted}" Margin="2,0,0,4" />
+                                        <ComboBox x:Name="ReplayMaxMemoryCombo" Style="{StaticResource ModernComboBox}"
+                                                  MinHeight="36" SelectionChanged="ReplayComboSelectionChanged"
+                                                  AutomationProperties.AutomationId="ReplayMaxMemoryCombo">
+                                            <ComboBoxItem Content="192 MB" Tag="192" />
+                                            <ComboBoxItem Content="256 MB" Tag="256" />
+                                            <ComboBoxItem Content="384 MB（默认）" Tag="384" />
+                                            <ComboBoxItem Content="512 MB" Tag="512" />
+                                            <ComboBoxItem Content="768 MB" Tag="768" />
+                                            <ComboBoxItem Content="1024 MB" Tag="1024" />
+                                        </ComboBox>
+                                    </StackPanel>
+                                </Grid>
+
+                                <DockPanel Margin="0,0,0,12">
+                                    <CheckBox x:Name="ScreenshotCopyClipboardToggle" DockPanel.Dock="Right"
+                                              Style="{StaticResource ModernToggleSwitch}" Content="已开启"
+                                              VerticalAlignment="Center"
+                                              Checked="ReplaySettingsToggled" Unchecked="ReplaySettingsToggled"
+                                              AutomationProperties.AutomationId="ScreenshotCopyClipboardToggle" />
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                                        <TextBlock Text="原画截图自动复制到本机剪贴板" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBlock Text="保存无损 PNG 截图到本地的同时自动写入本机剪贴板，便于直接粘贴发送（默认开启）。"
+                                                   FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <TextBlock Text="回放与录制默认保存目录（留空则使用系统 Videos\RemoteDesk）"
+                                           FontSize="12" Foreground="{DynamicResource Muted}" Margin="2,0,0,5" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="RecordingOutputDirInput" Grid.Column="0" Style="{StaticResource DeviceField}"
+                                             IsReadOnly="True" MinHeight="38"
+                                             AutomationProperties.AutomationId="RecordingOutputDirInput" />
+                                    <Button x:Name="BrowseRecordingDirButton" Grid.Column="1" Content="选择目录"
+                                            Click="BrowseRecordingDirClicked" Style="{StaticResource CompactQuietButton}"
+                                            MinHeight="38" Margin="8,0,0,0" />
+                                    <Button x:Name="ResetRecordingDirButton" Grid.Column="2" Content="恢复默认"
+                                            Click="ResetRecordingDirClicked" Style="{StaticResource CompactQuietButton}"
+                                            MinHeight="38" Margin="8,0,0,0" />
+                                </Grid>
                             </StackPanel>
                         </Border>
 

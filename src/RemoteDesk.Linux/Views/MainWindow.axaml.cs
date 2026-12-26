@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 
 namespace RemoteDesk.Linux.Views;
@@ -269,10 +271,133 @@ public partial class MainWindow : Window
         {
             AutoMatchResToggle.IsChecked = settings.AutoMatchResolution;
             AutoSyncClipboardToggle.IsChecked = settings.AutoSyncClipboard;
+
+            if (ReplayBufferEnabledToggle is not null)
+                ReplayBufferEnabledToggle.IsChecked = settings.ReplayBufferEnabled;
+            if (ScreenshotCopyClipboardToggle is not null)
+                ScreenshotCopyClipboardToggle.IsChecked = settings.ScreenshotCopyToClipboard;
+            if (ReplayDurationCombo is not null)
+            {
+                var dur = ReplaySettingsPolicy.NormalizeReplayDurationSeconds(settings.ReplayDurationSeconds);
+                SelectMainComboItemByTag(ReplayDurationCombo, dur.ToString(CultureInfo.InvariantCulture));
+            }
+            if (ReplayMaxMemoryCombo is not null)
+            {
+                var mem = ReplaySettingsPolicy.NormalizeReplayMaxMemoryMb(settings.ReplayMaxMemoryMb);
+                SelectMainComboItemByTag(ReplayMaxMemoryCombo, mem.ToString(CultureInfo.InvariantCulture));
+            }
+            if (RecordingOutputDirInput is not null)
+            {
+                RecordingOutputDirInput.Text = settings.RecordingOutputDirectory
+                    ?? $"默认：{ReplaySettingsPolicy.GetDefaultVideosDirectory()}";
+            }
         }
         finally
         {
             isSyncingPrefsToggles = false;
+        }
+    }
+
+    private static void SelectMainComboItemByTag(ComboBox combo, string tag)
+    {
+        foreach (var obj in combo.Items)
+        {
+            if (obj is ComboBoxItem item && string.Equals(item.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedItem = item;
+                return;
+            }
+        }
+    }
+
+    private void ReplayPrefsChanged(object? sender, RoutedEventArgs e)
+    {
+        if (isSyncingPrefsToggles || ReplayBufferEnabledToggle is null || ScreenshotCopyClipboardToggle is null)
+            return;
+
+        PersistReplayPrefsFromUi();
+    }
+
+    private void ReplayComboChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (isSyncingPrefsToggles || ReplayDurationCombo is null || ReplayMaxMemoryCombo is null)
+            return;
+
+        PersistReplayPrefsFromUi();
+    }
+
+    private void PersistReplayPrefsFromUi()
+    {
+        var replayEnabled = ReplayBufferEnabledToggle.IsChecked == true;
+        var copyClip = ScreenshotCopyClipboardToggle.IsChecked ?? true;
+
+        var durTag = (ReplayDurationCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        var duration = int.TryParse(durTag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedDur)
+            ? ReplaySettingsPolicy.NormalizeReplayDurationSeconds(parsedDur)
+            : ReplaySettingsPolicy.DefaultReplayDurationSeconds;
+
+        var memTag = (ReplayMaxMemoryCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        var memMb = int.TryParse(memTag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMem)
+            ? ReplaySettingsPolicy.NormalizeReplayMaxMemoryMb(parsedMem)
+            : ReplaySettingsPolicy.DefaultReplayMaxMemoryMb;
+
+        try
+        {
+            SaveSettings(settings with
+            {
+                ReplayBufferEnabled = replayEnabled,
+                ReplayDurationSeconds = duration,
+                ReplayMaxMemoryMb = memMb,
+                ScreenshotCopyToClipboard = copyClip,
+            });
+            ShowStatus("已保存即时回放与截图默认配置。");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"无法保存回放设置：{error.Message}", warning: true);
+        }
+    }
+
+    private async void BrowseRecordingDirClicked(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "选择回放与录制默认保存目录",
+                AllowMultiple = false,
+            });
+            var dirPath = picked.FirstOrDefault()?.Path.LocalPath;
+            if (string.IsNullOrWhiteSpace(dirPath))
+                return;
+
+            if (!ReplaySettingsPolicy.TryNormalizeOutputDirectory(dirPath, out var normalized, out var error))
+            {
+                ShowStatus(error ?? "所选目录无效。", warning: true);
+                return;
+            }
+
+            SaveSettings(settings with { RecordingOutputDirectory = normalized });
+            SyncSessionPrefsToggles();
+            ShowStatus($"已更新回放与录制默认目录：{normalized}");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"无法保存目录设置：{error.Message}", warning: true);
+        }
+    }
+
+    private void ResetRecordingDirClicked(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            SaveSettings(settings with { RecordingOutputDirectory = null });
+            SyncSessionPrefsToggles();
+            ShowStatus($"已恢复默认录制目录：{ReplaySettingsPolicy.GetDefaultVideosDirectory()}");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"恢复默认目录失败：{error.Message}", warning: true);
         }
     }
 

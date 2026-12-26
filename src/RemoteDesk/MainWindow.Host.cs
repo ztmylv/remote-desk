@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -17,6 +18,7 @@ public partial class MainWindow
 {
     private bool isSyncingSecurityPinToggle;
     private bool isSyncingHostPrivacyBgUi;
+    private bool isSyncingReplaySettingsUi;
     private bool? lastDaemonSunshineRunningAsSystem;
     private int hostDaemonPrivilegeRefreshInFlight;
     private string? lastHostPrivacyBgPreviewKey;
@@ -232,6 +234,7 @@ public partial class MainWindow
 
         RefreshDaemonServiceUi();
         RefreshHostPrivacyBackgroundUi();
+        RefreshReplaySettingsUi();
 
         var (daemonInstalled, daemonRunning) = OperatingSystem.IsWindows()
             ? WindowsServiceInstaller.GetServiceStatus()
@@ -727,9 +730,38 @@ public partial class MainWindow
             return;
 
         var active = WindowsPrivacyBackgroundHelper.LoadActiveItem();
+        var backdrop = WindowsPrivacyBackgroundHelper.LoadBackdropConfig();
         isSyncingHostPrivacyBgUi = true;
         try
         {
+            if (HostPrivacyModeSolidRadio is not null &&
+                HostPrivacyModeCustomRadio is not null &&
+                HostPrivacyModeThemeRadio is not null)
+            {
+                HostPrivacyModeSolidRadio.IsChecked = backdrop.Mode == PrivacyBackdropMode.SolidBlack;
+                HostPrivacyModeCustomRadio.IsChecked = backdrop.Mode == PrivacyBackdropMode.CustomMedia;
+                HostPrivacyModeThemeRadio.IsChecked = backdrop.Mode == PrivacyBackdropMode.BuiltInTheme;
+            }
+
+            UpdateHostPrivacyModePanelsVisibility(backdrop.Mode);
+
+            // Sync security toggles
+            if (HostPrivacyIntrusionAlertToggle is not null)
+            {
+                HostPrivacyIntrusionAlertToggle.IsChecked = backdrop.IntrusionAlertEnabled;
+                HostPrivacyIntrusionAlertToggle.Content = backdrop.IntrusionAlertEnabled ? "已开启" : "已关闭";
+            }
+
+            if (HostPrivacyAutoLockToggle is not null)
+            {
+                HostPrivacyAutoLockToggle.IsChecked = backdrop.AutoLockOnForceDismiss;
+                HostPrivacyAutoLockToggle.Content = backdrop.AutoLockOnForceDismiss ? "已开启" : "已关闭";
+            }
+
+            // Sync built-in decoy theme controls
+            SyncHostPrivacyThemeControls(backdrop);
+
+            // Sync custom image / GIF preview & controls (v2.2.9)
             if (active is null)
             {
                 lastHostPrivacyBgPreviewKey = null;
@@ -740,39 +772,548 @@ public partial class MainWindow
                 HostPrivacyBgFitCoverRadio.IsChecked = true;
                 HostPrivacyBgFitContainRadio.IsChecked = false;
                 ClearHostPrivacyBgButton.IsEnabled = false;
-                SetHostBadge(HostPrivacyBgBadge, HostPrivacyBgBadgeText, "默认纯黑", "SurfaceSubtle", "Muted");
-                return;
+            }
+            else
+            {
+                var meta = active.Metadata;
+                var isContain = string.Equals(meta.FitMode, PrivacyBackgroundConstants.FitModeContain, StringComparison.OrdinalIgnoreCase);
+                HostPrivacyBgFitCoverRadio.IsChecked = !isContain;
+                HostPrivacyBgFitContainRadio.IsChecked = isContain;
+                HostPrivacyBgPreviewImage.Stretch = isContain ? Stretch.Uniform : Stretch.UniformToFill;
+                HostPrivacyBgEmptyLabel.Visibility = Visibility.Collapsed;
+                ClearHostPrivacyBgButton.IsEnabled = true;
+
+                var formatLabel = FormatPrivacyBgMime(meta.MimeType, meta.IsAnimated);
+                var sizeLabel = FormatBytesHuman(meta.SizeBytes);
+                HostPrivacyBgFileNameText.Text = meta.FileName;
+                HostPrivacyBgMetaText.Text = $"{formatLabel} · {sizeLabel} · 填充模式：{(isContain ? "完整居中" : "铺满裁剪")}（控制端开启防窥时自动显示）";
+
+                var previewKey = $"{meta.Sha256}:{active.FilePath}";
+                if (!string.Equals(lastHostPrivacyBgPreviewKey, previewKey, StringComparison.Ordinal))
+                {
+                    HostPrivacyBgPreviewImage.Source = TryLoadHostPrivacyThumbnail(active.FilePath);
+                    lastHostPrivacyBgPreviewKey = previewKey;
+                }
             }
 
-            var meta = active.Metadata;
-            var isContain = string.Equals(meta.FitMode, PrivacyBackgroundConstants.FitModeContain, StringComparison.OrdinalIgnoreCase);
-            HostPrivacyBgFitCoverRadio.IsChecked = !isContain;
-            HostPrivacyBgFitContainRadio.IsChecked = isContain;
-            HostPrivacyBgPreviewImage.Stretch = isContain ? Stretch.Uniform : Stretch.UniformToFill;
-            HostPrivacyBgEmptyLabel.Visibility = Visibility.Collapsed;
-            ClearHostPrivacyBgButton.IsEnabled = true;
-
-            var formatLabel = FormatPrivacyBgMime(meta.MimeType, meta.IsAnimated);
-            var sizeLabel = FormatBytesHuman(meta.SizeBytes);
-            HostPrivacyBgFileNameText.Text = meta.FileName;
-            HostPrivacyBgMetaText.Text = $"{formatLabel} · {sizeLabel} · 填充模式：{(isContain ? "完整居中" : "铺满裁剪")}（控制端开启防窥时自动显示）";
-            SetHostBadge(
-                HostPrivacyBgBadge,
-                HostPrivacyBgBadgeText,
-                meta.IsAnimated ? "GIF 动图" : "自定义图片",
-                "ReadySoft",
-                "Ready");
-
-            var previewKey = $"{meta.Sha256}:{active.FilePath}";
-            if (!string.Equals(lastHostPrivacyBgPreviewKey, previewKey, StringComparison.Ordinal))
+            // Badge reflects currently active privacy backdrop mode
+            switch (backdrop.Mode)
             {
-                HostPrivacyBgPreviewImage.Source = TryLoadHostPrivacyThumbnail(active.FilePath);
-                lastHostPrivacyBgPreviewKey = previewKey;
+                case PrivacyBackdropMode.BuiltInTheme:
+                    SetHostBadge(
+                        HostPrivacyBgBadge,
+                        HostPrivacyBgBadgeText,
+                        $"伪装 · {GetPrivacyThemeShortName(backdrop.ThemeId)}",
+                        "AccentSoft",
+                        "Accent");
+                    break;
+                case PrivacyBackdropMode.CustomMedia when active is not null:
+                    SetHostBadge(
+                        HostPrivacyBgBadge,
+                        HostPrivacyBgBadgeText,
+                        active.Metadata.IsAnimated ? "GIF 动图" : "自定义图片",
+                        "ReadySoft",
+                        "Ready");
+                    break;
+                case PrivacyBackdropMode.CustomMedia:
+                    SetHostBadge(HostPrivacyBgBadge, HostPrivacyBgBadgeText, "自定义（未上传）", "WarningSoft", "Warning");
+                    break;
+                default:
+                    SetHostBadge(HostPrivacyBgBadge, HostPrivacyBgBadgeText, "默认纯黑", "SurfaceSubtle", "Muted");
+                    break;
             }
         }
         finally
         {
             isSyncingHostPrivacyBgUi = false;
+        }
+    }
+
+    private void UpdateHostPrivacyModePanelsVisibility(PrivacyBackdropMode mode)
+    {
+        if (HostPrivacySolidPanel is not null)
+            HostPrivacySolidPanel.Visibility = mode == PrivacyBackdropMode.SolidBlack ? Visibility.Visible : Visibility.Collapsed;
+        if (HostPrivacyCustomPanel is not null)
+            HostPrivacyCustomPanel.Visibility = mode == PrivacyBackdropMode.CustomMedia ? Visibility.Visible : Visibility.Collapsed;
+        if (HostPrivacyThemePanel is not null)
+            HostPrivacyThemePanel.Visibility = mode == PrivacyBackdropMode.BuiltInTheme ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SyncHostPrivacyThemeControls(PrivacyBackdropConfig backdrop)
+    {
+        if (HostPrivacyThemeCombo is null || HostPrivacyThemeSubModeCombo is null)
+            return;
+
+        var themeId = PrivacyThemeIds.NormalizeThemeIdOrDefault(backdrop.ThemeId);
+        SelectHostComboItemByTag(HostPrivacyThemeCombo, themeId);
+        PopulateHostPrivacySubModeItems(themeId, backdrop.SubMode);
+
+        if (HostPrivacyThemeTitleInput is not null)
+            HostPrivacyThemeTitleInput.Text = backdrop.Title ?? "";
+        if (HostPrivacyThemeSubtitleInput is not null)
+            HostPrivacyThemeSubtitleInput.Text = backdrop.Subtitle ?? "";
+        if (HostPrivacyThemeCountdownInput is not null)
+            HostPrivacyThemeCountdownInput.Text = backdrop.CountdownMinutes.ToString(CultureInfo.InvariantCulture);
+        if (HostPrivacyThemeCountdownRow is not null)
+            HostPrivacyThemeCountdownRow.Visibility = themeId == PrivacyThemeIds.PomodoroBoard ? Visibility.Visible : Visibility.Collapsed;
+        if (HostPrivacyThemeResetCountdownCheck is not null)
+            HostPrivacyThemeResetCountdownCheck.IsChecked = false;
+    }
+
+    private void PopulateHostPrivacySubModeItems(string themeId, string? selectedSubMode)
+    {
+        if (HostPrivacyThemeSubModeCombo is null)
+            return;
+
+        var normalizedTheme = PrivacyThemeIds.NormalizeThemeIdOrDefault(themeId);
+        var (label, options, fallback) = normalizedTheme switch
+        {
+            PrivacyThemeIds.GeekTerminal => (
+                "终端视觉模式",
+                new (string Tag, string Text)[]
+                {
+                    (PrivacyThemeIds.GeekSubModeBuildLog, "模拟编译 / 训练日志流"),
+                    (PrivacyThemeIds.GeekSubModeMatrixRain, "低亮度极客数字雨"),
+                },
+                PrivacyThemeIds.GeekSubModeBuildLog),
+            PrivacyThemeIds.SystemUpdate => (
+                "更新界面系统风格",
+                new (string Tag, string Text)[]
+                {
+                    (PrivacyThemeIds.SystemUpdateSubModeAuto, "自动匹配宿主机风格"),
+                    (PrivacyThemeIds.SystemUpdateSubModeWindows, "Windows 系统更新风格"),
+                    (PrivacyThemeIds.SystemUpdateSubModeMacOS, "macOS 系统更新风格"),
+                },
+                PrivacyThemeIds.SystemUpdateSubModeAuto),
+            PrivacyThemeIds.PomodoroBoard => (
+                "看板状态预设",
+                new (string Tag, string Text)[]
+                {
+                    (PrivacyThemeIds.PomodoroSubModeFocus, "专注中"),
+                    (PrivacyThemeIds.PomodoroSubModeAway, "外出离开"),
+                    (PrivacyThemeIds.PomodoroSubModeMeeting, "会议中"),
+                },
+                PrivacyThemeIds.PomodoroSubModeFocus),
+            _ => (
+                "时钟制式",
+                new (string Tag, string Text)[]
+                {
+                    (PrivacyThemeIds.ClockSubMode24H, "24 小时制"),
+                    (PrivacyThemeIds.ClockSubMode12H, "12 小时制"),
+                },
+                PrivacyThemeIds.ClockSubMode24H),
+        };
+
+        if (HostPrivacyThemeSubModeLabel is not null)
+            HostPrivacyThemeSubModeLabel.Text = label;
+
+        HostPrivacyThemeSubModeCombo.Items.Clear();
+        foreach (var (tag, text) in options)
+            HostPrivacyThemeSubModeCombo.Items.Add(new ComboBoxItem { Content = text, Tag = tag });
+
+        var effectiveSub = PrivacyThemeIds.NormalizeSubModeOrDefault(normalizedTheme, selectedSubMode) ?? fallback;
+        SelectHostComboItemByTag(HostPrivacyThemeSubModeCombo, effectiveSub);
+        if (HostPrivacyThemeSubModeCombo.SelectedIndex < 0 && HostPrivacyThemeSubModeCombo.Items.Count > 0)
+            HostPrivacyThemeSubModeCombo.SelectedIndex = 0;
+    }
+
+    private static void SelectHostComboItemByTag(ComboBox combo, string tag)
+    {
+        foreach (var obj in combo.Items)
+        {
+            if (obj is ComboBoxItem item && string.Equals(item.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedItem = item;
+                return;
+            }
+        }
+    }
+
+    private static string GetPrivacyThemeShortName(string? themeId) =>
+        PrivacyThemeIds.NormalizeThemeIdOrDefault(themeId) switch
+        {
+            PrivacyThemeIds.SystemUpdate => "系统更新",
+            PrivacyThemeIds.GeekTerminal => "极客终端",
+            PrivacyThemeIds.PomodoroBoard => "番茄钟",
+            _ => "极简时钟",
+        };
+
+    private async void HostPrivacyModeChanged(object sender, RoutedEventArgs e)
+    {
+        if (isSyncingHostPrivacyBgUi
+            || !OperatingSystem.IsWindows()
+            || !IsLoaded
+            || HostPrivacyModeSolidRadio is null
+            || HostPrivacyModeCustomRadio is null
+            || HostPrivacyModeThemeRadio is null)
+        {
+            return;
+        }
+
+        var nextMode = HostPrivacyModeThemeRadio.IsChecked == true
+            ? PrivacyBackdropMode.BuiltInTheme
+            : HostPrivacyModeCustomRadio.IsChecked == true
+                ? PrivacyBackdropMode.CustomMedia
+                : PrivacyBackdropMode.SolidBlack;
+
+        UpdateHostPrivacyModePanelsVisibility(nextMode);
+
+        try
+        {
+            var req = new PrivacyThemeUpdateRequestDto(Mode: nextMode);
+            var res = await SaveHostPrivacyThemeHotAsync(req);
+            ShowStatus(
+                res.Message ?? (res.Ok ? "已切换本机防窥遮罩模式。" : "切换防窥遮罩模式失败。"),
+                warning: !res.Ok);
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"切换防窥遮罩模式失败：{ex.Message}", warning: true);
+        }
+        finally
+        {
+            RefreshHostPrivacyBackgroundUi();
+        }
+    }
+
+    private void HostPrivacyThemeSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (isSyncingHostPrivacyBgUi
+            || !IsLoaded
+            || HostPrivacyThemeCombo is null
+            || HostPrivacyThemeSubModeCombo is null
+            || HostPrivacyThemeCountdownRow is null)
+        {
+            return;
+        }
+
+        var themeId = (HostPrivacyThemeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? PrivacyThemeIds.ClockBadge;
+        isSyncingHostPrivacyBgUi = true;
+        try
+        {
+            PopulateHostPrivacySubModeItems(themeId, null);
+            HostPrivacyThemeCountdownRow.Visibility = themeId == PrivacyThemeIds.PomodoroBoard
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+        finally
+        {
+            isSyncingHostPrivacyBgUi = false;
+        }
+    }
+
+    private void HostPrivacyThemeSubModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (isSyncingHostPrivacyBgUi || !IsLoaded || HostPrivacyThemeSubModeCombo is null)
+            return;
+    }
+
+    private async void ApplyHostPrivacyThemeClicked(object sender, RoutedEventArgs e)
+    {
+        if (!OperatingSystem.IsWindows() || !IsLoaded || HostPrivacyThemeCombo is null)
+            return;
+
+        var themeId = (HostPrivacyThemeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? PrivacyThemeIds.ClockBadge;
+        var subMode = (HostPrivacyThemeSubModeCombo?.SelectedItem as ComboBoxItem)?.Tag as string;
+        var title = HostPrivacyThemeTitleInput?.Text;
+        var subtitle = HostPrivacyThemeSubtitleInput?.Text;
+        var resetCountdown = HostPrivacyThemeResetCountdownCheck?.IsChecked == true;
+
+        int? countdownMinutes = null;
+        if (themeId == PrivacyThemeIds.PomodoroBoard)
+        {
+            var rawMins = HostPrivacyThemeCountdownInput?.Text?.Trim();
+            if (!int.TryParse(rawMins, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+                || parsed < PrivacyBackgroundConstants.MinCountdownMinutes
+                || parsed > PrivacyBackgroundConstants.MaxCountdownMinutes)
+            {
+                ShowStatus($"番茄钟倒计时需在 {PrivacyBackgroundConstants.MinCountdownMinutes} 到 {PrivacyBackgroundConstants.MaxCountdownMinutes} 分钟之间。", warning: true);
+                return;
+            }
+            countdownMinutes = parsed;
+        }
+
+        if (ApplyHostPrivacyThemeButton is not null)
+            ApplyHostPrivacyThemeButton.IsEnabled = false;
+        try
+        {
+            var req = new PrivacyThemeUpdateRequestDto(
+                Mode: PrivacyBackdropMode.BuiltInTheme,
+                ThemeId: themeId,
+                Title: title ?? "",
+                Subtitle: subtitle ?? "",
+                CountdownMinutes: countdownMinutes,
+                SubMode: subMode,
+                ResetCountdown: resetCountdown);
+
+            var res = await SaveHostPrivacyThemeHotAsync(req);
+            ShowStatus(
+                res.Message ?? (res.Ok ? "已保存并热更新动态伪装皮肤配置。" : "保存动态伪装皮肤失败。"),
+                warning: !res.Ok);
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"保存动态伪装皮肤失败：{ex.Message}", warning: true);
+        }
+        finally
+        {
+            if (ApplyHostPrivacyThemeButton is not null)
+                ApplyHostPrivacyThemeButton.IsEnabled = true;
+            RefreshHostPrivacyBackgroundUi();
+        }
+    }
+
+    private async void HostPrivacySecurityToggled(object sender, RoutedEventArgs e)
+    {
+        if (isSyncingHostPrivacyBgUi
+            || !OperatingSystem.IsWindows()
+            || !IsLoaded
+            || HostPrivacyIntrusionAlertToggle is null
+            || HostPrivacyAutoLockToggle is null)
+        {
+            return;
+        }
+
+        var intrusionAlert = HostPrivacyIntrusionAlertToggle.IsChecked == true;
+        var autoLock = HostPrivacyAutoLockToggle.IsChecked == true;
+        HostPrivacyIntrusionAlertToggle.Content = intrusionAlert ? "已开启" : "已关闭";
+        HostPrivacyAutoLockToggle.Content = autoLock ? "已开启" : "已关闭";
+
+        try
+        {
+            var req = new PrivacySecurityUpdateRequestDto(
+                AutoLockOnForceDismiss: autoLock,
+                IntrusionAlertEnabled: intrusionAlert);
+            var res = await SaveHostPrivacySecurityHotAsync(req);
+            ShowStatus(
+                res.Message ?? (res.Ok ? "已更新防窥安全预警设置。" : "更新防窥安全设置失败。"),
+                warning: !res.Ok);
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"更新防窥安全设置失败：{ex.Message}", warning: true);
+        }
+        finally
+        {
+            RefreshHostPrivacyBackgroundUi();
+        }
+    }
+
+    private async Task<PrivacyThemeResultDto> SaveHostPrivacyThemeHotAsync(PrivacyThemeUpdateRequestDto req)
+    {
+        if (WindowsServiceInstaller.GetServiceStatus().Running)
+            return await AgentIpcClient.SetPrivacyThemeAsync(req);
+
+        if (localHostPeerHost is not null)
+            return await localHostPeerHost.SetPrivacyThemeAsync(req);
+
+        var result = WindowsPrivacyBackgroundHelper.UpdateThemeConfig(req, preferProgramData: false);
+        if (result.Ok)
+            await NotifyLocalSessionBridgePrivacyThemeReloadAsync();
+        return result;
+    }
+
+    private async Task<PrivacySecurityResultDto> SaveHostPrivacySecurityHotAsync(PrivacySecurityUpdateRequestDto req)
+    {
+        if (WindowsServiceInstaller.GetServiceStatus().Running)
+            return await AgentIpcClient.SetPrivacySecurityAsync(req);
+
+        if (localHostPeerHost is not null)
+            return await localHostPeerHost.SetPrivacySecurityAsync(req);
+
+        var result = WindowsPrivacyBackgroundHelper.UpdateSecuritySettings(req, preferProgramData: false);
+        if (result.Ok)
+            await NotifyLocalSessionBridgePrivacySecurityReloadAsync();
+        return result;
+    }
+
+    private static async Task NotifyLocalSessionBridgePrivacyThemeReloadAsync()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var jsonOptions = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+            var req = new SessionBridgeRequest(
+                "privacy_theme_set",
+                System.Text.Json.JsonSerializer.Serialize(new PrivacyThemeIpcSetPayload(ReloadOnly: true), jsonOptions));
+            await SessionBridgePipe.TrySendAsync(AgentIpcConstants.SessionBridgePipeName, req, cts.Token);
+        }
+        catch
+        {
+        }
+    }
+
+    private static async Task NotifyLocalSessionBridgePrivacySecurityReloadAsync()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var jsonOptions = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+            var req = new SessionBridgeRequest(
+                "privacy_security_set",
+                System.Text.Json.JsonSerializer.Serialize(new PrivacySecurityIpcSetPayload(ReloadOnly: true), jsonOptions));
+            await SessionBridgePipe.TrySendAsync(AgentIpcConstants.SessionBridgePipeName, req, cts.Token);
+        }
+        catch
+        {
+        }
+    }
+
+    private void RefreshReplaySettingsUi()
+    {
+        if (SettingsReplayCard is null
+            || ReplayBufferEnabledToggle is null
+            || ReplayDurationCombo is null
+            || ReplayMaxMemoryCombo is null
+            || ScreenshotCopyClipboardToggle is null
+            || RecordingOutputDirInput is null)
+        {
+            return;
+        }
+
+        isSyncingReplaySettingsUi = true;
+        try
+        {
+            ReplayBufferEnabledToggle.IsChecked = settings.ReplayBufferEnabled;
+            ReplayBufferEnabledToggle.Content = settings.ReplayBufferEnabled ? "已开启" : "已关闭";
+
+            var duration = ReplaySettingsPolicy.NormalizeReplayDurationSeconds(settings.ReplayDurationSeconds);
+            SelectHostComboItemByTag(ReplayDurationCombo, duration.ToString(CultureInfo.InvariantCulture));
+            if (ReplayDurationCombo.SelectedIndex < 0)
+                ReplayDurationCombo.SelectedIndex = 1;
+
+            var memMb = ReplaySettingsPolicy.NormalizeReplayMaxMemoryMb(settings.ReplayMaxMemoryMb);
+            SelectHostComboItemByTag(ReplayMaxMemoryCombo, memMb.ToString(CultureInfo.InvariantCulture));
+            if (ReplayMaxMemoryCombo.SelectedIndex < 0)
+                SelectHostComboItemByTag(ReplayMaxMemoryCombo, ReplaySettingsPolicy.DefaultReplayMaxMemoryMb.ToString(CultureInfo.InvariantCulture));
+
+            ScreenshotCopyClipboardToggle.IsChecked = settings.ScreenshotCopyToClipboard;
+            ScreenshotCopyClipboardToggle.Content = settings.ScreenshotCopyToClipboard ? "已开启" : "已关闭";
+
+            RecordingOutputDirInput.Text = settings.RecordingOutputDirectory
+                ?? $"默认：{ReplaySettingsPolicy.GetDefaultVideosDirectory()}";
+        }
+        finally
+        {
+            isSyncingReplaySettingsUi = false;
+        }
+    }
+
+    private void ReplaySettingsToggled(object sender, RoutedEventArgs e)
+    {
+        if (isSyncingReplaySettingsUi
+            || !IsLoaded
+            || ReplayBufferEnabledToggle is null
+            || ScreenshotCopyClipboardToggle is null)
+        {
+            return;
+        }
+
+        PersistReplaySettingsFromUi();
+    }
+
+    private void ReplayComboSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (isSyncingReplaySettingsUi
+            || !IsLoaded
+            || ReplayDurationCombo is null
+            || ReplayMaxMemoryCombo is null)
+        {
+            return;
+        }
+
+        PersistReplaySettingsFromUi();
+    }
+
+    private void PersistReplaySettingsFromUi()
+    {
+        if (ReplayBufferEnabledToggle is null
+            || ReplayDurationCombo is null
+            || ReplayMaxMemoryCombo is null
+            || ScreenshotCopyClipboardToggle is null)
+        {
+            return;
+        }
+
+        var replayEnabled = ReplayBufferEnabledToggle.IsChecked == true;
+        var copyClip = ScreenshotCopyClipboardToggle.IsChecked == true;
+        ReplayBufferEnabledToggle.Content = replayEnabled ? "已开启" : "已关闭";
+        ScreenshotCopyClipboardToggle.Content = copyClip ? "已开启" : "已关闭";
+
+        var durTag = (ReplayDurationCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        var duration = int.TryParse(durTag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedDur)
+            ? ReplaySettingsPolicy.NormalizeReplayDurationSeconds(parsedDur)
+            : ReplaySettingsPolicy.DefaultReplayDurationSeconds;
+
+        var memTag = (ReplayMaxMemoryCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        var memMb = int.TryParse(memTag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMem)
+            ? ReplaySettingsPolicy.NormalizeReplayMaxMemoryMb(parsedMem)
+            : ReplaySettingsPolicy.DefaultReplayMaxMemoryMb;
+
+        try
+        {
+            SaveSettings(settings with
+            {
+                ReplayBufferEnabled = replayEnabled,
+                ReplayDurationSeconds = duration,
+                ReplayMaxMemoryMb = memMb,
+                ScreenshotCopyToClipboard = copyClip,
+            });
+            ShowStatus("已保存即时回放与截图默认配置。");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"保存回放与截图配置失败：{ex.Message}", warning: true);
+        }
+    }
+
+    private void BrowseRecordingDirClicked(object sender, RoutedEventArgs e)
+    {
+        var resolvedDir = ReplaySettingsPolicy.ResolveRecordingOutputDirectory(settings.RecordingOutputDirectory);
+        var initialDir = Directory.Exists(resolvedDir)
+            ? resolvedDir
+            : (Path.GetDirectoryName(resolvedDir) is { Length: > 0 } parent && Directory.Exists(parent)
+                ? parent
+                : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos));
+
+        var dialog = new OpenFolderDialog
+        {
+            Title = "选择回放与录制默认保存目录",
+            InitialDirectory = initialDir,
+            Multiselect = false,
+        };
+        if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FolderName))
+            return;
+
+        if (!ReplaySettingsPolicy.TryNormalizeOutputDirectory(dialog.FolderName, out var normalized, out var error))
+        {
+            ShowStatus(error ?? "所选目录路径无效。", warning: true);
+            return;
+        }
+
+        try
+        {
+            SaveSettings(settings with { RecordingOutputDirectory = normalized });
+            RefreshReplaySettingsUi();
+            ShowStatus($"已更新回放与录制默认目录：{normalized}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"保存输出目录失败：{ex.Message}", warning: true);
+        }
+    }
+
+    private void ResetRecordingDirClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            SaveSettings(settings with { RecordingOutputDirectory = null });
+            RefreshReplaySettingsUi();
+            ShowStatus($"已恢复默认录制目录：{ReplaySettingsPolicy.GetDefaultVideosDirectory()}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"恢复默认目录失败：{ex.Message}", warning: true);
         }
     }
 

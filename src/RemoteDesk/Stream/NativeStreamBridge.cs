@@ -50,9 +50,59 @@ internal struct RdStreamStats
     }
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct RdRecorderEventNative
+{
+    public int EventType;
+    public int ErrorCode;
+    public IntPtr OutputPath;
+    public IntPtr Message;
+    public ulong DurationMs;
+    public ulong FileSizeBytes;
+}
+
+internal sealed record RdRecorderEvent(
+    int EventType,
+    int ErrorCode,
+    string? OutputPath,
+    string? Message,
+    ulong DurationMs,
+    ulong FileSizeBytes);
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RdRecorderStatus
+{
+    public int ReplayEnabled;
+    public int ReplayDurationSec;
+    public int ReplayMaxMemoryMb;
+    public int IsRecording;
+    public int IsExporting;
+    public ulong ReplayBufferedMs;
+    public ulong ReplayMemoryBytes;
+    public ulong RecordingDurationMs;
+    public ulong RecordingBytes;
+}
+
 internal static class NativeStreamBridge
 {
     public const string DllName = "RemoteDesk.StreamCore.dll";
+
+    public const int RecorderEventReplaySaved = 1;
+    public const int RecorderEventRecordingStopped = 2;
+    public const int RecorderEventScreenshotSaved = 3;
+    public const int RecorderEventError = 4;
+
+    public const int RecorderOk = 0;
+    public const int RecorderErrInvalidArg = -1;
+    public const int RecorderErrNotStreaming = -2;
+    public const int RecorderErrNoKeyframe = -3;
+    public const int RecorderErrAlreadyRecording = -4;
+    public const int RecorderErrNotRecording = -5;
+    public const int RecorderErrNoFrame = -6;
+    public const int RecorderErrIo = -7;
+    public const int RecorderErrCodec = -8;
+    public const int RecorderErrBusy = -9;
+    public const int RecorderErrUnsupported = -100;
 
     public const byte BtnActionPress = 0x07;
     public const byte BtnActionRelease = 0x08;
@@ -136,7 +186,201 @@ internal static class NativeStreamBridge
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void StatsCallback(IntPtr statsPtr);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate void RdRecorderEventCallback(IntPtr eventPtr);
+
     private static readonly Lazy<bool> Availability = new(ProbeNativeDll);
+    private static readonly object RecorderCallbackSync = new();
+    private static readonly RdRecorderEventCallback ProcessLifetimeRecorderCallback = OnNativeRecorderEvent;
+    private static Action<RdRecorderEvent>? _recorderEventSink;
+    private static bool _recorderCallbackRegistered;
+    private static bool _recorderEntryPointMissing;
+
+    public static bool IsRecorderSupported => IsAvailable() && !_recorderEntryPointMissing;
+
+    internal static void AttachRecorderEventSink(Action<RdRecorderEvent> sink)
+    {
+        lock (RecorderCallbackSync)
+        {
+            _recorderEventSink = sink;
+            if (!IsAvailable() || _recorderEntryPointMissing || _recorderCallbackRegistered)
+                return;
+
+            try
+            {
+                rd_recorder_set_callback(Marshal.GetFunctionPointerForDelegate(ProcessLifetimeRecorderCallback));
+                _recorderCallbackRegistered = true;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                _recorderEntryPointMissing = true;
+            }
+            catch (DllNotFoundException)
+            {
+                _recorderEntryPointMissing = true;
+            }
+        }
+    }
+
+    internal static void DetachRecorderEventSink(Action<RdRecorderEvent> sink)
+    {
+        lock (RecorderCallbackSync)
+        {
+            if (ReferenceEquals(_recorderEventSink, sink))
+                _recorderEventSink = null;
+        }
+    }
+
+    private static void OnNativeRecorderEvent(IntPtr eventPtr)
+    {
+        if (eventPtr == IntPtr.Zero)
+            return;
+
+        RdRecorderEvent managed;
+        try
+        {
+            var native = Marshal.PtrToStructure<RdRecorderEventNative>(eventPtr);
+            managed = new RdRecorderEvent(
+                native.EventType,
+                native.ErrorCode,
+                native.OutputPath == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(native.OutputPath),
+                native.Message == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(native.Message),
+                native.DurationMs,
+                native.FileSizeBytes);
+        }
+        catch
+        {
+            return;
+        }
+
+        Action<RdRecorderEvent>? sink;
+        lock (RecorderCallbackSync)
+            sink = _recorderEventSink;
+
+        try
+        {
+            sink?.Invoke(managed);
+        }
+        catch
+        {
+        }
+    }
+
+    public static string FormatRecorderError(int errorCode, string? nativeMessage = null)
+    {
+        if (!string.IsNullOrWhiteSpace(nativeMessage))
+            return nativeMessage.Trim();
+
+        return errorCode switch
+        {
+            RecorderOk => "操作成功。",
+            RecorderErrInvalidArg => "输出路径或参数无效。",
+            RecorderErrNotStreaming => "当前串流会话尚未就绪或未开启即时回放缓冲。",
+            RecorderErrNoKeyframe => "回放缓冲区尚未捕获到关键帧，请稍候片刻再试。",
+            RecorderErrAlreadyRecording => "当前已经在录制中。",
+            RecorderErrNotRecording => "当前未在录制。",
+            RecorderErrNoFrame => "尚未收到可截图的视频帧，请稍候再试。",
+            RecorderErrIo => "写入输出文件失败，请检查磁盘空间与目录写入权限。",
+            RecorderErrCodec => "音视频封装或 AAC 转码失败。",
+            RecorderErrBusy => "当前正在导出录制/回放文件，请稍候再试。",
+            RecorderErrUnsupported => "当前 StreamCore 原生库版本较旧，不支持回放、录制或原画截图功能。",
+            _ => $"媒体操作失败（错误码 {errorCode}）。",
+        };
+    }
+
+    public static int SetReplayConfigSafe(bool enabled, int durationSeconds, int maxMemoryMb)
+    {
+        if (!IsAvailable() || _recorderEntryPointMissing)
+            return RecorderErrUnsupported;
+
+        try
+        {
+            return rd_recorder_set_replay_config(enabled ? 1 : 0, durationSeconds, maxMemoryMb);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _recorderEntryPointMissing = true;
+            return RecorderErrUnsupported;
+        }
+        catch (DllNotFoundException)
+        {
+            return RecorderErrUnsupported;
+        }
+    }
+
+    public static int SaveReplaySafe(string outputPath) => InvokeUtf8PathRecorder(outputPath, rd_recorder_save_replay);
+
+    public static int StartRecordingSafe(string outputPath) => InvokeUtf8PathRecorder(outputPath, rd_recorder_start_recording);
+
+    public static int CaptureScreenshotSafe(string outputPath) => InvokeUtf8PathRecorder(outputPath, rd_recorder_capture_screenshot);
+
+    public static int StopRecordingSafe()
+    {
+        if (!IsAvailable() || _recorderEntryPointMissing)
+            return RecorderErrUnsupported;
+
+        try
+        {
+            return rd_recorder_stop_recording();
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _recorderEntryPointMissing = true;
+            return RecorderErrUnsupported;
+        }
+        catch (DllNotFoundException)
+        {
+            return RecorderErrUnsupported;
+        }
+    }
+
+    public static bool TryGetRecorderStatusSafe(out RdRecorderStatus status)
+    {
+        status = default;
+        if (!IsAvailable() || _recorderEntryPointMissing)
+            return false;
+
+        try
+        {
+            return rd_recorder_get_status(out status) == RecorderOk;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _recorderEntryPointMissing = true;
+            return false;
+        }
+        catch (DllNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static int InvokeUtf8PathRecorder(string outputPath, Func<IntPtr, int> nativeCall)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath))
+            return RecorderErrInvalidArg;
+        if (!IsAvailable() || _recorderEntryPointMissing)
+            return RecorderErrUnsupported;
+
+        var pathPtr = Marshal.StringToCoTaskMemUTF8(outputPath);
+        try
+        {
+            return nativeCall(pathPtr);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _recorderEntryPointMissing = true;
+            return RecorderErrUnsupported;
+        }
+        catch (DllNotFoundException)
+        {
+            return RecorderErrUnsupported;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(pathPtr);
+        }
+    }
 
     public static bool IsAvailable() => Availability.Value;
 
@@ -220,6 +464,27 @@ internal static class NativeStreamBridge
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int rd_input_send_hotkey(int hotkeyId);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void rd_recorder_set_callback(IntPtr callback);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int rd_recorder_set_replay_config(int enabled, int durationSec, int maxMemoryMb);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int rd_recorder_save_replay(IntPtr outputPathUtf8);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int rd_recorder_start_recording(IntPtr outputPathUtf8);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int rd_recorder_stop_recording();
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int rd_recorder_capture_screenshot(IntPtr outputPathUtf8);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int rd_recorder_get_status(out RdRecorderStatus outStatus);
 }
 
 internal sealed class NativeStreamSession : IDisposable
@@ -234,12 +499,14 @@ internal sealed class NativeStreamSession : IDisposable
     private NativeStreamBridge.DisconnectedCallback? _disconnectedCb;
     private NativeStreamBridge.ConnectionStatusCallback? _statusCb;
     private NativeStreamBridge.StatsCallback? _statsCb;
+    private Action<RdRecorderEvent>? _recorderSink;
 
     public event Action<int, string>? StageChanged;
     public event Action? Connected;
     public event Action<int, string>? Disconnected;
     public event Action<bool>? ConnectionQualityChanged;
     public event Action<RdStreamStats>? StatsUpdated;
+    public event Action<RdRecorderEvent>? RecorderEvent;
 
     public void Start(
         IntPtr hwnd,
@@ -334,6 +601,9 @@ internal sealed class NativeStreamSession : IDisposable
                     _started = false;
                 throw new InvalidOperationException($"启动原生串流核心失败（错误码 {rc}）。");
             }
+
+            _recorderSink = evt => RecorderEvent?.Invoke(evt);
+            NativeStreamBridge.AttachRecorderEventSink(_recorderSink);
         }
         finally
         {
@@ -427,17 +697,68 @@ internal sealed class NativeStreamSession : IDisposable
             NativeStreamBridge.rd_input_send_hotkey(hotkeyId);
     }
 
+    public int SetReplayConfig(bool enabled, int durationSeconds, int maxMemoryMb)
+    {
+        if (_disposed)
+            return NativeStreamBridge.RecorderErrNotStreaming;
+        return NativeStreamBridge.SetReplayConfigSafe(enabled, durationSeconds, maxMemoryMb);
+    }
+
+    public int SaveReplay(string outputPath)
+    {
+        if (_disposed || !_started)
+            return NativeStreamBridge.RecorderErrNotStreaming;
+        return NativeStreamBridge.SaveReplaySafe(outputPath);
+    }
+
+    public int StartRecording(string outputPath)
+    {
+        if (_disposed || !_started)
+            return NativeStreamBridge.RecorderErrNotStreaming;
+        return NativeStreamBridge.StartRecordingSafe(outputPath);
+    }
+
+    public int StopRecording()
+    {
+        if (_disposed)
+            return NativeStreamBridge.RecorderErrNotRecording;
+        return NativeStreamBridge.StopRecordingSafe();
+    }
+
+    public int CaptureScreenshot(string outputPath)
+    {
+        if (_disposed || !_started)
+            return NativeStreamBridge.RecorderErrNotStreaming;
+        return NativeStreamBridge.CaptureScreenshotSafe(outputPath);
+    }
+
+    public bool TryGetRecorderStatus(out RdRecorderStatus status)
+    {
+        if (_disposed)
+        {
+            status = default;
+            return false;
+        }
+        return NativeStreamBridge.TryGetRecorderStatusSafe(out status);
+    }
+
     /// <summary>
     /// Stops native streaming threads. Never call synchronously from inside a native callback.
     /// </summary>
     public void Stop()
     {
+        Action<RdRecorderEvent>? sinkToDetach;
         lock (_stateLock)
         {
             if (!_started)
                 return;
             _started = false;
+            sinkToDetach = _recorderSink;
+            _recorderSink = null;
         }
+
+        if (sinkToDetach is not null)
+            NativeStreamBridge.DetachRecorderEventSink(sinkToDetach);
 
         if (NativeStreamBridge.IsAvailable())
             NativeStreamBridge.rd_stream_stop();
