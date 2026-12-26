@@ -67,6 +67,8 @@ if(WIN32)
     # 4. RemoteDesk.StreamCore.dll
     add_library(RemoteDesk.StreamCore SHARED
         stream_core_api.h
+        replay_recorder.h
+        replay_recorder.cpp
         d3d11_mf_video.h
         d3d11_mf_video.cpp
         opus_wasapi_audio.h
@@ -90,6 +92,7 @@ if(WIN32)
         d3dcompiler
         mfplat
         mfuuid
+        windowscodecs
         ole32
         oleaut32
         ws2_32
@@ -99,6 +102,33 @@ if(WIN32)
     set_target_properties(RemoteDesk.StreamCore PROPERTIES
         OUTPUT_NAME "RemoteDesk.StreamCore"
         PREFIX ""
+    )
+
+    add_executable(replay_recorder_test
+        replay_recorder_test.cpp
+        replay_recorder.h
+        replay_recorder.cpp
+    )
+    target_include_directories(replay_recorder_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${ML_DIR}/src"
+    )
+    target_compile_definitions(replay_recorder_test PRIVATE
+        RD_STREAMCORE_EXPORTS
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(replay_recorder_test PRIVATE /utf-8 /W3)
+    endif()
+    target_link_libraries(replay_recorder_test PRIVATE
+        opus
+        mfplat
+        mfuuid
+        mfreadwrite
+        windowscodecs
+        ole32
     )
 elseif(ANDROID)
     find_package(Threads REQUIRED)
@@ -126,6 +156,8 @@ elseif(ANDROID)
     # 4. libRemoteDesk.StreamCore.so (includes JNI bridge for StreamCoreNative & EasyTierNative)
     add_library(RemoteDesk.StreamCore SHARED
         stream_core_api.h
+        replay_recorder.h
+        replay_recorder.cpp
         android_video_decoder.h
         android_video_decoder.cpp
         android_audio_aaudio.h
@@ -183,6 +215,8 @@ elseif(UNIX AND NOT APPLE)
     # 4. libRemoteDesk.StreamCore.so
     add_library(RemoteDesk.StreamCore SHARED
         stream_core_api.h
+        replay_recorder.h
+        replay_recorder.cpp
         linux_video_decoder.h
         linux_video_decoder.cpp
         linux_audio_pulse.h
@@ -243,6 +277,8 @@ elseif(APPLE)
     # 4. libRemoteDesk.StreamCore.dylib
     add_library(RemoteDesk.StreamCore SHARED
         stream_core_api.h
+        replay_recorder.h
+        replay_recorder.cpp
         apple_video_decoder.h
         apple_video_decoder.mm
         apple_audio_coreaudio.h

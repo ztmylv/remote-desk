@@ -236,6 +236,7 @@ CORE_CXX_FLAGS="${COMMON_ARCH_FLAGS} -std=c++17 -fvisibility-inlines-hidden -Wal
 CMDS=(
     "'${CLANGXX_BIN}' ${CORE_CXX_FLAGS} -ObjC++ -fobjc-arc ${CORE_INCLUDES} -c '${SRC_DIR}/apple_video_decoder.mm' -o '${CORE_OBJ_DIR}/apple_video_decoder.o'"
     "'${CLANGXX_BIN}' ${CORE_CXX_FLAGS} -ObjC++ -fobjc-arc ${CORE_INCLUDES} -c '${SRC_DIR}/apple_audio_coreaudio.mm' -o '${CORE_OBJ_DIR}/apple_audio_coreaudio.o'"
+    "'${CLANGXX_BIN}' ${CORE_CXX_FLAGS} ${CORE_INCLUDES} -c '${SRC_DIR}/replay_recorder.cpp' -o '${CORE_OBJ_DIR}/replay_recorder.o'"
     "'${CLANGXX_BIN}' ${CORE_CXX_FLAGS} ${CORE_INCLUDES} -c '${SRC_DIR}/stream_core.cpp' -o '${CORE_OBJ_DIR}/stream_core.o'"
 )
 compile_parallel "${CMDS[@]}"
@@ -244,6 +245,7 @@ echo "=== Archiving ${OUT_LIB} ==="
 rm -f "${OUT_LIB}"
 "${LIBTOOL_BIN}" -static -o "${OUT_LIB}" \
     "${CORE_OBJ_DIR}/stream_core.o" \
+    "${CORE_OBJ_DIR}/replay_recorder.o" \
     "${CORE_OBJ_DIR}/apple_video_decoder.o" \
     "${CORE_OBJ_DIR}/apple_audio_coreaudio.o" \
     "${ADIR}/libmoonlight_core.a" \
@@ -280,6 +282,13 @@ REQUIRED_SYMBOLS=(
     _rd_stream_set_frame_callback
     _rd_stream_copy_latest_frame
     _rd_stream_acquire_latest_pixel_buffer
+    _rd_recorder_set_callback
+    _rd_recorder_set_replay_config
+    _rd_recorder_save_replay
+    _rd_recorder_start_recording
+    _rd_recorder_stop_recording
+    _rd_recorder_capture_screenshot
+    _rd_recorder_get_status
 )
 
 for sym in "${REQUIRED_SYMBOLS[@]}"; do

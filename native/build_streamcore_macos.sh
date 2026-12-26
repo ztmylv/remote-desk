@@ -224,6 +224,7 @@ build_arch() {
     CMDS=(
         "clang++ ${CORE_CXX_FLAGS} -ObjC++ -fobjc-arc ${CORE_INCLUDES} -c '${SRC_DIR}/apple_video_decoder.mm' -o '${CORE_OBJ_DIR}/apple_video_decoder.o'"
         "clang++ ${CORE_CXX_FLAGS} -ObjC++ -fobjc-arc ${CORE_INCLUDES} -c '${SRC_DIR}/apple_audio_coreaudio.mm' -o '${CORE_OBJ_DIR}/apple_audio_coreaudio.o'"
+        "clang++ ${CORE_CXX_FLAGS} ${CORE_INCLUDES} -c '${SRC_DIR}/replay_recorder.cpp' -o '${CORE_OBJ_DIR}/replay_recorder.o'"
         "clang++ ${CORE_CXX_FLAGS} ${CORE_INCLUDES} -c '${SRC_DIR}/stream_core.cpp' -o '${CORE_OBJ_DIR}/stream_core.o'"
     )
     compile_parallel "${CMDS[@]}"
@@ -237,6 +238,7 @@ build_arch() {
         -install_name "@rpath/libRemoteDesk.StreamCore.dylib" \
         -Wl,-exported_symbol,_rd_\* \
         "${CORE_OBJ_DIR}/stream_core.o" \
+        "${CORE_OBJ_DIR}/replay_recorder.o" \
         "${CORE_OBJ_DIR}/apple_video_decoder.o" \
         "${CORE_OBJ_DIR}/apple_audio_coreaudio.o" \
         "${ADIR}/libmoonlight_core.a" \

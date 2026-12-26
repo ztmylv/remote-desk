@@ -45,6 +45,13 @@ int main(int argc, char** argv) {
         { "rd_input_send_hotkey", nullptr },
         { "rd_stream_set_frame_callback", nullptr },
         { "rd_stream_copy_latest_frame", nullptr },
+        { "rd_recorder_set_callback", nullptr },
+        { "rd_recorder_set_replay_config", nullptr },
+        { "rd_recorder_save_replay", nullptr },
+        { "rd_recorder_start_recording", nullptr },
+        { "rd_recorder_stop_recording", nullptr },
+        { "rd_recorder_capture_screenshot", nullptr },
+        { "rd_recorder_get_status", nullptr },
     };
 
     for (SymbolCheck& check : checks) {
@@ -62,11 +69,13 @@ int main(int argc, char** argv) {
     using StopFn = void (*)(void);
     using SetFrameCallbackFn = void (*)(RdFrameReadyCallback);
     using CopyLatestFrameFn = int (*)(uint64_t, uint8_t*, int, RdVideoFrameInfo*);
+    using GetRecorderStatusFn = int (*)(RdRecorderStatus*);
 
     auto queryCodecs = reinterpret_cast<QueryCodecsFn>(checks[0].ptr);
     auto streamStop = reinterpret_cast<StopFn>(checks[2].ptr);
     auto setFrameCallback = reinterpret_cast<SetFrameCallbackFn>(checks[14].ptr);
     auto copyLatestFrame = reinterpret_cast<CopyLatestFrameFn>(checks[15].ptr);
+    auto getRecorderStatus = reinterpret_cast<GetRecorderStatusFn>(checks[22].ptr);
 
     const uint32_t codecs = queryCodecs();
     std::printf("Supported codec mask: 0x%04x\n", codecs);
@@ -85,10 +94,18 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    RdRecorderStatus recStatus{};
+    std::memset(&recStatus, 0, sizeof(recStatus));
+    if (getRecorderStatus(&recStatus) != RD_RECORDER_OK || recStatus.is_recording != 0) {
+        std::fprintf(stderr, "FAIL: unexpected initial rd_recorder_get_status state\n");
+        dlclose(handle);
+        return 1;
+    }
+
     setFrameCallback(nullptr);
     streamStop();
 
     dlclose(handle);
-    std::printf("PASS: verified 16 rd_* exports, H.264 support (0x%04x), idle frame copy == 0, and clean stop.\n", codecs);
+    std::printf("PASS: verified 23 rd_* exports, H.264 support (0x%04x), idle frame copy == 0, recorder status OK, and clean stop.\n", codecs);
     return 0;
 }

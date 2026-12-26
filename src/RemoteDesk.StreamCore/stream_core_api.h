@@ -152,6 +152,55 @@ RD_API int RD_CALL rd_stream_copy_latest_frame(uint64_t last_seen_frame_index, u
 RD_API int RD_CALL rd_stream_acquire_latest_pixel_buffer(uint64_t last_seen_frame_index, void** out_pixel_buffer, RdVideoFrameInfo* out_info);
 #endif
 
+// Recorder / Instant Replay / Screenshot event types
+#define RD_RECORDER_EVENT_REPLAY_SAVED       1
+#define RD_RECORDER_EVENT_RECORDING_STOPPED  2
+#define RD_RECORDER_EVENT_SCREENSHOT_SAVED   3
+#define RD_RECORDER_EVENT_ERROR              4
+
+// Recorder return / error codes
+#define RD_RECORDER_OK                       0
+#define RD_RECORDER_ERR_INVALID_ARG         -1
+#define RD_RECORDER_ERR_NOT_STREAMING       -2
+#define RD_RECORDER_ERR_NO_KEYFRAME         -3
+#define RD_RECORDER_ERR_ALREADY_RECORDING   -4
+#define RD_RECORDER_ERR_NOT_RECORDING       -5
+#define RD_RECORDER_ERR_NO_FRAME            -6
+#define RD_RECORDER_ERR_IO                  -7
+#define RD_RECORDER_ERR_CODEC               -8
+#define RD_RECORDER_ERR_BUSY                -9
+
+typedef struct _RdRecorderEvent {
+    int event_type;           // RD_RECORDER_EVENT_*
+    int error_code;           // RD_RECORDER_OK (0) on success, RD_RECORDER_ERR_* on failure
+    const char* output_path;  // UTF-8 destination file path (valid for duration of callback)
+    const char* message;      // Optional UTF-8 status/error detail (valid for duration of callback)
+    uint64_t duration_ms;     // Media duration in ms (0 for screenshots)
+    uint64_t file_size_bytes; // Final output file size in bytes
+} RdRecorderEvent;
+
+typedef void (RD_CALL *RdRecorderEventCallback)(const RdRecorderEvent* event);
+
+typedef struct _RdRecorderStatus {
+    int replay_enabled;             // 1 if instant replay ring buffer is enabled
+    int replay_duration_sec;        // Configured replay window in seconds (e.g. 30 / 60 / 120)
+    int replay_max_memory_mb;       // Configured ring buffer memory cap in MB
+    int is_recording;               // 1 if manual long recording is active
+    int is_exporting;               // 1 if async replay/recording/screenshot export is running
+    uint64_t replay_buffered_ms;    // Buffered replay span in ms (from oldest keyframe to latest)
+    uint64_t replay_memory_bytes;   // Current ring buffer memory usage in bytes
+    uint64_t recording_duration_ms; // Active manual recording elapsed duration in ms
+    uint64_t recording_bytes;       // Active manual recording captured payload bytes
+} RdRecorderStatus;
+
+RD_API void RD_CALL rd_recorder_set_callback(RdRecorderEventCallback callback);
+RD_API int RD_CALL rd_recorder_set_replay_config(int enabled, int duration_sec, int max_memory_mb);
+RD_API int RD_CALL rd_recorder_save_replay(const char* output_path);
+RD_API int RD_CALL rd_recorder_start_recording(const char* output_path);
+RD_API int RD_CALL rd_recorder_stop_recording(void);
+RD_API int RD_CALL rd_recorder_capture_screenshot(const char* output_path);
+RD_API int RD_CALL rd_recorder_get_status(RdRecorderStatus* out_status);
+
 #ifdef __cplusplus
 }
 #endif

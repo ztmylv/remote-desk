@@ -16,3 +16,4 @@ int RdVideoSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 void RdVideoResize(int width, int height);
 void RdVideoSetSharpening(int sharpeningPercent);
 void RdVideoGetSnapshot(RdStreamStats* outStats);
+int RdVideoCopyLatestFrame(uint64_t lastSeenFrameIndex, uint8_t* dstBgra, int dstCapacityBytes, RdVideoFrameInfo* outInfo);

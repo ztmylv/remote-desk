@@ -261,6 +261,24 @@ struct VideoState {
     UINT cpuUploadH = 0;
     std::vector<uint8_t> cpuUploadBuffer;
 
+    // Latest decoded native-resolution surface for original-quality screenshots
+    ComPtr<ID3D11Texture2D> snapshotSrcTex;
+    DXGI_FORMAT snapshotSrcFmt = DXGI_FORMAT_UNKNOWN;
+    UINT snapshotSrcW = 0;
+    UINT snapshotSrcH = 0;
+    RECT snapshotVisible{ 0, 0, 0, 0 };
+    int snapshotColorSpace = COLORSPACE_REC_709;
+    bool snapshotFullRange = true;
+    bool snapshotHdrActive = false;
+    uint64_t latestFrameIndex = 0;
+
+    // On-demand native-resolution BGRA capture target + CPU staging texture
+    ComPtr<ID3D11Texture2D> snapshotRtTex;
+    ComPtr<ID3D11RenderTargetView> snapshotRtv;
+    ComPtr<ID3D11Texture2D> snapshotCpuTex;
+    UINT snapshotOutW = 0;
+    UINT snapshotOutH = 0;
+
     ComPtr<IMFDXGIDeviceManager> dxgiManager;
     UINT dxgiResetToken = 0;
     ComPtr<IMFTransform> decoder;
@@ -1069,6 +1087,245 @@ void ApplyPendingResizeLocked(VideoState& s) {
     CreateBackBufferAndVp(s);
 }
 
+void UpdateSnapshotSurfaceLocked(VideoState& s, ID3D11Texture2D* srcTex, const D3D11_TEXTURE2D_DESC& srcDesc, UINT subresourceIdx) {
+    if (!srcTex || !s.d3dDevice || !s.d3dContext) {
+        return;
+    }
+    const LONG visW = s.visible.right - s.visible.left;
+    const LONG visH = s.visible.bottom - s.visible.top;
+    if (visW <= 0 || visH <= 0) {
+        return;
+    }
+
+    if (!s.snapshotSrcTex ||
+        s.snapshotSrcFmt != srcDesc.Format ||
+        s.snapshotSrcW != srcDesc.Width ||
+        s.snapshotSrcH != srcDesc.Height) {
+        s.snapshotSrcTex.Reset();
+        s.snapshotSrcFmt = DXGI_FORMAT_UNKNOWN;
+        s.snapshotSrcW = 0;
+        s.snapshotSrcH = 0;
+
+        auto tryCreate = [&](UINT bindFlags) -> bool {
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width = srcDesc.Width;
+            td.Height = srcDesc.Height;
+            td.MipLevels = 1;
+            td.ArraySize = 1;
+            td.Format = srcDesc.Format;
+            td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            td.BindFlags = bindFlags;
+            return SUCCEEDED(s.d3dDevice->CreateTexture2D(&td, nullptr, &s.snapshotSrcTex));
+        };
+
+        if (!tryCreate(D3D11_BIND_SHADER_RESOURCE) && !tryCreate(0)) {
+            return;
+        }
+        s.snapshotSrcFmt = srcDesc.Format;
+        s.snapshotSrcW = srcDesc.Width;
+        s.snapshotSrcH = srcDesc.Height;
+    }
+
+    s.d3dContext->CopySubresourceRegion(s.snapshotSrcTex.Get(), 0, 0, 0, 0, srcTex, subresourceIdx, nullptr);
+    s.snapshotVisible = s.visible;
+    s.snapshotColorSpace = s.activeColorSpace;
+    s.snapshotFullRange = s.fullColorRange;
+    s.snapshotHdrActive = s.hdrActive;
+    ++s.latestFrameIndex;
+}
+
+bool CaptureSnapshotBgraLocked(VideoState& s, uint8_t* dstBgra, int dstStride) {
+    if (!s.d3dDevice || !s.d3dContext || !s.snapshotSrcTex || !dstBgra) {
+        return false;
+    }
+    const LONG visW = s.snapshotVisible.right - s.snapshotVisible.left;
+    const LONG visH = s.snapshotVisible.bottom - s.snapshotVisible.top;
+    if (visW <= 0 || visH <= 0 || dstStride < visW * 4) {
+        return false;
+    }
+
+    const UINT outW = static_cast<UINT>(visW);
+    const UINT outH = static_cast<UINT>(visH);
+
+    if (!s.snapshotRtTex || !s.snapshotRtv || !s.snapshotCpuTex ||
+        s.snapshotOutW != outW || s.snapshotOutH != outH) {
+        s.snapshotCpuTex.Reset();
+        s.snapshotRtv.Reset();
+        s.snapshotRtTex.Reset();
+        s.snapshotOutW = 0;
+        s.snapshotOutH = 0;
+
+        D3D11_TEXTURE2D_DESC rtDesc{};
+        rtDesc.Width = outW;
+        rtDesc.Height = outH;
+        rtDesc.MipLevels = 1;
+        rtDesc.ArraySize = 1;
+        rtDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        rtDesc.SampleDesc.Count = 1;
+        rtDesc.Usage = D3D11_USAGE_DEFAULT;
+        rtDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (FAILED(s.d3dDevice->CreateTexture2D(&rtDesc, nullptr, &s.snapshotRtTex)) ||
+            FAILED(s.d3dDevice->CreateRenderTargetView(s.snapshotRtTex.Get(), nullptr, &s.snapshotRtv))) {
+            s.snapshotRtTex.Reset();
+            s.snapshotRtv.Reset();
+            return false;
+        }
+
+        D3D11_TEXTURE2D_DESC cpuDesc = rtDesc;
+        cpuDesc.Usage = D3D11_USAGE_STAGING;
+        cpuDesc.BindFlags = 0;
+        cpuDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(s.d3dDevice->CreateTexture2D(&cpuDesc, nullptr, &s.snapshotCpuTex))) {
+            s.snapshotRtTex.Reset();
+            s.snapshotRtv.Reset();
+            return false;
+        }
+
+        s.snapshotOutW = outW;
+        s.snapshotOutH = outH;
+    }
+
+    bool converted = false;
+
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    s.snapshotSrcTex->GetDesc(&srcDesc);
+
+    if (s.shaderReady && s.vs && s.ps && s.linearSampler && s.psConstBuf &&
+        (srcDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
+        int formatMode = 0;
+        DXGI_FORMAT srvYFmt = DXGI_FORMAT_UNKNOWN;
+        DXGI_FORMAT srvUVFmt = DXGI_FORMAT_UNKNOWN;
+        bool is10Bit = false;
+        if (GetShaderFormatInfo(srcDesc.Format, formatMode, srvYFmt, srvUVFmt, is10Bit)) {
+            ComPtr<ID3D11ShaderResourceView> srvY;
+            ComPtr<ID3D11ShaderResourceView> srvUV;
+
+            D3D11_SHADER_RESOURCE_VIEW_DESC yDesc{};
+            yDesc.Format = srvYFmt;
+            yDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            yDesc.Texture2D.MostDetailedMip = 0;
+            yDesc.Texture2D.MipLevels = 1;
+            bool srvsOk = SUCCEEDED(s.d3dDevice->CreateShaderResourceView(s.snapshotSrcTex.Get(), &yDesc, &srvY));
+            if (srvsOk && srvUVFmt != DXGI_FORMAT_UNKNOWN) {
+                D3D11_SHADER_RESOURCE_VIEW_DESC uvDesc{};
+                uvDesc.Format = srvUVFmt;
+                uvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                uvDesc.Texture2D.MostDetailedMip = 0;
+                uvDesc.Texture2D.MipLevels = 1;
+                srvsOk = SUCCEEDED(s.d3dDevice->CreateShaderResourceView(s.snapshotSrcTex.Get(), &uvDesc, &srvUV));
+            }
+
+            if (srvsOk) {
+                ID3D11RenderTargetView* rtv = s.snapshotRtv.Get();
+                s.d3dContext->OMSetRenderTargets(1, &rtv, nullptr);
+
+                D3D11_VIEWPORT vp{};
+                vp.TopLeftX = 0.0f;
+                vp.TopLeftY = 0.0f;
+                vp.Width = static_cast<FLOAT>(outW);
+                vp.Height = static_cast<FLOAT>(outH);
+                vp.MinDepth = 0.0f;
+                vp.MaxDepth = 1.0f;
+                s.d3dContext->RSSetViewports(1, &vp);
+
+                ShaderParamsCB cb{};
+                cb.invTexW = 1.0f / static_cast<float>((std::max)(1u, srcDesc.Width));
+                cb.invTexH = 1.0f / static_cast<float>((std::max)(1u, srcDesc.Height));
+                cb.texOriginX = s.snapshotVisible.left * cb.invTexW;
+                cb.texOriginY = s.snapshotVisible.top * cb.invTexH;
+                cb.texScaleX = static_cast<float>(outW) * cb.invTexW;
+                cb.texScaleY = static_cast<float>(outH) * cb.invTexH;
+                cb.formatMode = formatMode;
+                cb.fullRange = s.snapshotFullRange ? 1 : 0;
+                cb.colorSpace = s.snapshotHdrActive ? COLORSPACE_REC_2020 : s.snapshotColorSpace;
+                cb.hdrMode = s.snapshotHdrActive ? 2 : 0; // Always tonemap HDR10 to SDR sRGB for 8-bit PNG
+                cb.sharpness = 0.0f; // Original-quality screenshot without artificial sharpening
+                cb.is10Bit = is10Bit ? 1.0f : 0.0f;
+                s.d3dContext->UpdateSubresource(s.psConstBuf.Get(), 0, nullptr, &cb, 0, 0);
+
+                ID3D11ShaderResourceView* srvs[2] = { srvY.Get(), srvUV.Get() };
+                ID3D11SamplerState* samplers[1] = { s.linearSampler.Get() };
+                ID3D11Buffer* cbs[1] = { s.psConstBuf.Get() };
+
+                s.d3dContext->IASetInputLayout(nullptr);
+                s.d3dContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                s.d3dContext->VSSetShader(s.vs.Get(), nullptr, 0);
+                s.d3dContext->PSSetShader(s.ps.Get(), nullptr, 0);
+                s.d3dContext->PSSetConstantBuffers(0, 1, cbs);
+                s.d3dContext->PSSetShaderResources(0, 2, srvs);
+                s.d3dContext->PSSetSamplers(0, 1, samplers);
+
+                s.d3dContext->Draw(3, 0);
+
+                ID3D11ShaderResourceView* nullSrvs[2] = { nullptr, nullptr };
+                s.d3dContext->PSSetShaderResources(0, 2, nullSrvs);
+                s.d3dContext->OMSetRenderTargets(0, nullptr, nullptr);
+                converted = true;
+            }
+        }
+    }
+
+    if (!converted && s.videoDevice && s.videoContext) {
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
+        desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        desc.InputWidth = srcDesc.Width;
+        desc.InputHeight = srcDesc.Height;
+        desc.OutputWidth = outW;
+        desc.OutputHeight = outH;
+        desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+
+        ComPtr<ID3D11VideoProcessorEnumerator> snapVpEnum;
+        ComPtr<ID3D11VideoProcessor> snapVp;
+        if (SUCCEEDED(s.videoDevice->CreateVideoProcessorEnumerator(&desc, &snapVpEnum)) &&
+            SUCCEEDED(s.videoDevice->CreateVideoProcessor(snapVpEnum.Get(), 0, &snapVp))) {
+            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inDesc{};
+            inDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+            ComPtr<ID3D11VideoProcessorInputView> inView;
+
+            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outDesc{};
+            outDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+            ComPtr<ID3D11VideoProcessorOutputView> outView;
+
+            if (SUCCEEDED(s.videoDevice->CreateVideoProcessorInputView(s.snapshotSrcTex.Get(), snapVpEnum.Get(), &inDesc, &inView)) &&
+                SUCCEEDED(s.videoDevice->CreateVideoProcessorOutputView(s.snapshotRtTex.Get(), snapVpEnum.Get(), &outDesc, &outView))) {
+                RECT dstRect{ 0, 0, static_cast<LONG>(outW), static_cast<LONG>(outH) };
+                s.videoContext->VideoProcessorSetStreamAutoProcessingMode(snapVp.Get(), 0, FALSE);
+                s.videoContext->VideoProcessorSetStreamSourceRect(snapVp.Get(), 0, TRUE, &s.snapshotVisible);
+                s.videoContext->VideoProcessorSetStreamDestRect(snapVp.Get(), 0, TRUE, &dstRect);
+                s.videoContext->VideoProcessorSetOutputTargetRect(snapVp.Get(), TRUE, &dstRect);
+
+                D3D11_VIDEO_PROCESSOR_STREAM stream{};
+                stream.Enable = TRUE;
+                stream.pInputSurface = inView.Get();
+                converted = SUCCEEDED(s.videoContext->VideoProcessorBlt(snapVp.Get(), outView.Get(), 0, 1, &stream));
+            }
+        }
+    }
+
+    if (!converted) {
+        return false;
+    }
+
+    s.d3dContext->CopyResource(s.snapshotCpuTex.Get(), s.snapshotRtTex.Get());
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(s.d3dContext->Map(s.snapshotCpuTex.Get(), 0, D3D11_MAP_READ, 0, &mapped)) || !mapped.pData) {
+        return false;
+    }
+
+    const size_t rowBytes = static_cast<size_t>(outW) * 4;
+    const uint8_t* srcPtr = static_cast<const uint8_t*>(mapped.pData);
+    for (UINT y = 0; y < outH; ++y) {
+        std::memcpy(
+            dstBgra + static_cast<size_t>(y) * static_cast<size_t>(dstStride),
+            srcPtr + static_cast<size_t>(y) * static_cast<size_t>(mapped.RowPitch),
+            rowBytes);
+    }
+    s.d3dContext->Unmap(s.snapshotCpuTex.Get(), 0);
+    return true;
+}
+
 bool RenderTextureToSwapChain(VideoState& s, ID3D11Texture2D* srcTex, UINT subresourceIdx) {
     if (!srcTex) {
         return false;
@@ -1081,10 +1338,12 @@ bool RenderTextureToSwapChain(VideoState& s, ID3D11Texture2D* srcTex, UINT subre
     if (s.visible.right > static_cast<LONG>(srcDesc.Width) ||
         s.visible.bottom > static_cast<LONG>(srcDesc.Height)) return false;
 
-    if (RenderWithShader(s, srcTex, srcDesc, subresourceIdx)) {
-        return true;
+    const bool rendered = RenderWithShader(s, srcTex, srcDesc, subresourceIdx) ||
+                          RenderWithVideoProcessor(s, srcTex, subresourceIdx);
+    if (rendered) {
+        UpdateSnapshotSurfaceLocked(s, srcTex, srcDesc, subresourceIdx);
     }
-    return RenderWithVideoProcessor(s, srcTex, subresourceIdx);
+    return rendered;
 }
 
 void GetCpuUploadLayout(const GUID& subtype, UINT texW, UINT texH, DXGI_FORMAT& outFmt, size_t& outTightRow, UINT& outTotalRows) {
@@ -1288,6 +1547,16 @@ void RdVideoCleanupLocked(VideoState& s) {
     s.cpuUploadFmt = DXGI_FORMAT_UNKNOWN;
     s.cpuUploadW = 0;
     s.cpuUploadH = 0;
+    s.snapshotCpuTex.Reset();
+    s.snapshotRtv.Reset();
+    s.snapshotRtTex.Reset();
+    s.snapshotSrcTex.Reset();
+    s.snapshotSrcFmt = DXGI_FORMAT_UNKNOWN;
+    s.snapshotSrcW = 0;
+    s.snapshotSrcH = 0;
+    s.snapshotOutW = 0;
+    s.snapshotOutH = 0;
+    s.latestFrameIndex = 0;
     s.videoProcessor.Reset();
     s.vpEnum.Reset();
     s.videoContext.Reset();
@@ -1590,4 +1859,33 @@ void RdVideoGetSnapshot(RdStreamStats* outStats) {
     outStats->active_full_range = g_video.fullColorRange ? 1 : 0;
     outStats->active_hdr = g_video.hdrActive ? 1 : 0;
     outStats->renderer_shader = g_video.usingShaderRenderer ? 1 : 0;
+}
+
+int RdVideoCopyLatestFrame(uint64_t lastSeenFrameIndex, uint8_t* dstBgra, int dstCapacityBytes, RdVideoFrameInfo* outInfo) {
+    std::lock_guard<std::mutex> lock(g_videoMutex);
+    const int width = static_cast<int>(g_video.snapshotVisible.right - g_video.snapshotVisible.left);
+    const int height = static_cast<int>(g_video.snapshotVisible.bottom - g_video.snapshotVisible.top);
+    const int stride = width > 0 ? width * 4 : 0;
+
+    if (outInfo) {
+        outInfo->width = width > 0 ? width : 0;
+        outInfo->height = height > 0 ? height : 0;
+        outInfo->stride = stride;
+        outInfo->frame_index = g_video.latestFrameIndex;
+    }
+
+    if (g_video.latestFrameIndex == 0 ||
+        g_video.latestFrameIndex <= lastSeenFrameIndex ||
+        width <= 0 ||
+        height <= 0 ||
+        !g_video.snapshotSrcTex) {
+        return 0;
+    }
+
+    const int64_t requiredBytes64 = static_cast<int64_t>(stride) * static_cast<int64_t>(height);
+    if (!dstBgra || dstCapacityBytes <= 0 || static_cast<int64_t>(dstCapacityBytes) < requiredBytes64) {
+        return -1;
+    }
+
+    return CaptureSnapshotBgraLocked(g_video, dstBgra, stride) ? 1 : 0;
 }

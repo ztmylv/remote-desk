@@ -1,4 +1,5 @@
 #include "stream_core_api.h"
+#include "replay_recorder.h"
 #ifdef _WIN32
 #include "d3d11_mf_video.h"
 #include "opus_wasapi_audio.h"
@@ -135,12 +136,27 @@ void StopStreamLocked(std::unique_lock<std::mutex>& lock) {
     if (needLiStop) {
         LiStopConnection();
     }
+    RdRecorderOnStreamStopped();
 
     lock.lock();
     g_callbacks = RdStreamCallbacks{};
 }
 
+void RequestKeyframeForRecorder() {
+    rd_stream_request_keyframe();
+}
+
+void EnsureRecorderHooksWired() {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        RdRecorderSetKeyframeRequester(&RequestKeyframeForRecorder);
+        RdRecorderSetFrameProvider(&RdVideoCopyLatestFrame);
+    });
+}
+
 int VideoSetupCallback(int videoFormat, int width, int height, int redrawRate, void* /*context*/, int /*drFlags*/) {
+    EnsureRecorderHooksWired();
+    RdRecorderOnVideoSetup(videoFormat, width, height, redrawRate, g_fullColorRange);
     return RdVideoSetup(
         videoFormat,
         width,
@@ -159,6 +175,7 @@ void VideoStartCallback() {
 }
 
 void VideoStopCallback() {
+    RdRecorderOnStreamStopped();
     RdVideoStop();
 }
 
@@ -167,10 +184,12 @@ void VideoCleanupCallback() {
 }
 
 int VideoSubmitDecodeUnitCallback(PDECODE_UNIT decodeUnit) {
+    RdRecorderOnVideoUnit(decodeUnit);
     return RdVideoSubmitDecodeUnit(decodeUnit);
 }
 
 int AudioInitCallback(int audioConfiguration, const POPUS_MULTISTREAM_CONFIGURATION opusConfig, void* /*context*/, int /*arFlags*/) {
+    RdRecorderOnAudioInit(audioConfiguration, opusConfig);
     return RdAudioInit(audioConfiguration, opusConfig);
 }
 
@@ -187,6 +206,7 @@ void AudioCleanupCallback() {
 }
 
 void AudioDecodeAndPlayCallback(char* sampleData, int sampleLength) {
+    RdRecorderOnAudioPacket(sampleData, sampleLength);
     RdAudioDecodeAndPlay(sampleData, sampleLength);
 }
 
@@ -628,15 +648,7 @@ void RD_CALL rd_stream_set_frame_callback(RdFrameReadyCallback callback) {
 }
 
 int RD_CALL rd_stream_copy_latest_frame(uint64_t last_seen_frame_index, uint8_t* dst_bgra, int dst_capacity_bytes, RdVideoFrameInfo* out_info) {
-#ifdef _WIN32
-    (void)last_seen_frame_index;
-    (void)dst_bgra;
-    (void)dst_capacity_bytes;
-    (void)out_info;
-    return 0;
-#else
     return RdVideoCopyLatestFrame(last_seen_frame_index, dst_bgra, dst_capacity_bytes, out_info);
-#endif
 }
 
 #ifdef __APPLE__
@@ -644,3 +656,35 @@ RD_API int RD_CALL rd_stream_acquire_latest_pixel_buffer(uint64_t last_seen_fram
     return RdVideoAcquireLatestPixelBuffer(last_seen_frame_index, out_pixel_buffer, out_info);
 }
 #endif
+
+void RD_CALL rd_recorder_set_callback(RdRecorderEventCallback callback) {
+    RdRecorderSetCallback(callback);
+}
+
+int RD_CALL rd_recorder_set_replay_config(int enabled, int duration_sec, int max_memory_mb) {
+    EnsureRecorderHooksWired();
+    return RdRecorderSetReplayConfig(enabled, duration_sec, max_memory_mb);
+}
+
+int RD_CALL rd_recorder_save_replay(const char* output_path) {
+    EnsureRecorderHooksWired();
+    return RdRecorderSaveReplay(output_path);
+}
+
+int RD_CALL rd_recorder_start_recording(const char* output_path) {
+    EnsureRecorderHooksWired();
+    return RdRecorderStartRecording(output_path);
+}
+
+int RD_CALL rd_recorder_stop_recording(void) {
+    return RdRecorderStopRecording();
+}
+
+int RD_CALL rd_recorder_capture_screenshot(const char* output_path) {
+    EnsureRecorderHooksWired();
+    return RdRecorderCaptureScreenshot(output_path);
+}
+
+int RD_CALL rd_recorder_get_status(RdRecorderStatus* out_status) {
+    return RdRecorderGetStatus(out_status);
+}
