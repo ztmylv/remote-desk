@@ -29,6 +29,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -43,11 +45,15 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +72,7 @@ import com.remotedesk.android.ui.theme.RDBadgeTone
 import com.remotedesk.android.ui.theme.RDStatusBadge
 import com.remotedesk.android.ui.viewmodel.MobileAppUiState
 import com.remotedesk.android.ui.viewmodel.MobileAppViewModel
+import com.remotedesk.android.update.UpdateState
 
 enum class MobileTab(val title: String, val icon: ImageVector) {
     DEVICES("我的设备", Icons.Rounded.DesktopWindows),
@@ -86,6 +93,41 @@ fun MainScreen(
     var selectedTab by rememberSaveable { mutableStateOf(MobileTab.DEVICES) }
 
     val activeLaunch = uiState.activeSessionLaunch
+    val isStreaming = activeLaunch != null
+    val isUiBusyForPrompt = uiState.isConnectingOrPairing ||
+        uiState.isAuthBusy ||
+        uiState.manualPairPin != null ||
+        uiState.securityPinPromptDevice != null ||
+        uiState.pendingTlsMismatchPrompt != null ||
+        uiState.isPresentingDeviceSheet ||
+        uiState.pendingDeleteDevice != null ||
+        uiState.renamingDeviceItem != null
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, viewModel.updates) {
+        viewModel.updates.setAppForeground(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+        )
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.updates.setAppForeground(true)
+                Lifecycle.Event.ON_STOP -> viewModel.updates.setAppForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(isStreaming, isUiBusyForPrompt) {
+        viewModel.updates.updatePresentationEnvironment(
+            isStreaming = isStreaming,
+            isUiBusyForPrompt = isUiBusyForPrompt,
+        )
+    }
+
     LaunchedEffect(activeLaunch?.id) {
         onSessionActiveChanged(activeLaunch != null)
     }
@@ -121,10 +163,10 @@ fun MainScreen(
         return
     }
 
-    if (!uiState.isConnectingOrPairing && !uiState.isAuthBusy && uiState.manualPairPin == null &&
-        uiState.securityPinPromptDevice == null && uiState.pendingTlsMismatchPrompt == null &&
-        !uiState.isPresentingDeviceSheet && uiState.pendingDeleteDevice == null && uiState.renamingDeviceItem == null
-    ) {
+    val hasUpdateBadge = viewModel.updates.hasPendingUpdateBadge
+    val keepUpdateDialogMounted = viewModel.updates.state is UpdateState.Downloading ||
+        viewModel.updates.state is UpdateState.Installing
+    if (!isUiBusyForPrompt || keepUpdateDialogMounted) {
         UpdateDialog(viewModel.updates)
     }
 
@@ -141,6 +183,7 @@ fun MainScreen(
                     selectedTab = selectedTab,
                     onSelectTab = { selectedTab = it },
                     uiState = uiState,
+                    hasUpdateBadge = hasUpdateBadge,
                 )
                 Box(
                     modifier = Modifier
@@ -169,9 +212,9 @@ fun MainScreen(
                                 selected = selectedTab == tab,
                                 onClick = { selectedTab = tab },
                                 icon = {
-                                    Icon(
-                                        imageVector = tab.icon,
-                                        contentDescription = tab.title,
+                                    TabIconWithUpdateBadge(
+                                        tab = tab,
+                                        showBadge = tab == MobileTab.SETTINGS && hasUpdateBadge,
                                     )
                                 },
                                 label = {
@@ -261,10 +304,39 @@ private fun TabContent(
 }
 
 @Composable
+private fun TabIconWithUpdateBadge(
+    tab: MobileTab,
+    showBadge: Boolean,
+) {
+    val palette = LocalMobilePalette.current
+    if (showBadge) {
+        BadgedBox(
+            badge = {
+                Badge(
+                    containerColor = palette.danger,
+                    modifier = Modifier.size(8.dp),
+                )
+            },
+        ) {
+            Icon(
+                imageVector = tab.icon,
+                contentDescription = "${tab.title}（有可用更新）",
+            )
+        }
+    } else {
+        Icon(
+            imageVector = tab.icon,
+            contentDescription = tab.title,
+        )
+    }
+}
+
+@Composable
 private fun TabletNavigationRail(
     selectedTab: MobileTab,
     onSelectTab: (MobileTab) -> Unit,
     uiState: MobileAppUiState,
+    hasUpdateBadge: Boolean,
 ) {
     val palette = LocalMobilePalette.current
     NavigationRail(
@@ -293,7 +365,12 @@ private fun TabletNavigationRail(
             NavigationRailItem(
                 selected = selectedTab == tab,
                 onClick = { onSelectTab(tab) },
-                icon = { Icon(imageVector = tab.icon, contentDescription = tab.title) },
+                icon = {
+                    TabIconWithUpdateBadge(
+                        tab = tab,
+                        showBadge = tab == MobileTab.SETTINGS && hasUpdateBadge,
+                    )
+                },
                 label = {
                     Text(
                         text = tab.title,

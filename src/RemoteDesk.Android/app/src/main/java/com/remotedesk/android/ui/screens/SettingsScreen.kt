@@ -53,6 +53,7 @@ import com.remotedesk.android.ui.theme.AppThemeMode
 import com.remotedesk.android.ui.theme.LocalMobilePalette
 import com.remotedesk.android.ui.theme.RDBadgeTone
 import com.remotedesk.android.ui.theme.RDCard
+import com.remotedesk.android.ui.theme.RDPrimaryButton
 import com.remotedesk.android.ui.theme.RDQuietButton
 import com.remotedesk.android.ui.theme.RDStatusBadge
 import com.remotedesk.android.ui.theme.RDSubtleCard
@@ -532,6 +533,10 @@ private fun AboutCard(
 ) {
     val palette = LocalMobilePalette.current
     val sectionSize = if (isTablet) 16.5.sp else 15.5.sp
+    val availableRelease = updates.availableRelease
+    val pendingRelease = availableRelease?.takeIf { updates.hasPendingUpdateBadge }
+    val isChecking = updates.state == UpdateState.Checking
+    val isUpdating = updates.state is UpdateState.Downloading || updates.state is UpdateState.Installing
 
     RDCard(padding = if (isTablet) 18.dp else 14.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -546,16 +551,79 @@ private fun AboutCard(
                     fontWeight = FontWeight.Bold,
                     color = palette.ink,
                 )
-                RDStatusBadge("v${BuildConfig.VERSION_NAME}", tone = RDBadgeTone.ACCENT)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (pendingRelease != null) {
+                        RDStatusBadge(
+                            text = "新版本 v${pendingRelease.version}",
+                            tone = RDBadgeTone.DANGER,
+                            dotColor = palette.danger,
+                        )
+                    }
+                    RDStatusBadge("v${BuildConfig.VERSION_NAME}", tone = RDBadgeTone.ACCENT)
+                }
+            }
+
+            if (pendingRelease != null) {
+                RDSubtleCard(padding = 12.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "发现新版本 v${pendingRelease.version}",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.ink,
+                            )
+                            val detailParts = buildList {
+                                add(pendingRelease.formattedSize)
+                                pendingRelease.formattedPublishedDate?.let { add("发布于 $it") }
+                            }
+                            Text(
+                                text = detailParts.joinToString(" · "),
+                                fontSize = 11.5.sp,
+                                color = palette.muted,
+                            )
+                        }
+                        RDPrimaryButton(
+                            onClick = { updates.openAvailableRelease() },
+                            enabled = updates.state == UpdateState.Idle,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text("查看更新", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
 
             ToggleSettingRow("启动时自动检查更新", updates.automatic, updates::setAuto)
             RDQuietButton(
-                onClick = { updates.checkLatest() },
-                enabled = updates.state == UpdateState.Idle,
+                onClick = { updates.checkLatest(manual = true) },
+                enabled = !isChecking && !isUpdating,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (updates.state == UpdateState.Checking) "正在检查更新…" else "检查更新")
+                Text(
+                    text = when {
+                        isChecking -> "正在检查更新…"
+                        isUpdating -> "正在更新中…"
+                        else -> "检查更新"
+                    },
+                )
+            }
+            if (availableRelease != null && updates.isVersionIgnored(availableRelease)) {
+                Text(
+                    text = "已忽略 v${availableRelease.version} 自动弹窗提示，手动点击「检查更新」仍可随时查看与升级。",
+                    fontSize = 11.5.sp,
+                    color = palette.muted,
+                )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

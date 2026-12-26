@@ -8,6 +8,7 @@ import com.remotedesk.android.security.CryptoHexHelpers
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,10 +28,18 @@ internal class UpdateClient {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    private suspend fun <T> get(url: String, consume: (ResponseBody) -> T): T = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(url)
-            .header("User-Agent", "RemoteDesk-Android/" + BuildConfig.VERSION_NAME).build()
-        val call = http.newCall(request)
+    private suspend fun <T> get(
+        url: String,
+        accept: String? = null,
+        consume: suspend (ResponseBody) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", "RemoteDesk-Android/" + BuildConfig.VERSION_NAME)
+        if (!accept.isNullOrBlank()) {
+            builder.header("Accept", accept)
+        }
+        val call = http.newCall(builder.build())
         // Keep cancellation connected to the socket while streaming the body too.
         val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
             try { awaitCancellation() } finally { call.cancel() }
@@ -45,14 +54,19 @@ internal class UpdateClient {
         }
     }
 
-    private suspend fun text(url: String, limit: Long) = get(url) { body ->
+    private suspend fun text(url: String, limit: Long, accept: String? = null) = get(url, accept = accept) { body ->
         val source = body.source()
         require(!source.request(limit + 1)) { "更新信息超出大小限制。" }
         source.readUtf8()
     }
 
+    /** Metadata-only check: never downloads APK or checksum assets in the background. */
     suspend fun latest(): AndroidRelease? {
-        val raw = text("https://api.github.com/repos/$REPOSITORY/releases/latest", 2_000_000)
+        val raw = text(
+            url = "https://api.github.com/repos/$REPOSITORY/releases/latest",
+            limit = 2_000_000,
+            accept = "application/vnd.github+json",
+        )
         return AndroidRelease.parseLatest(raw, BuildConfig.VERSION_CODE.toLong())
     }
 
@@ -60,8 +74,16 @@ internal class UpdateClient {
     suspend fun download(context: Context, release: AndroidRelease, file: File, progress: (Int) -> Unit) {
         val expected = release.checksum(text(release.url + ".sha256", 4096))
         get(release.url) { body ->
+            val coroutineCtx = currentCoroutineContext()
             file.outputStream().use { out ->
-                copyVerified(body.byteStream(), out, release.bytes, expected, progress)
+                copyVerified(
+                    input = body.byteStream(),
+                    output = out,
+                    size = release.bytes,
+                    expected = expected,
+                    checkActive = { coroutineCtx.ensureActive() },
+                    progress = progress,
+                )
             }
         }
         withContext(Dispatchers.IO) {
@@ -81,15 +103,22 @@ internal class UpdateClient {
 }
 
 internal fun copyVerified(
-    input: InputStream, output: OutputStream, size: Long, expected: String, progress: (Int) -> Unit,
+    input: InputStream,
+    output: OutputStream,
+    size: Long,
+    expected: String,
+    checkActive: () -> Unit = {},
+    progress: (Int) -> Unit,
 ) {
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(64 * 1024)
     var total = 0L
     var last = -1
     while (true) {
+        checkActive()
         val count = input.read(buffer)
         if (count < 0) break
+        checkActive()
         total += count
         require(total <= size) { "安装包超出预期大小。" }
         digest.update(buffer, 0, count)

@@ -7,6 +7,11 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 internal const val REPOSITORY = "ztmylv/remote-desk"
 internal const val MAX_APK_BYTES = 256L * 1024 * 1024
@@ -16,9 +21,17 @@ internal data class AndroidRelease(
     val code: Long,
     val notes: String,
     val bytes: Long,
+    val publishedAt: String? = null,
+    val htmlUrl: String = defaultReleasePageUrl(version),
 ) {
     val filename = "RemoteDesk-$version-android-arm64-preview.apk"
     val url = "https://github.com/$REPOSITORY/releases/download/v$version/$filename"
+
+    val formattedPublishedDate: String?
+        get() = formatPublishedDate(publishedAt)
+
+    val formattedSize: String
+        get() = formatFileSize(bytes)
 
     fun checksum(text: String): String {
         val fields = text.trim().split(Regex("[ \\t]+"))
@@ -49,6 +62,42 @@ internal data class AndroidRelease(
     companion object {
         // Match resolveAppVersionCode in app/build.gradle.kts. Accept stable tags only.
         private val tagPattern = Regex("v([1-9][0-9]{0,4})\\.(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?)")
+        private val datePrefixPattern = Regex("^(\\d{4}-\\d{2}-\\d{2}).*")
+        private val localDateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
+
+        fun defaultReleasePageUrl(version: String): String =
+            "https://github.com/$REPOSITORY/releases/tag/v$version"
+
+        fun resolveTrustedReleasePageUrl(rawUrl: String?, version: String): String {
+            val fallback = defaultReleasePageUrl(version)
+            val candidate = rawUrl?.trim().orEmpty()
+            if (candidate.isEmpty() || candidate.any { it.isWhitespace() || it.isISOControl() }) {
+                return fallback
+            }
+            val trustedPrefix = "https://github.com/$REPOSITORY/"
+            return if (candidate.startsWith(trustedPrefix)) candidate else fallback
+        }
+
+        fun formatPublishedDate(rawIso: String?, zoneId: ZoneId = ZoneId.systemDefault()): String? {
+            val trimmed = rawIso?.trim()?.takeUnless { it.isEmpty() || it.equals("null", ignoreCase = true) }
+                ?: return null
+            val instant = runCatching { Instant.parse(trimmed) }.getOrNull()
+                ?: runCatching { OffsetDateTime.parse(trimmed).toInstant() }.getOrNull()
+            if (instant != null) {
+                return localDateFormatter.format(instant.atZone(zoneId))
+            }
+            return datePrefixPattern.matchEntire(trimmed)?.groupValues?.get(1)
+        }
+
+        fun formatFileSize(bytes: Long): String {
+            if (bytes <= 0L) return "未知大小"
+            val mb = bytes / 1048576.0
+            if (mb >= 1.0) {
+                return String.format(Locale.US, "%.1f MB", mb)
+            }
+            val kb = (bytes / 1024.0).coerceAtLeast(1.0)
+            return String.format(Locale.US, "%.0f KB", kb)
+        }
 
         fun parseLatest(raw: String, currentCode: Long): AndroidRelease? {
             val root = Json.parseToJsonElement(raw).jsonObject
@@ -58,11 +107,23 @@ internal data class AndroidRelease(
             val (major, minor, patch) = parts
             val code = major.toLong() * 10000 + minor.toLong() * 100 + patch.toLong()
             if (code <= currentCode) return null
+            val version = tag.drop(1)
             val assets = root.getValue("assets").jsonArray.map { it.jsonObject }
+            val publishedAt = (
+                root["published_at"]?.jsonPrimitive?.content
+                    ?: root["created_at"]?.jsonPrimitive?.content
+                )?.takeUnless { it.isBlank() || it == "null" }?.trim()
+            val htmlUrl = resolveTrustedReleasePageUrl(
+                root["html_url"]?.jsonPrimitive?.content?.takeUnless { it == "null" },
+                version,
+            )
             val release = AndroidRelease(
-                tag.drop(1), code,
-                root["body"]?.jsonPrimitive?.content?.takeUnless { it == "null" }?.trim()?.take(5000).orEmpty(),
-                0,
+                version = version,
+                code = code,
+                notes = root["body"]?.jsonPrimitive?.content?.takeUnless { it == "null" }?.trim()?.take(5000).orEmpty(),
+                bytes = 0,
+                publishedAt = publishedAt,
+                htmlUrl = htmlUrl,
             )
             fun size(name: String): Long {
                 val asset = assets.singleOrNull { it["name"]?.jsonPrimitive?.content == name }
