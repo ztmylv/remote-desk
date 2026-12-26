@@ -257,9 +257,13 @@ public partial class MainWindow : Window
                 RefreshHostStatus();
             else if (currentPage == AppPage.Network)
                 _ = RefreshDaemonAndEasyTierAsync();
+            TryShowDeferredUpdatePrompt();
         };
         Closed += (_, _) =>
         {
+            try { activeUpdatePromptWindow?.Close(); } catch { }
+            activeUpdatePromptWindow = null;
+
             var windows = activeStreamWindows.Values.ToArray();
             foreach (var win in windows)
             {
@@ -339,7 +343,8 @@ public partial class MainWindow : Window
         {
         }
 
-        await SafeCheckUpdatesAsync(userInitiated: false);
+        if (UpdatePromptPolicy.ShouldRunAutomaticCheck(settings.AutoCheckUpdates))
+            await SafeCheckUpdatesAsync(userInitiated: false);
     }
 
     private void MinimizeWindow(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
@@ -362,6 +367,8 @@ public partial class MainWindow : Window
         MaximizeButton.Content = maximized ? "\uE923" : "\uE922";
         MaximizeButton.ToolTip = maximized ? "还原" : "最大化";
         AutomationProperties.SetName(MaximizeButton, (string)MaximizeButton.ToolTip);
+        if (WindowState != WindowState.Minimized)
+            Dispatcher.BeginInvoke(TryShowDeferredUpdatePrompt);
     }
 
     private void ShowRemotePage(object sender, RoutedEventArgs e)
@@ -1111,6 +1118,9 @@ public partial class MainWindow : Window
 
     private void RefreshDevices(int index, string? selectUniqueKey = null, bool preserveTransientUi = false)
     {
+        if (activeStreamWindows.Count == 0 && deferredUpdateRelease is not null)
+            Dispatcher.BeginInvoke(TryShowDeferredUpdatePrompt);
+
         var items = new List<DeviceListItem>();
         var localKey = EnsureLocalDeviceKeyPersisted();
         var localName = GetEffectiveLocalDeviceName();
@@ -1892,5 +1902,6 @@ public partial class MainWindow : Window
         }
 
         WindowBackdropHelper.ApplyMainWindowBackdrop(this, dark, SidebarBorder);
+        activeUpdatePromptWindow?.ApplyTheme(dark);
     }
 }

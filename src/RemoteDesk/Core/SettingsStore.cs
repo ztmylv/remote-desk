@@ -60,6 +60,11 @@ internal sealed record AppSettings
     public bool AutoMatchResolution { get; init; }
 
     public bool AutoSyncClipboard { get; init; } = true;
+
+    public bool AutoCheckUpdates { get; init; } = true;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? IgnoredUpdateVersion { get; init; }
 }
 
 internal sealed class SettingsStore(string path)
@@ -112,6 +117,8 @@ internal sealed class SettingsStore(string path)
         public string? SecurityPinHash { get; init; }
         public bool AutoMatchResolutionOptIn { get; init; }
         public bool AutoSyncClipboard { get; init; } = true;
+        public bool AutoCheckUpdates { get; init; } = true;
+        public string? IgnoredUpdateVersion { get; init; }
 
         [JsonPropertyName("device")]
         public StoredDeviceEntry? LegacyDevice { get; init; }
@@ -152,6 +159,9 @@ internal sealed class SettingsStore(string path)
             var normalizedLocalName = string.IsNullOrWhiteSpace(stored.LocalDeviceName)
                 ? null
                 : stored.LocalDeviceName.Trim();
+            var normalizedIgnoredUpdateVersion = string.IsNullOrWhiteSpace(stored.IgnoredUpdateVersion)
+                ? null
+                : stored.IgnoredUpdateVersion.Trim();
             Dictionary<string, string>? normalizedAliases = null;
             if (stored.DeviceAliases is { Count: > 0 })
             {
@@ -186,6 +196,8 @@ internal sealed class SettingsStore(string path)
                 SecurityPinHash = stored.SecurityPinHash,
                 AutoMatchResolution = stored.AutoMatchResolutionOptIn,
                 AutoSyncClipboard = stored.AutoSyncClipboard,
+                AutoCheckUpdates = stored.AutoCheckUpdates,
+                IgnoredUpdateVersion = normalizedIgnoredUpdateVersion,
             };
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)

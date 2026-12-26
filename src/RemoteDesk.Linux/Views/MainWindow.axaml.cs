@@ -70,9 +70,19 @@ public partial class MainWindow : Window
                 _ = RefreshHostStatusAsync();
             else if (currentPage == AppPage.Network)
                 _ = RefreshDaemonAndEasyTierAsync();
+            TryShowDeferredUpdatePrompt();
+        };
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == WindowStateProperty && WindowState != WindowState.Minimized)
+                Dispatcher.UIThread.Post(TryShowDeferredUpdatePrompt);
         };
         Closed += (_, _) =>
         {
+            deferredUpdateMonitorTimer.Stop();
+            try { activeUpdatePromptWindow?.Close(); } catch { }
+            activeUpdatePromptWindow = null;
+
             var teardownTasks = new List<Task>();
             foreach (var win in activeStreamWindows.Values.ToArray())
             {
@@ -149,7 +159,8 @@ public partial class MainWindow : Window
         {
         }
 
-        await SafeCheckUpdatesAsync(userInitiated: false);
+        if (UpdatePromptPolicy.ShouldRunAutomaticCheck(settings.AutoCheckUpdates))
+            await SafeCheckUpdatesAsync(userInitiated: false);
     }
 
     private void ShowRemotePageClicked(object? sender, RoutedEventArgs e) => NavigateTo(AppPage.Remote);

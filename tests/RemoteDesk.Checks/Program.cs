@@ -338,6 +338,7 @@ try
         .Concat(EngineChecks.CreateTests(location))
         .Concat(EasyTierChecks.CreateTests(location))
         .Concat(UpdateChecks.CreateTests(location))
+        .Concat(UpdatePromptChecks.CreateTests(location))
         .Concat(Milestone1Checks.CreateTests(location))
         .Concat(Milestone2Checks.CreateTests(location))
         .Concat(Milestone3Checks.CreateTests(location))

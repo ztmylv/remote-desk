@@ -4,6 +4,7 @@ using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace RemoteDesk;
 
@@ -21,7 +22,9 @@ internal sealed record ReleaseCheckResult(
     string ReleaseNotes,
     string ReleasePageUrl,
     ReleaseAssetInfo? SetupAsset,
-    bool SupportsInPlaceVelopack);
+    bool SupportsInPlaceVelopack,
+    DateTimeOffset? PublishedAtUtc = null,
+    ReleaseAssetInfo? SetupChecksumAsset = null);
 
 internal sealed record UpdateDownloadProgress(
     string Stage,
@@ -40,6 +43,7 @@ internal sealed class AppUpdateService
     private const int MaxRepositorySegmentLength = 100;
     private const int MaxReleaseNotesLength = 4000;
     private const int MaxFileNameLength = 120;
+    private const int MaxChecksumTextBytes = 64 * 1024;
 
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(15);
     private static readonly HttpClient SharedHttpClient = CreateDefaultHttpClient();
@@ -225,6 +229,8 @@ internal sealed class AppUpdateService
             releaseName = tagName;
 
         var releaseNotes = TruncateReleaseNotes(GetOptionalString(root, "body"));
+        var publishedAtUtc = ParseOptionalTimestampUtc(root, "published_at")
+            ?? ParseOptionalTimestampUtc(root, "created_at");
 
         var htmlUrl = GetOptionalString(root, "html_url");
         var releasePageUrl = IsValidHttpsUrl(htmlUrl)
@@ -237,6 +243,7 @@ internal sealed class AppUpdateService
 
         var assets = ParseAssets(root);
         var setupAsset = SelectSetupAsset(assets, isLinux);
+        var setupChecksumAsset = FindChecksumAsset(assets, setupAsset);
         var hasReleasesJson = assets.Any(a =>
             string.Equals(a.Name, ReleasesManifestAssetName, StringComparison.OrdinalIgnoreCase));
         var hasNupkg = assets.Any(a =>
@@ -252,7 +259,9 @@ internal sealed class AppUpdateService
             ReleaseNotes: releaseNotes,
             ReleasePageUrl: releasePageUrl,
             SetupAsset: setupAsset,
-            SupportsInPlaceVelopack: supportsInPlaceVelopack);
+            SupportsInPlaceVelopack: supportsInPlaceVelopack,
+            PublishedAtUtc: publishedAtUtc,
+            SetupChecksumAsset: setupChecksumAsset);
     }
 
     public async Task<ReleaseCheckResult> CheckLatestReleaseAsync(
@@ -373,6 +382,117 @@ internal sealed class AppUpdateService
             TryDeleteFile(partPath);
             throw;
         }
+    }
+
+    public static ReleaseAssetInfo? FindChecksumAsset(
+        IEnumerable<ReleaseAssetInfo> assets,
+        ReleaseAssetInfo? setupAsset)
+    {
+        ArgumentNullException.ThrowIfNull(assets);
+        if (setupAsset is null || string.IsNullOrWhiteSpace(setupAsset.Name))
+            return null;
+
+        var assetList = assets as IReadOnlyList<ReleaseAssetInfo> ?? assets.ToList();
+        var exactName = setupAsset.Name + ".sha256";
+        var exact = assetList.FirstOrDefault(a =>
+            string.Equals(a.Name, exactName, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null)
+            return exact;
+
+        var altExact = assetList.FirstOrDefault(a =>
+            string.Equals(a.Name, setupAsset.Name + ".sha256sum", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a.Name, setupAsset.Name + ".sha256.txt", StringComparison.OrdinalIgnoreCase));
+        if (altExact is not null)
+            return altExact;
+
+        return assetList.FirstOrDefault(a =>
+            string.Equals(a.Name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a.Name, "SHA256SUMS", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a.Name, "checksums.txt", StringComparison.OrdinalIgnoreCase));
+    }
+
+    public async Task<string?> FetchExpectedSha256Async(
+        ReleaseAssetInfo? checksumAsset,
+        string targetAssetName,
+        string? mirrorPrefix = null,
+        CancellationToken ct = default)
+    {
+        if (checksumAsset is null)
+            return null;
+
+        var directUrl = checksumAsset.DownloadUrl?.Trim() ?? string.Empty;
+        if (!IsValidHttpsUrl(directUrl))
+            throw new ArgumentException("校验文件下载地址必须是有效的 HTTPS URL。", nameof(checksumAsset));
+
+        var mirroredUrl = EngineCatalog.ApplyMirror(directUrl, mirrorPrefix);
+        var hasMirror = !string.Equals(mirroredUrl, directUrl, StringComparison.Ordinal);
+
+        string text;
+        if (hasMirror)
+        {
+            try
+            {
+                text = await DownloadSmallTextAsync(mirroredUrl, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                text = await DownloadSmallTextAsync(directUrl, ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            text = await DownloadSmallTextAsync(directUrl, ct).ConfigureAwait(false);
+        }
+
+        if (UbuntuInAppUpdater.TryParseSha256Text(text, targetAssetName, out var sha256))
+            return sha256;
+
+        var isCompanionFile = !string.IsNullOrWhiteSpace(targetAssetName) &&
+                              checksumAsset.Name.StartsWith(targetAssetName + ".", StringComparison.OrdinalIgnoreCase);
+        if (isCompanionFile)
+            throw new InvalidDataException($"校验文件 {checksumAsset.Name} 格式无效，未能解析 SHA-256 摘要。");
+
+        return null;
+    }
+
+    public async Task<Sha256VerificationResult?> VerifyFileSha256IfAvailableAsync(
+        string filePath,
+        ReleaseAssetInfo? checksumAsset,
+        string targetAssetName,
+        string? mirrorPrefix = null,
+        IProgress<UpdateDownloadProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (checksumAsset is null)
+            return null;
+
+        progress?.Report(new UpdateDownloadProgress(
+            "正在获取并校验安装包 SHA-256…",
+            null,
+            0,
+            null));
+
+        var expectedSha256 = await FetchExpectedSha256Async(checksumAsset, targetAssetName, mirrorPrefix, ct)
+            .ConfigureAwait(false);
+        if (expectedSha256 is null)
+            return null;
+
+        var result = await UbuntuInAppUpdater.VerifyFileSha256Async(filePath, expectedSha256, ct)
+            .ConfigureAwait(false);
+        if (!result.Succeeded)
+        {
+            TryDeleteFile(filePath);
+            throw new InvalidDataException(result.ErrorMessage ?? "安装包 SHA-256 校验失败。");
+        }
+
+        var fileLength = new FileInfo(filePath).Length;
+        progress?.Report(new UpdateDownloadProgress(
+            "安装包 SHA-256 校验通过",
+            100.0,
+            fileLength,
+            fileLength));
+
+        return result;
     }
 
     public static ProcessStartInfo CreateInstallerLaunch(string installerPath)
@@ -730,12 +850,68 @@ internal sealed class AppUpdateService
         return stem + preservedExt;
     }
 
+    private async Task<string> DownloadSmallTextAsync(string url, CancellationToken ct)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(CheckTimeout);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.UserAgent.ParseAdd(UserAgentProduct);
+
+        using var response = await _httpClient
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
+            .ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        if (response.Content.Headers.ContentLength is > MaxChecksumTextBytes)
+            throw new InvalidDataException("SHA-256 校验文件体积超出预期上限。");
+
+        await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+        using var memory = new MemoryStream();
+        var buffer = new byte[4096];
+        var total = 0;
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
+            if (read == 0)
+                break;
+
+            total += read;
+            if (total > MaxChecksumTextBytes)
+                throw new InvalidDataException("SHA-256 校验文件体积超出预期上限。");
+
+            memory.Write(buffer, 0, read);
+        }
+
+        return System.Text.Encoding.UTF8.GetString(memory.ToArray());
+    }
+
+    private static DateTimeOffset? ParseOptionalTimestampUtc(JsonElement element, string propertyName)
+    {
+        var raw = GetOptionalString(element, propertyName);
+        if (string.IsNullOrEmpty(raw))
+            return null;
+
+        return DateTimeOffset.TryParse(
+            raw,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out var parsed)
+            ? parsed
+            : null;
+    }
+
     private static string TruncateReleaseNotes(string rawNotes)
     {
         if (string.IsNullOrWhiteSpace(rawNotes))
             return string.Empty;
 
-        var normalized = rawNotes.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
+        var normalized = rawNotes
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n');
+        normalized = Regex.Replace(normalized, @"<!--[\s\S]*?-->", string.Empty);
+        normalized = Regex.Replace(normalized, @"\n{3,}", "\n\n").Trim();
+
         if (normalized.Length <= MaxReleaseNotesLength)
             return normalized;
 

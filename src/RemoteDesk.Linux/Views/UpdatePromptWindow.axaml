@@ -1,0 +1,192 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="RemoteDesk.Linux.Views.UpdatePromptWindow"
+        Title="发现新版本 · RemoteDesk"
+        Width="600"
+        Height="620"
+        MinWidth="510"
+        MinHeight="470"
+        WindowStartupLocation="CenterOwner"
+        Icon="avares://remotedesk/Assets/remotedesk.png">
+    <Grid RowDefinitions="Auto,*,Auto,Auto" Margin="22,18,22,18">
+        <!-- Header -->
+        <StackPanel Grid.Row="0" Spacing="12" Margin="0,0,0,14">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <Border Grid.Column="0"
+                        Width="40" Height="40"
+                        CornerRadius="10"
+                        Background="{DynamicResource AccentSoft}"
+                        BorderBrush="{DynamicResource AccentBorder}"
+                        BorderThickness="1"
+                        Margin="0,0,12,0"
+                        VerticalAlignment="Center">
+                    <Image Source="avares://remotedesk/Assets/remotedesk.png"
+                           Width="24" Height="24" />
+                </Border>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock x:Name="HeaderTitleText" Text="发现新版本"
+                                   FontSize="17" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Border x:Name="ModeBadge" Classes="badge"
+                                Background="{DynamicResource AccentSoft}" VerticalAlignment="Center">
+                            <TextBlock x:Name="ModeBadgeText" Text="Ubuntu .deb 系统内更新"
+                                       Foreground="{DynamicResource Accent}"
+                                       FontSize="11" FontWeight="SemiBold" />
+                        </Border>
+                        <Border x:Name="PreviouslyIgnoredBadge" Classes="badge"
+                                Background="{DynamicResource WarningSoft}"
+                                VerticalAlignment="Center" IsVisible="False">
+                            <TextBlock Text="曾忽略此版本"
+                                       Foreground="{DynamicResource Warning}"
+                                       FontSize="11" FontWeight="SemiBold" />
+                        </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="ReleaseSubtitleText" FontSize="12"
+                               Classes="muted" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+
+                <Button Grid.Column="2"
+                        x:Name="OpenReleasePageButton"
+                        Classes="quiet"
+                        Padding="10,6"
+                        FontSize="12"
+                        VerticalAlignment="Top"
+                        Content="查看完整发布页"
+                        Click="OpenReleasePageClicked" />
+            </Grid>
+
+            <!-- Version Transition + Metadata Strip -->
+            <Border Classes="card" Padding="13,10">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                        <Border Background="{DynamicResource SurfaceSubtle}"
+                                CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
+                            <TextBlock x:Name="CurrentVersionText" Text="v2.2.10"
+                                       FontSize="12.5" FontWeight="Medium" Classes="muted" />
+                        </Border>
+                        <TextBlock Text="→" FontSize="14" FontWeight="SemiBold"
+                                   Classes="muted" VerticalAlignment="Center" />
+                        <Border Background="{DynamicResource AccentSoft}"
+                                BorderBrush="{DynamicResource AccentBorder}"
+                                BorderThickness="1"
+                                CornerRadius="6" Padding="9,3" VerticalAlignment="Center">
+                            <TextBlock x:Name="LatestVersionText" Text="v2.3.0"
+                                       FontSize="12.5" FontWeight="Bold"
+                                       Foreground="{DynamicResource Accent}" />
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <TextBlock x:Name="PublishedDateText" FontSize="12" Classes="muted" VerticalAlignment="Center" />
+                        <TextBlock x:Name="MetadataSeparatorText" Text="·" FontSize="12"
+                                   Classes="muted" VerticalAlignment="Center" IsVisible="False" />
+                        <TextBlock x:Name="PackageSizeText" FontSize="12" Classes="muted" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </StackPanel>
+
+        <!-- Structured Release Notes Card -->
+        <Border Grid.Row="1" Classes="card" Padding="16,13">
+            <Grid RowDefinitions="Auto,*">
+                <TextBlock Grid.Row="0" Text="更新内容" FontSize="13" FontWeight="SemiBold"
+                           Classes="muted" Margin="0,0,0,8" />
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
+                    <StackPanel x:Name="ReleaseNotesHost" Spacing="4" />
+                </ScrollViewer>
+            </Grid>
+        </Border>
+
+        <!-- In-place Progress / Success / Fallback / Error Panel -->
+        <StackPanel Grid.Row="2" Spacing="8" Margin="0,12,0,0">
+            <!-- Download / Install Progress -->
+            <Border x:Name="ProgressPanel" Classes="card" Padding="13,10" IsVisible="False">
+                <StackPanel Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" x:Name="ProgressStageText" Text="正在准备下载…"
+                                   FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
+                        <TextBlock Grid.Column="1" x:Name="ProgressDetailText" Text=""
+                                   FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" />
+                    </Grid>
+                    <ProgressBar x:Name="DownloadProgressBar" Minimum="0" Maximum="100" Height="6" />
+                </StackPanel>
+            </Border>
+
+            <!-- Success Banner (pkexec installed) -->
+            <Border x:Name="SuccessBanner"
+                    Background="{DynamicResource ReadySoft}"
+                    BorderBrush="{DynamicResource Ready}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="13,10"
+                    IsVisible="False">
+                <TextBlock x:Name="SuccessBannerText"
+                           FontSize="12.5" FontWeight="Medium"
+                           Foreground="{DynamicResource Ready}" TextWrapping="Wrap" />
+            </Border>
+
+            <!-- Fallback Terminal Command Card -->
+            <Border x:Name="FallbackCard"
+                    Background="{DynamicResource WarningSoft}"
+                    BorderBrush="{DynamicResource Warning}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="13,10"
+                    IsVisible="False">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="FallbackMessageText"
+                               FontSize="12.5" FontWeight="Medium"
+                               Foreground="{DynamicResource Warning}" TextWrapping="Wrap" />
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBox Grid.Column="0"
+                                 x:Name="FallbackCommandBox"
+                                 IsReadOnly="True"
+                                 FontFamily="JetBrains Mono, Cascadia Mono, Ubuntu Mono, monospace"
+                                 FontSize="12" />
+                        <Button Grid.Column="1"
+                                x:Name="CopyFallbackCommandButton"
+                                Classes="quiet"
+                                Margin="8,0,0,0"
+                                Padding="12,6"
+                                Content="一键复制命令"
+                                Click="CopyFallbackCommandClicked" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Error Banner -->
+            <Border x:Name="ErrorBanner"
+                    Background="{DynamicResource DangerSoft}"
+                    BorderBrush="{DynamicResource Danger}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="13,10"
+                    IsVisible="False">
+                <TextBlock x:Name="ErrorBannerText"
+                           FontSize="12.5"
+                           Foreground="{DynamicResource Danger}" TextWrapping="Wrap" />
+            </Border>
+        </StackPanel>
+
+        <!-- Footer Tri-state Buttons -->
+        <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto" Margin="0,16,0,0">
+            <Button Grid.Column="0"
+                    x:Name="IgnoreVersionButton"
+                    Classes="quiet"
+                    Content="忽略此版本"
+                    Click="IgnoreVersionClicked" />
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10">
+                <Button x:Name="LaterOrCancelButton"
+                        Classes="quiet"
+                        Content="暂不更新"
+                        Click="LaterOrCancelClicked" />
+                <Button x:Name="PrimaryActionButton"
+                        Classes="primary"
+                        Content="立即更新"
+                        Click="PrimaryActionClicked" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

@@ -17,10 +17,16 @@ public partial class MainWindow
     private readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(6) };
     private CancellationTokenSource? updateCts;
     private UpdateManager? activeVelopackManager;
+    private UpdateInfo? pendingVelopackUpdate;
     private VelopackAsset? readyToInstall;
+    private string? downloadedInstallerPath;
     private ReleaseCheckResult? latestReleaseResult;
+    private ReleaseCheckResult? deferredUpdateRelease;
+    private string? dismissedUpdateVersion;
+    private UpdatePromptWindow? activeUpdatePromptWindow;
     private bool isVelopackInstalled;
     private bool isCheckingOrDownloadingUpdate;
+    private bool isSyncingAutoUpdateToggle = true;
 
     private string CurrentAppVersion =>
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.2.10";
@@ -41,28 +47,70 @@ public partial class MainWindow
     {
         AppVersion.Text = $"RemoteDesk  {CurrentAppVersion}";
         SyncUpdateRepoInputFromSettings();
+        SyncAutoCheckUpdatesToggleFromSettings();
 
         isVelopackInstalled = ProbeVelopackInstalled();
         if (isVelopackInstalled)
         {
             UpdateModeBadge.SetResourceReference(Border.BackgroundProperty, "ReadySoft");
             UpdateModeBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "Ready");
-            UpdateModeBadgeText.Text = "安装版自动更新";
-            UpdateStatus.Text = "启动时与每 6 小时自动检查 GitHub 最新稳定版并后台下载。";
+            UpdateModeBadgeText.Text = "安装版原地更新";
+            UpdateStatus.Text = "启动时与每 6 小时仅检查新版本与更新日志（不会后台静默下载），发现新版本后由你确认再更新。";
         }
         else
         {
             UpdateModeBadge.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
             UpdateModeBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
             UpdateModeBadgeText.Text = "直连 Release 更新";
-            UpdateStatus.Text = "自动检查配置仓库的最新 GitHub Release，发现新版本可一键下载安装包并启动升级。";
+            UpdateStatus.Text = "启动时与每 6 小时检查配置仓库的最新 GitHub Release，发现新版本后展示更新内容并由你确认再下载。";
         }
 
         UpdateButton.IsEnabled = true;
         UpdateButton.Content = "检查更新";
+        OpenUpdatePromptButton.Visibility = Visibility.Collapsed;
+        SetUpdateAvailableBadges(false);
 
-        updateTimer.Tick += async (_, _) => await SafeCheckUpdatesAsync(userInitiated: false);
+        updateTimer.Tick += async (_, _) =>
+        {
+            if (UpdatePromptPolicy.ShouldRunAutomaticCheck(settings.AutoCheckUpdates))
+                await SafeCheckUpdatesAsync(userInitiated: false);
+        };
         updateTimer.Start();
+    }
+
+    private void SyncAutoCheckUpdatesToggleFromSettings()
+    {
+        isSyncingAutoUpdateToggle = true;
+        try
+        {
+            AutoCheckUpdatesToggle.IsChecked = settings.AutoCheckUpdates;
+            AutoCheckUpdatesToggle.Content = settings.AutoCheckUpdates ? "已开启" : "已关闭";
+        }
+        finally
+        {
+            isSyncingAutoUpdateToggle = false;
+        }
+    }
+
+    private void AutoCheckUpdatesToggled(object sender, RoutedEventArgs e)
+    {
+        if (isSyncingAutoUpdateToggle)
+            return;
+
+        var enabled = AutoCheckUpdatesToggle.IsChecked == true;
+        AutoCheckUpdatesToggle.Content = enabled ? "已开启" : "已关闭";
+        try
+        {
+            SaveSettings(settings with { AutoCheckUpdates = enabled });
+            ShowStatus(enabled
+                ? "已开启启动与定时自动检查更新（仅提示，不静默下载）。"
+                : "已关闭自动检查更新，你仍可随时在此页手动点击「检查更新」。");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            SyncAutoCheckUpdatesToggleFromSettings();
+            ShowStatus("无法保存自动检查更新设置，请检查本机用户目录写入权限。", warning: true);
+        }
     }
 
     private bool ProbeVelopackInstalled()
@@ -129,7 +177,14 @@ public partial class MainWindow
 
     private void OpenUpdateReleasePageClicked(object sender, RoutedEventArgs e)
     {
-        var url = latestReleaseResult?.ReleasePageUrl ?? AppUpdateService.BuildReleasesPageUrl(GetEffectiveUpdateRepository());
+        OpenUpdateReleasePage(latestReleaseResult?.ReleasePageUrl);
+    }
+
+    private void OpenUpdateReleasePage(string? explicitUrl)
+    {
+        var url = !string.IsNullOrWhiteSpace(explicitUrl)
+            ? explicitUrl
+            : AppUpdateService.BuildReleasesPageUrl(GetEffectiveUpdateRepository());
         try
         {
             using var process = Process.Start(new ProcessStartInfo(url)
@@ -143,12 +198,27 @@ public partial class MainWindow
         }
     }
 
+    private void OpenUpdatePromptClicked(object sender, RoutedEventArgs e)
+    {
+        if (latestReleaseResult is not { IsUpdateAvailable: true } release)
+            return;
+
+        var wasIgnored = UpdatePromptPolicy.IsVersionIgnored(release.LatestVersion, settings.IgnoredUpdateVersion);
+        ShowUpdatePromptWindow(release, wasIgnored);
+    }
+
     private async void UpdateClicked(object sender, RoutedEventArgs e)
     {
         try
         {
             if (isVelopackInstalled && readyToInstall is not null && activeVelopackManager is not null)
             {
+                if (latestReleaseResult is { IsUpdateAvailable: true } readyRelease)
+                {
+                    ShowUpdatePromptWindow(readyRelease, wasPreviouslyIgnored: false);
+                    return;
+                }
+
                 try
                 {
                     activeVelopackManager.ApplyUpdatesAndRestart(readyToInstall);
@@ -157,18 +227,6 @@ public partial class MainWindow
                 {
                     UpdateStatus.Text = "暂时无法重启更新，请关闭 RemoteDesk 后重新打开。";
                 }
-                return;
-            }
-
-            if (!isVelopackInstalled && latestReleaseResult is { IsUpdateAvailable: true } availableRelease)
-            {
-                if (availableRelease.SetupAsset is { } setupAsset)
-                {
-                    await DownloadAndLaunchInstallerAsync(setupAsset);
-                    return;
-                }
-
-                OpenUpdateReleasePageClicked(sender, e);
                 return;
             }
 
@@ -185,7 +243,10 @@ public partial class MainWindow
 
     private async Task SafeCheckUpdatesAsync(bool userInitiated)
     {
-        if (isCheckingOrDownloadingUpdate || (isVelopackInstalled && readyToInstall is not null))
+        if (!userInitiated && !UpdatePromptPolicy.ShouldRunAutomaticCheck(settings.AutoCheckUpdates))
+            return;
+
+        if (isCheckingOrDownloadingUpdate)
             return;
 
         isCheckingOrDownloadingUpdate = true;
@@ -200,7 +261,7 @@ public partial class MainWindow
         try
         {
             if (isVelopackInstalled)
-                await CheckVelopackUpdatesAsync(cts.Token);
+                await CheckVelopackUpdatesAsync(userInitiated, cts.Token);
             else
                 await CheckGitHubReleaseUpdatesAsync(userInitiated, cts.Token);
         }
@@ -213,12 +274,12 @@ public partial class MainWindow
             UpdateStatus.Text = userInitiated
                 ? $"检查更新失败：{error.Message}（可稍后重试或点击「打开发布页」手动查看）。"
                 : "暂未能连接 GitHub 检查更新，可点击「检查更新」重试。";
-            UpdateButton.Content = "检查更新";
+            UpdateButton.Content = readyToInstall is not null ? "立即重启更新" : "检查更新";
         }
         catch (Exception)
         {
             UpdateStatus.Text = "检查更新时发生异常，请稍后重试。";
-            UpdateButton.Content = "检查更新";
+            UpdateButton.Content = readyToInstall is not null ? "立即重启更新" : "检查更新";
         }
         finally
         {
@@ -228,7 +289,7 @@ public partial class MainWindow
         }
     }
 
-    private async Task CheckVelopackUpdatesAsync(CancellationToken ct)
+    private async Task CheckVelopackUpdatesAsync(bool userInitiated, CancellationToken ct)
     {
         var repo = GetEffectiveUpdateRepository();
         var mirrorPrefix = settings.DownloadMirrorPrefix;
@@ -240,9 +301,11 @@ public partial class MainWindow
             ? $"正在通过加速镜像检查 {repo} 的新版本…"
             : $"正在检查 {repo} 的新版本…";
 
+        // Fetch GitHub release notes in parallel (best-effort) while Velopack checks feed metadata only.
+        var releaseNotesTask = TryFetchGitHubReleaseBestEffortAsync(repo, ct);
+
         UpdateManager manager;
         UpdateInfo? updateInfo;
-
         try
         {
             manager = new UpdateManager(primaryFeedUrl);
@@ -256,34 +319,67 @@ public partial class MainWindow
         }
 
         ct.ThrowIfCancellationRequested();
+        var githubRelease = await releaseNotesTask;
+        ct.ThrowIfCancellationRequested();
 
         if (updateInfo is null)
         {
+            pendingVelopackUpdate = null;
+            if (readyToInstall is null)
+                activeVelopackManager = null;
+            deferredUpdateRelease = null;
+            latestReleaseResult = githubRelease;
+            if (githubRelease is not null)
+                ApplyReleaseNotesPreview(githubRelease);
+            SetUpdateAvailableBadges(false);
+            OpenUpdatePromptButton.Visibility = Visibility.Collapsed;
+
             UpdateStatus.Text = $"当前已是最新版本（{CurrentAppVersion}，仓库：{repo}）。";
             UpdateButton.Content = "检查更新";
+            if (userInitiated)
+                ShowStatus($"当前 RemoteDesk {CurrentAppVersion} 已是最新版本。");
             return;
         }
 
-        UpdateStatus.Text = $"发现新版本 {updateInfo.TargetFullRelease.Version}，正在后台下载…";
-        UpdateProgressPanel.Visibility = Visibility.Visible;
-        UpdateProgressStageText.Text = $"正在下载 RemoteDesk {updateInfo.TargetFullRelease.Version}…";
-        UpdateProgressPercentText.Text = "0%";
-        UpdateProgressBar.IsIndeterminate = false;
-        UpdateProgressBar.Value = 0;
+        // CRITICAL: Never call DownloadUpdatesAsync() here! Download only starts after explicit user confirmation.
+        var targetVersion = updateInfo.TargetFullRelease.Version.ToString();
+        var targetTag = targetVersion.StartsWith('v') || targetVersion.StartsWith('V')
+            ? targetVersion
+            : $"v{targetVersion}";
 
-        await manager.DownloadUpdatesAsync(updateInfo, pct =>
+        var notesMatchTarget = githubRelease is not null &&
+            string.Equals(
+                UpdatePromptPolicy.NormalizeVersionTag(githubRelease.LatestVersion),
+                UpdatePromptPolicy.NormalizeVersionTag(targetVersion),
+                StringComparison.OrdinalIgnoreCase);
+
+        var mergedResult = new ReleaseCheckResult(
+            IsUpdateAvailable: true,
+            CurrentVersion: CurrentAppVersion,
+            LatestVersion: UpdatePromptPolicy.NormalizeVersionTag(targetVersion) ?? targetVersion,
+            TagName: notesMatchTarget && !string.IsNullOrWhiteSpace(githubRelease!.TagName) ? githubRelease.TagName : targetTag,
+            ReleaseName: notesMatchTarget && !string.IsNullOrWhiteSpace(githubRelease!.ReleaseName) ? githubRelease.ReleaseName : $"RemoteDesk {targetTag}",
+            ReleaseNotes: notesMatchTarget ? githubRelease!.ReleaseNotes : string.Empty,
+            ReleasePageUrl: notesMatchTarget && !string.IsNullOrWhiteSpace(githubRelease!.ReleasePageUrl)
+                ? githubRelease.ReleasePageUrl
+                : AppUpdateService.BuildReleasesPageUrl(repo),
+            SetupAsset: notesMatchTarget ? githubRelease!.SetupAsset : null,
+            SupportsInPlaceVelopack: true,
+            PublishedAtUtc: notesMatchTarget ? githubRelease!.PublishedAtUtc : null,
+            SetupChecksumAsset: notesMatchTarget ? githubRelease!.SetupChecksumAsset : null);
+
+        if (readyToInstall is not null &&
+            !string.Equals(readyToInstall.Version.ToString(), targetVersion, StringComparison.OrdinalIgnoreCase))
         {
-            Dispatcher.BeginInvoke(() =>
-            {
-                UpdateProgressBar.Value = Math.Clamp(pct, 0, 100);
-                UpdateProgressPercentText.Text = $"{pct}%";
-            });
-        }, ct);
+            readyToInstall = null;
+        }
 
         activeVelopackManager = manager;
-        readyToInstall = updateInfo.TargetFullRelease;
-        UpdateStatus.Text = $"已准备好新版本 {readyToInstall.Version}。点击「立即重启更新」或下次启动时自动应用。";
-        UpdateButton.Content = "立即重启更新";
+        pendingVelopackUpdate = updateInfo;
+        latestReleaseResult = mergedResult;
+        ApplyReleaseNotesPreview(mergedResult);
+
+        HandleAvailableReleaseEvaluation(mergedResult, userInitiated);
     }
 
     private async Task CheckGitHubReleaseUpdatesAsync(bool userInitiated, CancellationToken ct)
@@ -297,8 +393,20 @@ public partial class MainWindow
         latestReleaseResult = result;
         ApplyReleaseNotesPreview(result);
 
+        if (downloadedInstallerPath is not null &&
+            (result.SetupAsset is null ||
+             !string.Equals(Path.GetFileName(downloadedInstallerPath), result.SetupAsset.Name, StringComparison.OrdinalIgnoreCase)))
+        {
+            downloadedInstallerPath = null;
+        }
+
         if (!result.IsUpdateAvailable)
         {
+            deferredUpdateRelease = null;
+            downloadedInstallerPath = null;
+            SetUpdateAvailableBadges(false);
+            OpenUpdatePromptButton.Visibility = Visibility.Collapsed;
+
             UpdateStatus.Text = string.IsNullOrEmpty(result.TagName)
                 ? $"当前已是最新版本（{CurrentAppVersion}）。"
                 : $"当前已是最新版本（当前 {CurrentAppVersion}，仓库最新 {result.TagName}）。";
@@ -308,89 +416,370 @@ public partial class MainWindow
             return;
         }
 
-        if (result.SetupAsset is not null)
+        HandleAvailableReleaseEvaluation(result, userInitiated);
+    }
+
+    private void HandleAvailableReleaseEvaluation(ReleaseCheckResult release, bool userInitiated)
+    {
+        var evaluation = UpdatePromptPolicy.Evaluate(new UpdatePromptContext(
+            CurrentVersion: CurrentAppVersion,
+            LatestVersion: release.LatestVersion,
+            AutoCheckUpdates: settings.AutoCheckUpdates,
+            IgnoredUpdateVersion: settings.IgnoredUpdateVersion,
+            DismissedSessionVersion: dismissedUpdateVersion,
+            IsManualCheck: userInitiated,
+            IsStreamingActive: activeStreamWindows.Count > 0,
+            IsWindowMinimizedOrBackground: !IsMainWindowReadyForUpdatePrompt()));
+
+        SetUpdateAvailableBadges(evaluation.ShowUpdateBadge);
+        OpenUpdatePromptButton.Visibility = Visibility.Visible;
+        OpenUpdatePromptButton.Content = isVelopackInstalled && readyToInstall is not null
+            ? "立即重启更新"
+            : "查看更新详情";
+
+        var sizeBytes = isVelopackInstalled && pendingVelopackUpdate is not null
+            ? pendingVelopackUpdate.TargetFullRelease.Size
+            : (release.SetupAsset?.SizeBytes ?? 0);
+        var sizeLabel = UpdatePromptPolicy.FormatFileSize(sizeBytes);
+        var sizeSuffix = string.IsNullOrEmpty(sizeLabel) ? string.Empty : $"，约 {sizeLabel}";
+
+        if (isVelopackInstalled && readyToInstall is not null)
         {
-            var sizeMb = result.SetupAsset.SizeBytes > 0
-                ? $"，约 {result.SetupAsset.SizeBytes / (1024.0 * 1024.0):0.0} MB"
-                : "";
-            UpdateStatus.Text = $"发现新版本 {result.TagName}（当前 {CurrentAppVersion}{sizeMb}），点击「下载并安装最新版」即可自动升级。";
-            UpdateButton.Content = "下载并安装最新版";
+            UpdateStatus.Text = $"新版本 {release.TagName} 已下载就绪，点击「立即重启更新」完成升级。";
+            UpdateButton.Content = "立即重启更新";
+        }
+        else if (evaluation.WasPreviouslyIgnored && !userInitiated)
+        {
+            UpdateStatus.Text = $"发现新版本 {release.TagName}（已设为忽略此版本；手动点击「检查更新」仍可查看并升级）。";
+            UpdateButton.Content = "检查更新";
         }
         else
         {
-            UpdateStatus.Text = $"发现新版本 {result.TagName}（未附带 Windows 安装包），可点击「打开发布页」手动下载。";
-            UpdateButton.Content = "打开发布页";
+            UpdateStatus.Text = $"发现新版本 {release.TagName}（当前 {CurrentAppVersion}{sizeSuffix}），点击「查看更新详情」确认并开始下载。";
+            UpdateButton.Content = "检查更新";
+        }
+
+        if (evaluation.ShouldShowModal)
+        {
+            deferredUpdateRelease = null;
+            ShowUpdatePromptWindow(release, evaluation.WasPreviouslyIgnored);
+        }
+        else if (evaluation.ShouldDeferPrompt)
+        {
+            deferredUpdateRelease = release;
+        }
+        else if (evaluation.Decision == UpdatePromptDecision.SuppressedByIgnoredVersion)
+        {
+            deferredUpdateRelease = null;
         }
     }
 
-    private async Task DownloadAndLaunchInstallerAsync(ReleaseAssetInfo asset)
+    private bool IsMainWindowReadyForUpdatePrompt() =>
+        IsLoaded && IsVisible && WindowState != WindowState.Minimized && IsActive;
+
+    private void TryShowDeferredUpdatePrompt()
     {
-        if (isCheckingOrDownloadingUpdate)
-            return;
-
-        isCheckingOrDownloadingUpdate = true;
-        UpdateButton.IsEnabled = false;
-        UpdateProgressPanel.Visibility = Visibility.Visible;
-        UpdateProgressStageText.Text = "正在准备下载更新安装包…";
-        UpdateProgressPercentText.Text = "";
-        UpdateProgressBar.IsIndeterminate = true;
-        UpdateProgressBar.Value = 0;
-
-        updateCts?.Cancel();
-        updateCts?.Dispose();
-        var cts = new CancellationTokenSource();
-        updateCts = cts;
-
-        var progress = new Progress<UpdateDownloadProgress>(p =>
+        if (deferredUpdateRelease is null ||
+            activeUpdatePromptWindow is not null ||
+            isCheckingOrDownloadingUpdate)
         {
-            UpdateProgressStageText.Text = p.Stage;
-            if (p.Percentage is { } pct)
+            return;
+        }
+
+        var candidate = deferredUpdateRelease;
+        var evaluation = UpdatePromptPolicy.Evaluate(new UpdatePromptContext(
+            CurrentVersion: CurrentAppVersion,
+            LatestVersion: candidate.LatestVersion,
+            AutoCheckUpdates: settings.AutoCheckUpdates,
+            IgnoredUpdateVersion: settings.IgnoredUpdateVersion,
+            DismissedSessionVersion: dismissedUpdateVersion,
+            IsManualCheck: false,
+            IsStreamingActive: activeStreamWindows.Count > 0,
+            IsWindowMinimizedOrBackground: !IsMainWindowReadyForUpdatePrompt()));
+
+        if (evaluation.ShouldShowModal)
+        {
+            deferredUpdateRelease = null;
+            ShowUpdatePromptWindow(candidate, evaluation.WasPreviouslyIgnored);
+        }
+        else if (!evaluation.ShouldDeferPrompt)
+        {
+            deferredUpdateRelease = null;
+            SetUpdateAvailableBadges(evaluation.ShowUpdateBadge);
+        }
+    }
+
+    private void ShowUpdatePromptWindow(ReleaseCheckResult release, bool wasPreviouslyIgnored)
+    {
+        if (activeUpdatePromptWindow is not null)
+        {
+            try
             {
-                UpdateProgressBar.IsIndeterminate = false;
-                UpdateProgressBar.Value = Math.Clamp(pct, 0, 100);
-                UpdateProgressPercentText.Text = $"{pct:0}%";
+                if (activeUpdatePromptWindow.WindowState == WindowState.Minimized)
+                    activeUpdatePromptWindow.WindowState = WindowState.Normal;
+                activeUpdatePromptWindow.Activate();
             }
-            else
+            catch
             {
-                UpdateProgressBar.IsIndeterminate = true;
-                UpdateProgressPercentText.Text = "";
             }
-        });
+            return;
+        }
+
+        var isReadyNow = isVelopackInstalled
+            ? (readyToInstall is not null && activeVelopackManager is not null)
+            : (!string.IsNullOrWhiteSpace(downloadedInstallerPath) && File.Exists(downloadedInstallerPath));
+
+        long? overrideSize = isVelopackInstalled && pendingVelopackUpdate is not null && pendingVelopackUpdate.TargetFullRelease.Size > 0
+            ? pendingVelopackUpdate.TargetFullRelease.Size
+            : null;
+
+        var dialog = new UpdatePromptWindow(new UpdatePromptDialogOptions(
+            Release: release,
+            IsVelopackMode: isVelopackInstalled,
+            IsAlreadyReadyToApply: isReadyNow,
+            OverridePackageSizeBytes: overrideSize,
+            WasPreviouslyIgnored: wasPreviouslyIgnored,
+            UseDarkTheme: settings.UseDarkTheme,
+            DownloadAction: (progress, ct) => DownloadUpdateForPromptAsync(release, progress, ct),
+            ApplyAction: () => ApplyDownloadedUpdateAsync(),
+            OpenReleasePageAction: () => OpenUpdateReleasePage(release.ReleasePageUrl),
+            OnCompleted: reason => HandleUpdatePromptCompleted(release, reason)));
+
+        if (IsLoaded && IsVisible)
+            dialog.Owner = this;
+
+        activeUpdatePromptWindow = dialog;
+        dialog.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(activeUpdatePromptWindow, dialog))
+                activeUpdatePromptWindow = null;
+        };
+        dialog.Show();
+    }
+
+    private async Task<UpdatePromptDownloadResult> DownloadUpdateForPromptAsync(
+        ReleaseCheckResult release,
+        IProgress<UpdateDownloadProgress> progress,
+        CancellationToken ct)
+    {
+        isCheckingOrDownloadingUpdate = true;
+        _ = Dispatcher.BeginInvoke(() => UpdateButton.IsEnabled = false);
 
         try
         {
-            UpdateStatus.Text = $"正在下载 {asset.Name}…";
+            if (isVelopackInstalled)
+                return await DownloadVelopackUpdateAsync(release, progress, ct);
+
+            if (release.SetupAsset is null)
+            {
+                return new UpdatePromptDownloadResult(
+                    ReadyToApply: false,
+                    SummaryMessage: "该版本未附带 Windows 安装包，请点击右上角「查看完整发布页」手动下载。",
+                    ApplyButtonLabel: "前往发布页");
+            }
+
             var installerPath = await updateService.DownloadInstallerAsync(
-                asset,
+                release.SetupAsset,
                 settings.DownloadMirrorPrefix,
                 progress,
-                cts.Token);
+                ct);
 
-            var launchInfo = AppUpdateService.CreateInstallerLaunch(installerPath);
-            using var installerProcess = Process.Start(launchInfo);
-            UpdateStatus.Text = $"安装包已下载并启动（{Path.GetFileName(installerPath)}），请按向导完成升级。";
-            ShowStatus("已启动新版 RemoteDesk 安装程序。");
-        }
-        catch (OperationCanceledException)
-        {
-            UpdateStatus.Text = "已取消更新下载。";
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or Win32Exception or InvalidOperationException or ArgumentException)
-        {
-            UpdateStatus.Text = $"下载或启动更新失败：{error.Message}（可检查网络/镜像设置或点击「打开发布页」）。";
-            ShowStatus($"下载更新失败：{error.Message}", warning: true);
+            await updateService.VerifyFileSha256IfAvailableAsync(
+                installerPath,
+                release.SetupChecksumAsset,
+                release.SetupAsset.Name,
+                settings.DownloadMirrorPrefix,
+                progress,
+                ct);
+
+            downloadedInstallerPath = installerPath;
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                UpdateStatus.Text = $"新版本安装包已下载并校验完成（{Path.GetFileName(installerPath)}），可点击「查看更新详情」启动安装。";
+                OpenUpdatePromptButton.Content = "启动安装程序";
+                OpenUpdatePromptButton.Visibility = Visibility.Visible;
+            });
+
+            return new UpdatePromptDownloadResult(
+                ReadyToApply: true,
+                SummaryMessage: release.SetupChecksumAsset is not null
+                    ? "安装包已下载并通过 SHA-256 校验，点击「立即启动安装程序」继续升级。"
+                    : "安装包已下载完成，点击「立即启动安装程序」继续升级。",
+                ApplyButtonLabel: "立即启动安装程序");
         }
         finally
         {
-            UpdateProgressPanel.Visibility = Visibility.Collapsed;
             isCheckingOrDownloadingUpdate = false;
-            UpdateButton.IsEnabled = true;
+            _ = Dispatcher.BeginInvoke(() => UpdateButton.IsEnabled = true);
         }
+    }
+
+    private async Task<UpdatePromptDownloadResult> DownloadVelopackUpdateAsync(
+        ReleaseCheckResult release,
+        IProgress<UpdateDownloadProgress> progress,
+        CancellationToken ct)
+    {
+        var repo = GetEffectiveUpdateRepository();
+        var mirrorPrefix = settings.DownloadMirrorPrefix;
+        var primaryFeedUrl = AppUpdateService.BuildVelopackFeedUrl(repo, mirrorPrefix);
+        var directFeedUrl = AppUpdateService.BuildVelopackFeedUrl(repo, null);
+        var hasMirror = !string.Equals(primaryFeedUrl, directFeedUrl, StringComparison.Ordinal);
+
+        var manager = activeVelopackManager ?? new UpdateManager(primaryFeedUrl);
+        var updateInfo = pendingVelopackUpdate;
+
+        if (updateInfo is null)
+        {
+            progress.Report(new UpdateDownloadProgress("正在获取最新安装包清单…", null, 0, null));
+            updateInfo = await manager.CheckForUpdatesAsync();
+            if (updateInfo is null)
+            {
+                return new UpdatePromptDownloadResult(
+                    ReadyToApply: false,
+                    SummaryMessage: "当前已是最新版本，无需下载更新。",
+                    ApplyButtonLabel: "立即重启并更新");
+            }
+        }
+
+        var totalBytes = updateInfo.TargetFullRelease.Size > 0 ? updateInfo.TargetFullRelease.Size : (long?)null;
+        var stageLabel = hasMirror
+            ? $"正在通过加速镜像下载 RemoteDesk {release.TagName}…"
+            : $"正在下载 RemoteDesk {release.TagName}…";
+
+        progress.Report(new UpdateDownloadProgress(stageLabel, 0, 0, totalBytes));
+
+        try
+        {
+            await manager.DownloadUpdatesAsync(updateInfo, pct =>
+            {
+                var clamped = Math.Clamp(pct, 0, 100);
+                var received = totalBytes is > 0 ? (long)(totalBytes.Value * (clamped / 100.0)) : 0;
+                progress.Report(new UpdateDownloadProgress(stageLabel, clamped, received, totalBytes));
+            }, ct);
+        }
+        catch (Exception ex) when (hasMirror && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
+        {
+            progress.Report(new UpdateDownloadProgress("镜像下载失败，正在回退直连 GitHub…", 0, 0, totalBytes));
+            var directManager = new UpdateManager(directFeedUrl);
+            var directInfo = await directManager.CheckForUpdatesAsync()
+                ?? throw new InvalidOperationException("直连 GitHub 未检测到可下载的更新包。");
+
+            var directTotal = directInfo.TargetFullRelease.Size > 0 ? directInfo.TargetFullRelease.Size : totalBytes;
+            const string directStage = "正在从 GitHub 下载更新包…";
+            await directManager.DownloadUpdatesAsync(directInfo, pct =>
+            {
+                var clamped = Math.Clamp(pct, 0, 100);
+                var received = directTotal is > 0 ? (long)(directTotal.Value * (clamped / 100.0)) : 0;
+                progress.Report(new UpdateDownloadProgress(directStage, clamped, received, directTotal));
+            }, ct);
+
+            manager = directManager;
+            updateInfo = directInfo;
+        }
+
+        activeVelopackManager = manager;
+        pendingVelopackUpdate = updateInfo;
+        readyToInstall = updateInfo.TargetFullRelease;
+
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            UpdateStatus.Text = $"已准备好新版本 {readyToInstall.Version}，点击「立即重启更新」完成升级。";
+            UpdateButton.Content = "立即重启更新";
+            OpenUpdatePromptButton.Content = "立即重启更新";
+            OpenUpdatePromptButton.Visibility = Visibility.Visible;
+        });
+
+        return new UpdatePromptDownloadResult(
+            ReadyToApply: true,
+            SummaryMessage: $"RemoteDesk {readyToInstall.Version} 已下载就绪，点击「立即重启并更新」即可完成原地升级。",
+            ApplyButtonLabel: "立即重启并更新");
+    }
+
+    private Task<bool> ApplyDownloadedUpdateAsync()
+    {
+        if (isVelopackInstalled)
+        {
+            if (activeVelopackManager is null || readyToInstall is null)
+                return Task.FromResult(false);
+
+            activeVelopackManager.ApplyUpdatesAndRestart(readyToInstall);
+            return Task.FromResult(true);
+        }
+
+        if (string.IsNullOrWhiteSpace(downloadedInstallerPath) || !File.Exists(downloadedInstallerPath))
+            return Task.FromResult(false);
+
+        var launchInfo = AppUpdateService.CreateInstallerLaunch(downloadedInstallerPath);
+        using var installerProcess = Process.Start(launchInfo);
+        UpdateStatus.Text = $"安装包已启动（{Path.GetFileName(downloadedInstallerPath)}），请按向导完成升级。";
+        ShowStatus("已启动新版 RemoteDesk 安装程序。");
+        return Task.FromResult(true);
+    }
+
+    private void HandleUpdatePromptCompleted(ReleaseCheckResult release, UpdatePromptDismissReason reason)
+    {
+        var normalizedVersion = UpdatePromptPolicy.NormalizeVersionTag(release.LatestVersion);
+        switch (reason)
+        {
+            case UpdatePromptDismissReason.IgnoredVersion:
+                deferredUpdateRelease = null;
+                dismissedUpdateVersion = null;
+                if (!string.IsNullOrWhiteSpace(normalizedVersion))
+                {
+                    try
+                    {
+                        SaveSettings(settings with { IgnoredUpdateVersion = normalizedVersion });
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        ShowStatus("无法保存忽略版本设置，请检查本机用户目录写入权限。", warning: true);
+                    }
+                }
+                SetUpdateAvailableBadges(false);
+                UpdateStatus.Text = $"已忽略版本 {release.TagName}，下次发布更高版本时将恢复自动提醒（随时可手动点「检查更新」查看）。";
+                break;
+
+            case UpdatePromptDismissReason.RemindLater:
+                deferredUpdateRelease = null;
+                dismissedUpdateVersion = normalizedVersion;
+                var isIgnored = UpdatePromptPolicy.IsVersionIgnored(release.LatestVersion, settings.IgnoredUpdateVersion);
+                SetUpdateAvailableBadges(!isIgnored);
+                break;
+
+            case UpdatePromptDismissReason.Applied:
+                deferredUpdateRelease = null;
+                SetUpdateAvailableBadges(false);
+                break;
+        }
+    }
+
+    private async Task<ReleaseCheckResult?> TryFetchGitHubReleaseBestEffortAsync(string repo, CancellationToken ct)
+    {
+        try
+        {
+            return await updateService.CheckLatestReleaseAsync(CurrentAppVersion, repo, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void SetUpdateAvailableBadges(bool visible)
+    {
+        var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        EnginesUpdateBadge.Visibility = visibility;
+        SettingsUpdateAvailableBadge.Visibility = visibility;
     }
 
     private void ApplyReleaseNotesPreview(ReleaseCheckResult result)
     {
-        if (string.IsNullOrWhiteSpace(result.ReleaseNotes))
+        var summary = UpdatePromptPolicy.FormatPlainSummary(result.ReleaseNotes, maxLines: 5, maxChars: 360);
+        if (string.IsNullOrWhiteSpace(summary))
         {
             UpdateReleaseNotesBorder.Visibility = Visibility.Collapsed;
             return;
@@ -400,29 +789,22 @@ public partial class MainWindow
             ? $"最新版本 {result.TagName}"
             : $"{result.ReleaseName} 更新说明";
         UpdateReleaseTitle.Text = title;
-        UpdateReleaseNotesText.Text = SummarizeReleaseNotes(result.ReleaseNotes);
+        UpdateReleaseNotesText.Text = summary;
         UpdateReleaseNotesBorder.Visibility = Visibility.Visible;
-    }
-
-    private static string SummarizeReleaseNotes(string notes)
-    {
-        var lines = notes
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => line.Trim())
-            .Where(line => line.Length > 0)
-            .Take(5)
-            .ToArray();
-
-        var summary = string.Join('\n', lines);
-        return summary.Length > 360 ? summary[..360].TrimEnd() + "…" : summary;
     }
 
     private void ResetCachedUpdateState()
     {
         readyToInstall = null;
+        pendingVelopackUpdate = null;
         activeVelopackManager = null;
+        downloadedInstallerPath = null;
         latestReleaseResult = null;
+        deferredUpdateRelease = null;
+        dismissedUpdateVersion = null;
         UpdateButton.Content = "检查更新";
+        OpenUpdatePromptButton.Visibility = Visibility.Collapsed;
+        SetUpdateAvailableBadges(false);
         UpdateReleaseNotesBorder.Visibility = Visibility.Collapsed;
     }
 

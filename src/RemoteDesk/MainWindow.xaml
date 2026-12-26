@@ -268,10 +268,21 @@
                             <Button x:Name="EnginesNav" Style="{StaticResource NavRailButton}"
                                     Click="ShowEnginesPage" Margin="0,0,0,4"
                                     AutomationProperties.AutomationId="NavEngines" AutomationProperties.Name="引擎与设置">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE713;" Style="{StaticResource Icon}" FontSize="15" Margin="4,0,11,0" />
-                                    <TextBlock Text="引擎与设置" VerticalAlignment="Center" />
-                                </StackPanel>
+                                <DockPanel LastChildFill="True">
+                                    <Border x:Name="EnginesUpdateBadge" DockPanel.Dock="Right"
+                                            Background="{DynamicResource AccentSoft}"
+                                            BorderBrush="{DynamicResource AccentBorder}"
+                                            BorderThickness="1" CornerRadius="6" Padding="6,1"
+                                            VerticalAlignment="Center" Visibility="Collapsed"
+                                            ToolTip="发现新版本，点击查看更新详情">
+                                        <TextBlock Text="新版本" FontSize="10" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Accent}" />
+                                    </Border>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE713;" Style="{StaticResource Icon}" FontSize="15" Margin="4,0,11,0" />
+                                        <TextBlock Text="引擎与设置" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </DockPanel>
                             </Button>
                         </StackPanel>
                     </Grid>
@@ -2434,6 +2445,10 @@
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,10">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="OpenUpdatePromptButton" Content="查看更新详情" Click="OpenUpdatePromptClicked"
+                                                Style="{StaticResource CompactPrimaryButton}" MinHeight="34" Margin="0,0,8,0"
+                                                Visibility="Collapsed"
+                                                AutomationProperties.AutomationId="OpenUpdatePrompt" />
                                         <Button x:Name="UpdateButton" Content="检查更新" Click="UpdateClicked"
                                                 Style="{StaticResource CompactPrimaryButton}" MinHeight="34" Margin="0,0,8,0"
                                                 AutomationProperties.AutomationId="CheckUpdates" />
@@ -2447,6 +2462,25 @@
                                             <TextBlock x:Name="UpdateModeBadgeText" Text="直连 Release 更新" FontSize="11"
                                                        FontWeight="SemiBold" Foreground="{DynamicResource Accent}" />
                                         </Border>
+                                        <Border x:Name="SettingsUpdateAvailableBadge" Background="{DynamicResource WarningSoft}"
+                                                CornerRadius="6" Padding="8,2" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                Visibility="Collapsed">
+                                            <TextBlock Text="有新版本" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Warning}" />
+                                        </Border>
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <DockPanel Margin="0,0,0,10">
+                                    <CheckBox x:Name="AutoCheckUpdatesToggle" DockPanel.Dock="Right"
+                                              Style="{StaticResource ModernToggleSwitch}" Content="已开启"
+                                              VerticalAlignment="Center"
+                                              Checked="AutoCheckUpdatesToggled" Unchecked="AutoCheckUpdatesToggled"
+                                              AutomationProperties.AutomationId="AutoCheckUpdatesToggle" />
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Text="自动检查更新" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBlock Text="启动时与每 6 小时自动检查新版本并提示更新内容（绝不后台静默下载）。"
+                                                   FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                     </StackPanel>
                                 </DockPanel>
 

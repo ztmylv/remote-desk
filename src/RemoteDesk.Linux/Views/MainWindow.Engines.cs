@@ -1,10 +1,13 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
@@ -200,10 +203,17 @@ public partial class MainWindow
     private readonly Dictionary<EngineKind, EngineCardViewModel> engineCardMap = [];
     private readonly AppUpdateService updateService = new();
     private readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(6) };
+    private readonly DispatcherTimer deferredUpdateMonitorTimer = new() { Interval = TimeSpan.FromSeconds(1.5) };
 
     private CancellationTokenSource? updateCts;
     private ReleaseCheckResult? latestReleaseResult;
+    private ReleaseCheckResult? deferredUpdateRelease;
+    private string? dismissedUpdateVersion;
+    private string? downloadedDebPath;
+    private string? downloadedDebAssetName;
+    private UpdatePromptWindow? activeUpdatePromptWindow;
     private bool isCheckingOrDownloadingUpdate;
+    private bool isSyncingAutoUpdateToggle = true;
 
     private string CurrentAppVersion =>
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.2.10";
@@ -523,8 +533,60 @@ public partial class MainWindow
     {
         AppVersionText.Text = $"RemoteDesk {CurrentAppVersion}";
         UpdateRepoInput.Text = GetEffectiveUpdateRepository();
-        updateTimer.Tick += async (_, _) => await SafeCheckUpdatesAsync(userInitiated: false);
+        SyncAutoCheckUpdatesToggleFromSettings();
+        UpdateStatusText.Text = "启动时与每 6 小时检查 GitHub 最新版本并展示更新内容（不会后台静默下载），支持系统内一键安装 .deb。";
+        SetUpdateAvailableBadges(false);
+        OpenUpdatePromptButton.IsVisible = false;
+
+        updateTimer.Tick += async (_, _) =>
+        {
+            if (UpdatePromptPolicy.ShouldRunAutomaticCheck(settings.AutoCheckUpdates))
+                await SafeCheckUpdatesAsync(userInitiated: false);
+        };
         updateTimer.Start();
+
+        deferredUpdateMonitorTimer.Tick += (_, _) =>
+        {
+            if (deferredUpdateRelease is null)
+            {
+                deferredUpdateMonitorTimer.Stop();
+                return;
+            }
+            TryShowDeferredUpdatePrompt();
+        };
+    }
+
+    private void SyncAutoCheckUpdatesToggleFromSettings()
+    {
+        isSyncingAutoUpdateToggle = true;
+        try
+        {
+            AutoCheckUpdatesToggle.IsChecked = settings.AutoCheckUpdates;
+        }
+        finally
+        {
+            isSyncingAutoUpdateToggle = false;
+        }
+    }
+
+    private void AutoCheckUpdatesToggled(object? sender, RoutedEventArgs e)
+    {
+        if (isSyncingAutoUpdateToggle)
+            return;
+
+        var enabled = AutoCheckUpdatesToggle.IsChecked == true;
+        try
+        {
+            SaveSettings(settings with { AutoCheckUpdates = enabled });
+            ShowStatus(enabled
+                ? "已开启启动与定时自动检查更新（仅提示，不静默下载）。"
+                : "已关闭自动检查更新，你仍可随时在此页手动点击「检查更新」。");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            SyncAutoCheckUpdatesToggleFromSettings();
+            ShowStatus($"无法保存自动检查更新设置：{error.Message}", warning: true);
+        }
     }
 
     private void SaveUpdateRepoClicked(object? sender, RoutedEventArgs e)
@@ -563,29 +625,37 @@ public partial class MainWindow
 
     private void OpenUpdateReleasePageClicked(object? sender, RoutedEventArgs e)
     {
-        var url = latestReleaseResult?.ReleasePageUrl ?? AppUpdateService.BuildReleasesPageUrl(GetEffectiveUpdateRepository());
+        OpenUpdateReleasePage(latestReleaseResult?.ReleasePageUrl);
+    }
+
+    private void OpenUpdateReleasePage(string? explicitUrl)
+    {
+        var url = !string.IsNullOrWhiteSpace(explicitUrl)
+            ? explicitUrl
+            : AppUpdateService.BuildReleasesPageUrl(GetEffectiveUpdateRepository());
         if (!TryOpenExternalTarget(url, out var err))
             ShowStatus($"无法打开浏览器，请手动访问 {url}（{err}）。", warning: true);
     }
 
+    private void OpenUpdatePromptClicked(object? sender, RoutedEventArgs e)
+    {
+        if (latestReleaseResult is not { IsUpdateAvailable: true } release)
+            return;
+
+        var wasIgnored = UpdatePromptPolicy.IsVersionIgnored(release.LatestVersion, settings.IgnoredUpdateVersion);
+        ShowUpdatePromptWindow(release, wasIgnored);
+    }
+
     private async void UpdateClicked(object? sender, RoutedEventArgs e)
     {
-        if (latestReleaseResult is { IsUpdateAvailable: true } availableRelease)
-        {
-            if (availableRelease.SetupAsset is { } debAsset)
-            {
-                await DownloadDebPackageAsync(debAsset);
-                return;
-            }
-            OpenUpdateReleasePageClicked(sender, e);
-            return;
-        }
-
         await SafeCheckUpdatesAsync(userInitiated: true);
     }
 
     private async Task SafeCheckUpdatesAsync(bool userInitiated)
     {
+        if (!userInitiated && !UpdatePromptPolicy.ShouldRunAutomaticCheck(settings.AutoCheckUpdates))
+            return;
+
         if (isCheckingOrDownloadingUpdate)
             return;
 
@@ -609,8 +679,20 @@ public partial class MainWindow
             latestReleaseResult = result;
             ApplyReleaseNotesPreview(result);
 
+            if (downloadedDebAssetName is not null &&
+                (result.SetupAsset is null ||
+                 !string.Equals(downloadedDebAssetName, result.SetupAsset.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                downloadedDebPath = null;
+                downloadedDebAssetName = null;
+            }
+
             if (!result.IsUpdateAvailable)
             {
+                deferredUpdateRelease = null;
+                deferredUpdateMonitorTimer.Stop();
+                SetUpdateAvailableBadges(false);
+                OpenUpdatePromptButton.IsVisible = false;
                 UpdateStatusText.Text = string.IsNullOrEmpty(result.TagName)
                     ? $"当前已是最新版本（{CurrentAppVersion}）。"
                     : $"当前已是最新版本（当前 {CurrentAppVersion}，仓库最新 {result.TagName}）。";
@@ -620,19 +702,7 @@ public partial class MainWindow
                 return;
             }
 
-            if (result.SetupAsset is not null)
-            {
-                var sizeMb = result.SetupAsset.SizeBytes > 0
-                    ? $"，约 {result.SetupAsset.SizeBytes / (1024.0 * 1024.0):0.0} MB"
-                    : "";
-                UpdateStatusText.Text = $"发现新版本 {result.TagName}（{result.SetupAsset.Name}{sizeMb}），点击「下载更新包」获取安装指令。";
-                UpdateButton.Content = "下载更新包";
-            }
-            else
-            {
-                UpdateStatusText.Text = $"发现新版本 {result.TagName}，可点击「打开发布页」手动下载。";
-                UpdateButton.Content = "打开发布页";
-            }
+            HandleAvailableReleaseEvaluation(result, userInitiated);
         }
         catch (OperationCanceledException)
         {
@@ -652,64 +722,332 @@ public partial class MainWindow
         }
     }
 
-    private async Task DownloadDebPackageAsync(ReleaseAssetInfo asset)
+    private void HandleAvailableReleaseEvaluation(ReleaseCheckResult release, bool userInitiated)
     {
-        if (isCheckingOrDownloadingUpdate)
+        var evaluation = UpdatePromptPolicy.Evaluate(new UpdatePromptContext(
+            CurrentVersion: CurrentAppVersion,
+            LatestVersion: release.LatestVersion,
+            AutoCheckUpdates: settings.AutoCheckUpdates,
+            IgnoredUpdateVersion: settings.IgnoredUpdateVersion,
+            DismissedSessionVersion: dismissedUpdateVersion,
+            IsManualCheck: userInitiated,
+            IsStreamingActive: activeStreamWindows.Count > 0 || Volatile.Read(ref activeStreamCount) > 0,
+            IsWindowMinimizedOrBackground: !IsMainWindowReadyForUpdatePrompt()));
+
+        SetUpdateAvailableBadges(evaluation.ShowUpdateBadge);
+        OpenUpdatePromptButton.IsVisible = true;
+        UpdateButton.Content = "检查更新";
+
+        var sizeLabel = UpdatePromptPolicy.FormatFileSize(release.SetupAsset?.SizeBytes ?? 0);
+        var sizeSuffix = string.IsNullOrEmpty(sizeLabel) ? string.Empty : $"，约 {sizeLabel}";
+
+        if (evaluation.WasPreviouslyIgnored && !userInitiated)
+        {
+            UpdateStatusText.Text = $"发现新版本 {release.TagName}（已忽略此版本；手动点击「检查更新」仍可查看并更新）。";
+        }
+        else if (release.SetupAsset is not null)
+        {
+            UpdateStatusText.Text = $"发现新版本 {release.TagName}（{release.SetupAsset.Name}{sizeSuffix}），点击「查看更新详情」确认并开始系统内更新。";
+        }
+        else
+        {
+            UpdateStatusText.Text = $"发现新版本 {release.TagName}，可点击「查看更新详情」或「打开发布页」了解详情。";
+        }
+
+        if (evaluation.ShouldShowModal)
+        {
+            deferredUpdateRelease = null;
+            deferredUpdateMonitorTimer.Stop();
+            ShowUpdatePromptWindow(release, evaluation.WasPreviouslyIgnored);
+        }
+        else if (evaluation.ShouldDeferPrompt)
+        {
+            deferredUpdateRelease = release;
+            if (!deferredUpdateMonitorTimer.IsEnabled)
+                deferredUpdateMonitorTimer.Start();
+        }
+        else if (evaluation.Decision == UpdatePromptDecision.SuppressedByIgnoredVersion)
+        {
+            deferredUpdateRelease = null;
+            deferredUpdateMonitorTimer.Stop();
+        }
+    }
+
+    private bool IsMainWindowReadyForUpdatePrompt() =>
+        IsVisible && WindowState != WindowState.Minimized && IsActive;
+
+    private void TryShowDeferredUpdatePrompt()
+    {
+        if (deferredUpdateRelease is null ||
+            activeUpdatePromptWindow is not null ||
+            isCheckingOrDownloadingUpdate)
+        {
             return;
+        }
+
+        var candidate = deferredUpdateRelease;
+        var evaluation = UpdatePromptPolicy.Evaluate(new UpdatePromptContext(
+            CurrentVersion: CurrentAppVersion,
+            LatestVersion: candidate.LatestVersion,
+            AutoCheckUpdates: settings.AutoCheckUpdates,
+            IgnoredUpdateVersion: settings.IgnoredUpdateVersion,
+            DismissedSessionVersion: dismissedUpdateVersion,
+            IsManualCheck: false,
+            IsStreamingActive: activeStreamWindows.Count > 0 || Volatile.Read(ref activeStreamCount) > 0,
+            IsWindowMinimizedOrBackground: !IsMainWindowReadyForUpdatePrompt()));
+
+        if (evaluation.ShouldShowModal)
+        {
+            deferredUpdateRelease = null;
+            deferredUpdateMonitorTimer.Stop();
+            ShowUpdatePromptWindow(candidate, evaluation.WasPreviouslyIgnored);
+        }
+        else if (!evaluation.ShouldDeferPrompt)
+        {
+            deferredUpdateRelease = null;
+            deferredUpdateMonitorTimer.Stop();
+            SetUpdateAvailableBadges(evaluation.ShowUpdateBadge);
+        }
+    }
+
+    private void ShowUpdatePromptWindow(ReleaseCheckResult release, bool wasPreviouslyIgnored)
+    {
+        if (activeUpdatePromptWindow is not null)
+        {
+            try
+            {
+                if (activeUpdatePromptWindow.WindowState == WindowState.Minimized)
+                    activeUpdatePromptWindow.WindowState = WindowState.Normal;
+                activeUpdatePromptWindow.Activate();
+            }
+            catch
+            {
+            }
+            return;
+        }
+
+        var dialog = new UpdatePromptWindow(new LinuxUpdatePromptOptions(
+            Release: release,
+            WasPreviouslyIgnored: wasPreviouslyIgnored,
+            DownloadAndInstallAction: (progress, ct) => DownloadVerifyAndInstallLinuxReleaseAsync(release, progress, ct),
+            RetryInstallOnlyAction: (progress, ct) => RetryInstallVerifiedDebAsync(progress, ct),
+            RestartAppAction: RestartApplicationAfterUpdate,
+            OpenReleasePageAction: () => OpenUpdateReleasePage(release.ReleasePageUrl),
+            OnCompleted: reason => HandleUpdatePromptCompleted(release, reason)));
+
+        activeUpdatePromptWindow = dialog;
+        dialog.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(activeUpdatePromptWindow, dialog))
+                activeUpdatePromptWindow = null;
+        };
+        dialog.Show(this);
+    }
+
+    private async Task<LinuxUpdateInstallOutcome> DownloadVerifyAndInstallLinuxReleaseAsync(
+        ReleaseCheckResult release,
+        IProgress<UpdateDownloadProgress> progress,
+        CancellationToken ct)
+    {
+        if (release.SetupAsset is null)
+        {
+            return new LinuxUpdateInstallOutcome(
+                InstalledSuccessfully: false,
+                Message: "该版本未附带 Linux 安装包，请点击右上角「查看完整发布页」手动下载。");
+        }
 
         isCheckingOrDownloadingUpdate = true;
-        UpdateButton.IsEnabled = false;
-        UpdateProgressPanel.IsVisible = true;
-        UpdateProgressStageText.Text = "正在下载安装包…";
-        UpdateProgressPercentText.Text = "";
-        UpdateProgressBar.IsIndeterminate = true;
-
-        updateCts?.Cancel();
-        updateCts?.Dispose();
-        var cts = new CancellationTokenSource();
-        updateCts = cts;
-
-        var progress = new Progress<UpdateDownloadProgress>(p =>
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                UpdateProgressStageText.Text = p.Stage;
-                if (p.Percentage is { } pct)
-                {
-                    UpdateProgressBar.IsIndeterminate = false;
-                    UpdateProgressBar.Value = Math.Clamp(pct, 0, 100);
-                    UpdateProgressPercentText.Text = $"{pct:0}%";
-                }
-                else
-                {
-                    UpdateProgressBar.IsIndeterminate = true;
-                    UpdateProgressPercentText.Text = "";
-                }
-            });
-        });
+        Dispatcher.UIThread.Post(() => UpdateButton.IsEnabled = false);
 
         try
         {
-            var downloadedPath = await updateService.DownloadInstallerAsync(asset, settings.DownloadMirrorPrefix, progress, cts.Token);
-            var hint = downloadedPath.EndsWith(".deb", StringComparison.OrdinalIgnoreCase)
-                ? AppUpdateService.BuildLinuxDebInstallHint(downloadedPath)
-                : $"tar -xzf \"{downloadedPath}\"";
-            UpdateDebCommandBox.Text = hint;
-            UpdateDebHintBox.IsVisible = true;
-            UpdateStatusText.Text = $"已下载到 {downloadedPath}，请在终端执行以下命令完成安装：";
-            ShowStatus($"更新包已下载：{downloadedPath}");
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or ArgumentException)
-        {
-            UpdateStatusText.Text = $"下载更新失败：{error.Message}";
-            ShowStatus($"下载更新失败：{error.Message}", warning: true);
+            var downloadedPath = await updateService.DownloadInstallerAsync(
+                release.SetupAsset,
+                settings.DownloadMirrorPrefix,
+                progress,
+                ct);
+
+            await updateService.VerifyFileSha256IfAvailableAsync(
+                downloadedPath,
+                release.SetupChecksumAsset,
+                release.SetupAsset.Name,
+                settings.DownloadMirrorPrefix,
+                progress,
+                ct);
+
+            if (!downloadedPath.EndsWith(".deb", StringComparison.OrdinalIgnoreCase))
+            {
+                var tarHint = downloadedPath.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)
+                    ? UbuntuInAppUpdater.BuildFallbackTarExtractCommand(downloadedPath)
+                    : $"# 已下载到 {downloadedPath}";
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    UpdateDebCommandBox.Text = tarHint;
+                    UpdateDebHintBox.IsVisible = true;
+                    UpdateStatusText.Text = $"更新压缩包已下载并校验完成（{downloadedPath}），请复制命令解压安装。";
+                });
+
+                return new LinuxUpdateInstallOutcome(
+                    InstalledSuccessfully: false,
+                    Message: "此版本提供的是压缩包（非 .deb），请复制下方命令在终端解压升级。",
+                    FallbackCommand: tarHint,
+                    CanRetryInstallWithoutRedownload: false);
+            }
+
+            downloadedDebPath = downloadedPath;
+            downloadedDebAssetName = release.SetupAsset.Name;
+
+            return await RunPkexecDebInstallAsync(downloadedPath, progress, ct);
         }
         finally
         {
-            UpdateProgressPanel.IsVisible = false;
             isCheckingOrDownloadingUpdate = false;
-            UpdateButton.IsEnabled = true;
+            Dispatcher.UIThread.Post(() => UpdateButton.IsEnabled = true);
         }
+    }
+
+    private async Task<LinuxUpdateInstallOutcome> RetryInstallVerifiedDebAsync(
+        IProgress<UpdateDownloadProgress> progress,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(downloadedDebPath) || !File.Exists(downloadedDebPath))
+        {
+            if (latestReleaseResult is { IsUpdateAvailable: true } release)
+                return await DownloadVerifyAndInstallLinuxReleaseAsync(release, progress, ct);
+
+            return new LinuxUpdateInstallOutcome(
+                InstalledSuccessfully: false,
+                Message: "已下载的安装包不存在，请重新检查并下载更新。");
+        }
+
+        isCheckingOrDownloadingUpdate = true;
+        Dispatcher.UIThread.Post(() => UpdateButton.IsEnabled = false);
+
+        try
+        {
+            return await RunPkexecDebInstallAsync(downloadedDebPath, progress, ct);
+        }
+        finally
+        {
+            isCheckingOrDownloadingUpdate = false;
+            Dispatcher.UIThread.Post(() => UpdateButton.IsEnabled = true);
+        }
+    }
+
+    private async Task<LinuxUpdateInstallOutcome> RunPkexecDebInstallAsync(
+        string debPath,
+        IProgress<UpdateDownloadProgress> progress,
+        CancellationToken ct)
+    {
+        var statusProgress = new Progress<string>(stage =>
+            progress.Report(new UpdateDownloadProgress(stage, null, 0, null)));
+
+        var installResult = await UbuntuInAppUpdater.InstallDebWithPkexecAsync(debPath, statusProgress, ct);
+
+        if (installResult.Status == UbuntuDebInstallStatus.Succeeded)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                UpdateDebHintBox.IsVisible = false;
+                UpdateStatusText.Text = installResult.Message;
+                ShowStatus("系统内更新已安装完成，请重启 RemoteDesk 以启用新版本。");
+            });
+
+            return new LinuxUpdateInstallOutcome(
+                InstalledSuccessfully: true,
+                Message: installResult.Message);
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!string.IsNullOrWhiteSpace(installResult.FallbackCommand))
+            {
+                UpdateDebCommandBox.Text = installResult.FallbackCommand;
+                UpdateDebHintBox.IsVisible = true;
+            }
+            UpdateStatusText.Text = installResult.Message;
+        });
+
+        return new LinuxUpdateInstallOutcome(
+            InstalledSuccessfully: false,
+            Message: installResult.Message,
+            FallbackCommand: installResult.FallbackCommand,
+            CanRetryInstallWithoutRedownload: installResult.Status is
+                UbuntuDebInstallStatus.CancelledByUser or
+                UbuntuDebInstallStatus.ElevationUnavailable or
+                UbuntuDebInstallStatus.Failed);
+    }
+
+    private void RestartApplicationAfterUpdate()
+    {
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+            {
+                var startInfo = new ProcessStartInfo(exePath)
+                {
+                    UseShellExecute = false,
+                };
+                Process.Start(startInfo);
+            }
+
+            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+                desktop.Shutdown();
+            else
+                Close();
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"新版本已安装完成，请手动关闭并重新打开 RemoteDesk（自动重启失败：{ex.Message}）。", warning: true);
+        }
+    }
+
+    private void HandleUpdatePromptCompleted(ReleaseCheckResult release, LinuxUpdatePromptDismissReason reason)
+    {
+        var normalizedVersion = UpdatePromptPolicy.NormalizeVersionTag(release.LatestVersion);
+        switch (reason)
+        {
+            case LinuxUpdatePromptDismissReason.IgnoredVersion:
+                deferredUpdateRelease = null;
+                deferredUpdateMonitorTimer.Stop();
+                dismissedUpdateVersion = null;
+                if (!string.IsNullOrWhiteSpace(normalizedVersion))
+                {
+                    try
+                    {
+                        SaveSettings(settings with { IgnoredUpdateVersion = normalizedVersion });
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        ShowStatus($"无法保存忽略版本设置：{error.Message}", warning: true);
+                    }
+                }
+                SetUpdateAvailableBadges(false);
+                UpdateStatusText.Text = $"已忽略版本 {release.TagName}，下次发布更高版本时将恢复自动提醒（随时可手动点「检查更新」查看）。";
+                break;
+
+            case LinuxUpdatePromptDismissReason.RemindLater:
+                deferredUpdateRelease = null;
+                deferredUpdateMonitorTimer.Stop();
+                dismissedUpdateVersion = normalizedVersion;
+                var isIgnored = UpdatePromptPolicy.IsVersionIgnored(release.LatestVersion, settings.IgnoredUpdateVersion);
+                SetUpdateAvailableBadges(!isIgnored);
+                break;
+
+            case LinuxUpdatePromptDismissReason.Installed:
+                deferredUpdateRelease = null;
+                deferredUpdateMonitorTimer.Stop();
+                SetUpdateAvailableBadges(false);
+                break;
+        }
+    }
+
+    private void SetUpdateAvailableBadges(bool visible)
+    {
+        EnginesUpdateBadge.IsVisible = visible;
+        SettingsUpdateAvailableBadge.IsVisible = visible;
     }
 
     private async void CopyDebInstallHintClicked(object? sender, RoutedEventArgs e)
@@ -720,7 +1058,8 @@ public partial class MainWindow
 
     private void ApplyReleaseNotesPreview(ReleaseCheckResult result)
     {
-        if (string.IsNullOrWhiteSpace(result.ReleaseNotes))
+        var summary = UpdatePromptPolicy.FormatPlainSummary(result.ReleaseNotes, maxLines: 5, maxChars: 360);
+        if (string.IsNullOrWhiteSpace(summary))
         {
             UpdateReleaseNotesBorder.IsVisible = false;
             return;
@@ -729,17 +1068,22 @@ public partial class MainWindow
         UpdateReleaseTitle.Text = string.IsNullOrWhiteSpace(result.ReleaseName)
             ? $"最新版本 {result.TagName}"
             : $"{result.ReleaseName} 更新说明";
-        UpdateReleaseNotesText.Text = result.ReleaseNotes.Length > 360
-            ? result.ReleaseNotes[..360].TrimEnd() + "…"
-            : result.ReleaseNotes;
+        UpdateReleaseNotesText.Text = summary;
         UpdateReleaseNotesBorder.IsVisible = true;
     }
 
     private void ResetCachedUpdateState()
     {
         latestReleaseResult = null;
+        deferredUpdateRelease = null;
+        deferredUpdateMonitorTimer.Stop();
+        dismissedUpdateVersion = null;
+        downloadedDebPath = null;
+        downloadedDebAssetName = null;
         UpdateDebHintBox.IsVisible = false;
         UpdateReleaseNotesBorder.IsVisible = false;
+        OpenUpdatePromptButton.IsVisible = false;
+        SetUpdateAvailableBadges(false);
         UpdateButton.Content = "检查更新";
     }
 
