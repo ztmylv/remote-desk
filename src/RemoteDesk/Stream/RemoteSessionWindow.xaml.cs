@@ -1732,6 +1732,7 @@ public partial class RemoteSessionWindow : Window
 
     private async Task ApplyRemotePrivacyBgFitModeAsync(string fitMode)
     {
+        var previousFitMode = _remotePrivacyBgFitMode;
         _remotePrivacyBgFitMode = PrivacyBackgroundStore.NormalizeFitMode(fitMode);
         UpdatePrivacyBgPopupUi();
 
@@ -1756,18 +1757,31 @@ public partial class RemoteSessionWindow : Window
             {
                 _remotePrivacyBgInfo = new AgentPrivacyBackgroundInfoDto(
                     true, res.HasBackground, res.FileName, res.MimeType, res.FitMode, res.SizeBytes, res.Sha256, res.IsAnimated);
+                _remotePrivacyBgFitMode = PrivacyBackgroundStore.NormalizeFitMode(res.FitMode);
                 _overlay?.ShowToast(res.Message ?? "已更新远程防窥背景填充模式");
             }
             else
             {
+                _remotePrivacyBgFitMode = PrivacyBackgroundStore.NormalizeFitMode(_remotePrivacyBgInfo?.FitMode ?? previousFitMode);
                 _overlay?.ShowToast(FormatRemotePrivacyBgError(res));
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!_isClosing && session == _activeSession)
+            {
+                _remotePrivacyBgFitMode = PrivacyBackgroundStore.NormalizeFitMode(_remotePrivacyBgInfo?.FitMode ?? previousFitMode);
+                _overlay?.ShowToast($"更新远程防窥背景填充模式失败：{ex.Message}");
             }
         }
         finally
         {
             _privacyBgBusy = false;
-            UpdateSessionActions();
-            UpdatePrivacyBgPopupUi();
+            if (!_isClosing)
+            {
+                UpdateSessionActions();
+                UpdatePrivacyBgPopupUi();
+            }
         }
     }
 
@@ -1802,15 +1816,25 @@ public partial class RemoteSessionWindow : Window
         if (string.IsNullOrWhiteSpace(selectedPath))
             return;
 
-        var fi = new FileInfo(selectedPath);
-        if (fi.Length <= 0)
+        FileInfo fi;
+        try
         {
-            _overlay?.ShowToast("所选图片文件为空");
-            return;
+            fi = new FileInfo(selectedPath);
+            if (!fi.Exists || fi.Length <= 0)
+            {
+                _overlay?.ShowToast("所选图片文件为空或不存在");
+                return;
+            }
+            if (fi.Length > PrivacyBackgroundConstants.MaxFileSizeBytes)
+            {
+                _overlay?.ShowToast("防窥背景图片不能超过 20 MB");
+                return;
+            }
         }
-        if (fi.Length > PrivacyBackgroundConstants.MaxFileSizeBytes)
+        catch (Exception ex)
         {
-            _overlay?.ShowToast("防窥背景图片不能超过 20 MB");
+            if (!_isClosing)
+                _overlay?.ShowToast($"无法读取所选图片：{ex.Message}");
             return;
         }
 
@@ -1859,11 +1883,19 @@ public partial class RemoteSessionWindow : Window
                 _overlay?.ShowToast(FormatRemotePrivacyBgError(res));
             }
         }
+        catch (Exception ex)
+        {
+            if (!_isClosing && session == _activeSession)
+                _overlay?.ShowToast($"上传远程防窥背景失败：{ex.Message}");
+        }
         finally
         {
             _privacyBgBusy = false;
-            UpdateSessionActions();
-            UpdatePrivacyBgPopupUi();
+            if (!_isClosing)
+            {
+                UpdateSessionActions();
+                UpdatePrivacyBgPopupUi();
+            }
         }
     }
 
@@ -1893,11 +1925,19 @@ public partial class RemoteSessionWindow : Window
                 _overlay?.ShowToast(FormatRemotePrivacyBgError(res));
             }
         }
+        catch (Exception ex)
+        {
+            if (!_isClosing && session == _activeSession)
+                _overlay?.ShowToast($"恢复默认防窥背景失败：{ex.Message}");
+        }
         finally
         {
             _privacyBgBusy = false;
-            UpdateSessionActions();
-            UpdatePrivacyBgPopupUi();
+            if (!_isClosing)
+            {
+                UpdateSessionActions();
+                UpdatePrivacyBgPopupUi();
+            }
         }
     }
 

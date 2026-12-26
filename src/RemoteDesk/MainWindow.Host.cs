@@ -856,7 +856,7 @@ public partial class MainWindow
                 result.Message ?? (result.Ok ? "已保存自定义防窥背景。" : "保存防窥背景失败。"),
                 warning: !result.Ok);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
             ShowStatus($"保存防窥背景失败：{ex.Message}", warning: true);
         }
@@ -873,7 +873,11 @@ public partial class MainWindow
 
     private async void HostPrivacyBgFitModeChanged(object sender, RoutedEventArgs e)
     {
-        if (isSyncingHostPrivacyBgUi || !OperatingSystem.IsWindows())
+        if (isSyncingHostPrivacyBgUi
+            || !OperatingSystem.IsWindows()
+            || !IsLoaded
+            || HostPrivacyBgFitContainRadio is null
+            || HostPrivacyBgPreviewImage is null)
             return;
 
         var fitMode = HostPrivacyBgFitContainRadio.IsChecked == true
@@ -887,24 +891,34 @@ public partial class MainWindow
         if (WindowsPrivacyBackgroundHelper.LoadActiveItem() is null)
             return;
 
-        AgentPrivacyBackgroundResultDto result;
-        if (WindowsServiceInstaller.GetServiceStatus().Running)
+        try
         {
-            result = await AgentIpcClient.UpdatePrivacyBackgroundFitModeAsync(fitMode);
-        }
-        else if (localHostPeerHost is not null)
-        {
-            result = await localHostPeerHost.UpdatePrivacyBackgroundFitModeAsync(fitMode);
-        }
-        else
-        {
-            result = WindowsPrivacyBackgroundHelper.UpdateFitMode(fitMode, preferProgramData: false);
-            if (result.Ok)
-                await NotifyLocalSessionBridgePrivacyReloadAsync(cleared: false);
-        }
+            AgentPrivacyBackgroundResultDto result;
+            if (WindowsServiceInstaller.GetServiceStatus().Running)
+            {
+                result = await AgentIpcClient.UpdatePrivacyBackgroundFitModeAsync(fitMode);
+            }
+            else if (localHostPeerHost is not null)
+            {
+                result = await localHostPeerHost.UpdatePrivacyBackgroundFitModeAsync(fitMode);
+            }
+            else
+            {
+                result = WindowsPrivacyBackgroundHelper.UpdateFitMode(fitMode, preferProgramData: false);
+                if (result.Ok)
+                    await NotifyLocalSessionBridgePrivacyReloadAsync(cleared: false);
+            }
 
-        RefreshHostPrivacyBackgroundUi();
-        ShowStatus(result.Message ?? (result.Ok ? "已更新防窥背景填充模式。" : "更新填充模式失败。"), warning: !result.Ok);
+            ShowStatus(result.Message ?? (result.Ok ? "已更新防窥背景填充模式。" : "更新填充模式失败。"), warning: !result.Ok);
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"更新填充模式失败：{ex.Message}", warning: true);
+        }
+        finally
+        {
+            RefreshHostPrivacyBackgroundUi();
+        }
     }
 
     private async void ClearHostPrivacyBackgroundClicked(object sender, RoutedEventArgs e)
@@ -933,6 +947,10 @@ public partial class MainWindow
 
             RefreshHostPrivacyBackgroundUi();
             ShowStatus(result.Message ?? (result.Ok ? "已恢复默认纯黑防窥背景。" : "清除防窥背景失败。"), warning: !result.Ok);
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"清除防窥背景失败：{ex.Message}", warning: true);
         }
         finally
         {

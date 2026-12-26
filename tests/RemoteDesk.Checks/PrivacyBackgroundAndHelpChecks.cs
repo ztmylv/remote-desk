@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using RemoteDesk;
 
 internal static class PrivacyBackgroundAndHelpChecks
@@ -339,6 +341,149 @@ internal static class PrivacyBackgroundAndHelpChecks
             AssertTrue(beginnerPrompt.Contains("20", StringComparison.Ordinal));
             AssertTrue(beginnerPrompt.Contains("bash server/deploy.sh", StringComparison.Ordinal));
         });
+
+        yield return ("WPF XAML IsChecked=\"True\" Checked handlers guard InitializeComponent startup", () =>
+        {
+            var repoRoot = FindRepoRoot();
+            var wpfDir = Path.Combine(repoRoot, "src", "RemoteDesk");
+            var xamlFiles = Directory.EnumerateFiles(wpfDir, "*.xaml", SearchOption.AllDirectories)
+                .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
+                         && !p.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            AssertTrue(xamlFiles.Count > 0);
+
+            var allCs = string.Join("\n", Directory.EnumerateFiles(wpfDir, "*.cs", SearchOption.AllDirectories)
+                .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
+                         && !p.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                .Select(File.ReadAllText));
+
+            // Self-test: verify our analyzer rejects the original v2.2.9 crashing handler
+            // (which only checked `LoadActiveItem() is null` AFTER dereferencing `HostPrivacyBgFitContainRadio.IsChecked`).
+            const string brokenV229Handler = """
+                private async void BrokenFitModeChanged(object sender, RoutedEventArgs e)
+                {
+                    if (isSyncingHostPrivacyBgUi || !OperatingSystem.IsWindows())
+                        return;
+
+                    var fitMode = HostPrivacyBgFitContainRadio.IsChecked == true ? "contain" : "cover";
+                    if (WindowsPrivacyBackgroundHelper.LoadActiveItem() is null)
+                        return;
+                }
+                """;
+            Equal(false, HandlerHasLeadingInitGuard(brokenV229Handler, "BrokenFitModeChanged"));
+
+            var checkedHandlers = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var xamlFile in xamlFiles)
+            {
+                var doc = XDocument.Load(xamlFile);
+                foreach (var el in doc.Descendants())
+                {
+                    var isChecked = el.Attribute("IsChecked")?.Value;
+                    var checkedHandler = el.Attribute("Checked")?.Value;
+                    if (string.Equals(isChecked, "True", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(checkedHandler))
+                        checkedHandlers.Add(checkedHandler.Trim());
+                }
+            }
+
+            AssertTrue(checkedHandlers.Contains("HostPrivacyBgFitModeChanged"));
+            foreach (var handler in checkedHandlers)
+            {
+                if (!HandlerHasLeadingInitGuard(allCs, handler))
+                    throw new InvalidOperationException($"Handler '{handler}' fires during InitializeComponent() when IsChecked=\"True\" and must guard against null/unloaded controls before dereferencing UI elements.");
+            }
+
+            // Specifically verify HostPrivacyBgFitModeChanged guards !IsLoaded and null sibling controls before dereference.
+            var hostCs = File.ReadAllText(Path.Combine(wpfDir, "MainWindow.Host.cs"));
+            var fitBody = ExtractMethodBody(hostCs, "HostPrivacyBgFitModeChanged")
+                ?? throw new InvalidOperationException("HostPrivacyBgFitModeChanged not found.");
+            var firstDerefIdx = fitBody.IndexOf("HostPrivacyBgFitContainRadio.IsChecked", StringComparison.Ordinal);
+            AssertTrue(firstDerefIdx > 0);
+            var leadingBlock = fitBody.Substring(0, firstDerefIdx);
+            AssertTrue(leadingBlock.Contains("!IsLoaded", StringComparison.Ordinal));
+            AssertTrue(leadingBlock.Contains("HostPrivacyBgFitContainRadio is null", StringComparison.Ordinal));
+            AssertTrue(leadingBlock.Contains("HostPrivacyBgPreviewImage is null", StringComparison.Ordinal));
+        });
+    }
+
+    private static bool HandlerHasLeadingInitGuard(string source, string methodName, int depth = 0)
+    {
+        if (depth > 2)
+            return false;
+
+        var body = ExtractMethodBody(source, methodName);
+        if (body is null)
+            return false;
+
+        // Inspect statements strictly up to the first unconditional UI control member access (PascalCaseControl.Property).
+        var lines = body.Split('\n');
+        var sawGuard = false;
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith("//", StringComparison.Ordinal) || line is "{" or "}")
+                continue;
+
+            // Check if this line itself is an init/null guard (`!IsLoaded`, `Foo is null`, `Foo is not null`).
+            if (line.Contains("!IsLoaded", StringComparison.Ordinal)
+                || Regex.IsMatch(line, @"\b[A-Z][A-Za-z0-9_]*\s+is\s+(?:not\s+)?null\b"))
+            {
+                sawGuard = true;
+                continue;
+            }
+
+            // Follow simple helper delegation before any control dereference (e.g. `UpdateSelectedScenario();`).
+            var delegateMatch = Regex.Match(line, @"^([A-Z][A-Za-z0-9_]*)\(\)\s*;$");
+            if (delegateMatch.Success)
+            {
+                if (HandlerHasLeadingInitGuard(source, delegateMatch.Groups[1].Value, depth + 1))
+                    return true;
+            }
+
+            // Stop scanning at the first unguarded control member access (ignoring static helpers like OperatingSystem.IsWindows()).
+            var derefMatch = Regex.Match(line, @"\b([A-Z][A-Za-z0-9_]*)\.(IsChecked|Content|Text|Stretch|Visibility|IsEnabled|SelectedItem|Source)\b");
+            if (derefMatch.Success)
+                return sawGuard;
+        }
+
+        return sawGuard;
+    }
+
+    private static string? ExtractMethodBody(string source, string methodName)
+    {
+        var match = Regex.Match(source, $@"\bvoid\s+{Regex.Escape(methodName)}\s*\([^)]*\)");
+        if (!match.Success)
+            return null;
+
+        var openBrace = source.IndexOf('{', match.Index + match.Length);
+        if (openBrace < 0)
+            return null;
+
+        var depth = 0;
+        for (var i = openBrace; i < source.Length; i++)
+        {
+            if (source[i] == '{')
+                depth++;
+            else if (source[i] == '}')
+            {
+                depth--;
+                if (depth == 0)
+                    return source.Substring(openBrace, i - openBrace + 1);
+            }
+        }
+
+        return null;
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "src", "RemoteDesk", "MainWindow.xaml")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        throw new InvalidOperationException("Could not locate repository root containing src/RemoteDesk/MainWindow.xaml.");
     }
 
     private static void Equal<T>(T expected, T actual)
