@@ -1,6 +1,27 @@
 import Foundation
 
 public struct AppSettings: Codable, Equatable, Sendable {
+    public static let validReplayDurations: [Int] = [30, 60, 120]
+    public static let defaultReplayDurationSeconds: Int = 60
+    public static let defaultReplayMaxMemoryMb: Int = 384
+    public static let minReplayMaxMemoryMb: Int = 64
+    public static let maxReplayMaxMemoryMb: Int = 2048
+
+    public static func normalizeReplayDurationSeconds(_ raw: Int?) -> Int {
+        guard let raw else { return defaultReplayDurationSeconds }
+        if validReplayDurations.contains(raw) {
+            return raw
+        }
+        if raw <= 45 { return 30 }
+        if raw <= 90 { return 60 }
+        return 120
+    }
+
+    public static func normalizeReplayMaxMemoryMb(_ raw: Int?) -> Int {
+        guard let raw, raw > 0 else { return defaultReplayMaxMemoryMb }
+        return min(max(raw, minReplayMaxMemoryMb), maxReplayMaxMemoryMb)
+    }
+
     public var devices: [DeviceProfile]
     public var sunshinePath: String?
     public var easyTierPath: String?
@@ -27,6 +48,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoSyncClipboard: Bool
     public var autoCheckUpdates: Bool
     public var ignoredUpdateVersion: String?
+    public var replayBufferEnabled: Bool
+    public var replayDurationSeconds: Int
+    public var replayMaxMemoryMb: Int
+    public var screenshotCopyToClipboard: Bool
 
     enum CodingKeys: String, CodingKey {
         case devices
@@ -50,6 +75,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case autoSyncClipboard
         case autoCheckUpdates
         case ignoredUpdateVersion
+        case replayBufferEnabled
+        case replayDurationSeconds
+        case replayMaxMemoryMb
+        case screenshotCopyToClipboard
     }
 
     public init(
@@ -73,7 +102,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoMatchResolution: Bool = false,
         autoSyncClipboard: Bool = true,
         autoCheckUpdates: Bool = true,
-        ignoredUpdateVersion: String? = nil
+        ignoredUpdateVersion: String? = nil,
+        replayBufferEnabled: Bool = false,
+        replayDurationSeconds: Int = AppSettings.defaultReplayDurationSeconds,
+        replayMaxMemoryMb: Int = AppSettings.defaultReplayMaxMemoryMb,
+        screenshotCopyToClipboard: Bool = true
     ) {
         self.devices = devices
         self.sunshinePath = sunshinePath
@@ -97,6 +130,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoCheckUpdates = autoCheckUpdates
         let trimmedIgnored = ignoredUpdateVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.ignoredUpdateVersion = (trimmedIgnored?.isEmpty == false) ? trimmedIgnored : nil
+        self.replayBufferEnabled = replayBufferEnabled
+        self.replayDurationSeconds = Self.normalizeReplayDurationSeconds(replayDurationSeconds)
+        self.replayMaxMemoryMb = Self.normalizeReplayMaxMemoryMb(replayMaxMemoryMb)
+        self.screenshotCopyToClipboard = screenshotCopyToClipboard
     }
 
     public init(from decoder: Decoder) throws {
@@ -124,6 +161,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         let rawIgnored = try c.decodeIfPresent(String.self, forKey: .ignoredUpdateVersion)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         self.ignoredUpdateVersion = (rawIgnored?.isEmpty == false) ? rawIgnored : nil
+        self.replayBufferEnabled = try c.decodeIfPresent(Bool.self, forKey: .replayBufferEnabled) ?? false
+        let rawReplayDuration = try c.decodeIfPresent(Int.self, forKey: .replayDurationSeconds)
+        self.replayDurationSeconds = Self.normalizeReplayDurationSeconds(rawReplayDuration)
+        let rawReplayMaxMem = try c.decodeIfPresent(Int.self, forKey: .replayMaxMemoryMb)
+        self.replayMaxMemoryMb = Self.normalizeReplayMaxMemoryMb(rawReplayMaxMem)
+        self.screenshotCopyToClipboard = try c.decodeIfPresent(Bool.self, forKey: .screenshotCopyToClipboard) ?? true
     }
 }
 
@@ -175,6 +218,10 @@ public final class SettingsStore: @unchecked Sendable {
         let autoSyncClipboard: Bool?
         let autoCheckUpdates: Bool?
         let ignoredUpdateVersion: String?
+        let replayBufferEnabled: Bool?
+        let replayDurationSeconds: Int?
+        let replayMaxMemoryMb: Int?
+        let screenshotCopyToClipboard: Bool?
         let device: StoredDeviceEntry?
     }
 
@@ -272,7 +319,11 @@ public final class SettingsStore: @unchecked Sendable {
             autoMatchResolution: stored.autoMatchResolutionOptIn ?? false,
             autoSyncClipboard: stored.autoSyncClipboard ?? true,
             autoCheckUpdates: stored.autoCheckUpdates ?? true,
-            ignoredUpdateVersion: stored.ignoredUpdateVersion
+            ignoredUpdateVersion: stored.ignoredUpdateVersion,
+            replayBufferEnabled: stored.replayBufferEnabled ?? false,
+            replayDurationSeconds: AppSettings.normalizeReplayDurationSeconds(stored.replayDurationSeconds),
+            replayMaxMemoryMb: AppSettings.normalizeReplayMaxMemoryMb(stored.replayMaxMemoryMb),
+            screenshotCopyToClipboard: stored.screenshotCopyToClipboard ?? true
         )
     }
 

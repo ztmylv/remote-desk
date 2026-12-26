@@ -22,6 +22,7 @@ public struct SettingsView: View {
             appearanceSection
             defaultStreamQualitySection
             touchAndSessionSection
+            replayAndMediaSection
             deviceIdentitySection
             appUpdateSection
             aboutSection
@@ -280,6 +281,58 @@ public struct SettingsView: View {
                 get: { vm.settings.autoSyncClipboard },
                 set: { vm.updateSessionPreferences(autoMatch: vm.settings.autoMatchResolution, autoClipboard: $0) }
             ))
+        }
+    }
+
+    // MARK: - Instant Replay & Recording Section
+
+    private var replayAndMediaSection: some View {
+        Section {
+            Toggle("启用「时光倒流」即时回放缓冲", isOn: Binding(
+                get: { vm.settings.replayBufferEnabled },
+                set: { enabled in
+                    vm.updateReplayPreferences(
+                        enabled: enabled,
+                        durationSeconds: vm.settings.replayDurationSeconds,
+                        maxMemoryMb: vm.settings.replayMaxMemoryMb
+                    )
+                }
+            ))
+
+            Picker("回放缓冲时长", selection: Binding(
+                get: { vm.settings.replayDurationSeconds },
+                set: { seconds in
+                    vm.updateReplayPreferences(
+                        enabled: vm.settings.replayBufferEnabled,
+                        durationSeconds: seconds,
+                        maxMemoryMb: vm.settings.replayMaxMemoryMb
+                    )
+                }
+            )) {
+                Text("30 秒").tag(30)
+                Text("60 秒").tag(60)
+                Text("120 秒").tag(120)
+            }
+            .pickerStyle(.segmented)
+
+            Picker("环形缓冲内存上限", selection: Binding(
+                get: { vm.settings.replayMaxMemoryMb },
+                set: { mb in
+                    vm.updateReplayPreferences(
+                        enabled: vm.settings.replayBufferEnabled,
+                        durationSeconds: vm.settings.replayDurationSeconds,
+                        maxMemoryMb: mb
+                    )
+                }
+            )) {
+                ForEach([128, 256, 384, 512], id: \.self) { mb in
+                    Text("\(mb) MB").tag(mb)
+                }
+            }
+        } header: {
+            Text("即时回放、录制与原画截图")
+        } footer: {
+            Text("视频轨零重编码直封装 MP4（AudioToolbox 瞬时 Opus→AAC 转码），原画 PNG 截图、即时回放与手动录屏均直接保存至系统相册。")
         }
     }
 

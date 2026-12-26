@@ -40,6 +40,11 @@ public final class MacSessionBridgeServer: @unchecked Sendable {
         }
         self.hostOps = hostOps ?? MacHostSystemOperations(isSystemService: false, logger: logger)
         self.logger = logger
+        self.hostOps.setPrivacyIntrusionEventHandler { event in
+            Task.detached {
+                _ = await AgentIpcClient().publishPrivacyIntrusionEvent(event)
+            }
+        }
     }
 
     deinit {
@@ -149,6 +154,32 @@ public final class MacSessionBridgeServer: @unchecked Sendable {
 
         case "privacy_bg_clear":
             let res = await hostOps.clearPrivacyBackground()
+            return encodeResult(ok: res.ok, value: res, error: res.message)
+
+        case "privacy_theme_get":
+            let cfg = await hostOps.getPrivacyTheme()
+            return encodeOk(cfg)
+
+        case "privacy_theme_set":
+            guard let json = req.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let payload = try? decoder.decode(PrivacyThemeUpdateRequestDto.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "防窥主题参数 JSON 无效。")
+            }
+            let res = await hostOps.setPrivacyTheme(payload)
+            return encodeResult(ok: res.ok, value: res, error: res.message)
+
+        case "privacy_security_get":
+            let settings = await hostOps.getPrivacySecurity()
+            return encodeOk(settings)
+
+        case "privacy_security_set":
+            guard let json = req.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let payload = try? decoder.decode(PrivacySecurityUpdateRequestDto.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "防窥安全设置参数 JSON 无效。")
+            }
+            let res = await hostOps.setPrivacySecurity(payload)
             return encodeResult(ok: res.ok, value: res, error: res.message)
 
         case "power_lock":
@@ -648,6 +679,43 @@ public final class AgentRuntime: @unchecked Sendable {
             let resJson = (try? encoder.encode(res)).flatMap { String(data: $0, encoding: .utf8) }
             return AgentIpcResponse(ok: res.ok, payloadJson: resJson, error: res.ok ? nil : res.message)
 
+        case .getPrivacyTheme:
+            let theme = await hostOps.getPrivacyTheme()
+            return encodeOk(theme)
+
+        case .setPrivacyTheme:
+            guard let json = request.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let payload = try? decoder.decode(PrivacyThemeUpdateRequestDto.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "防窥主题载荷 JSON 无效或缺失。")
+            }
+            let res = await hostOps.setPrivacyTheme(payload)
+            let resJson = (try? encoder.encode(res)).flatMap { String(data: $0, encoding: .utf8) }
+            return AgentIpcResponse(ok: res.ok, payloadJson: resJson, error: res.ok ? nil : res.message)
+
+        case .getPrivacySecurity:
+            let settings = await hostOps.getPrivacySecurity()
+            return encodeOk(settings)
+
+        case .setPrivacySecurity:
+            guard let json = request.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let payload = try? decoder.decode(PrivacySecurityUpdateRequestDto.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "防窥安全设置载荷 JSON 无效或缺失。")
+            }
+            let res = await hostOps.setPrivacySecurity(payload)
+            let resJson = (try? encoder.encode(res)).flatMap { String(data: $0, encoding: .utf8) }
+            return AgentIpcResponse(ok: res.ok, payloadJson: resJson, error: res.ok ? nil : res.message)
+
+        case .publishPrivacyIntrusionEvent:
+            guard let json = request.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let event = try? decoder.decode(PrivacyIntrusionEventDto.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "防窥入侵事件载荷 JSON 无效或缺失。")
+            }
+            publishPrivacyIntrusionEvent(event)
+            return AgentIpcResponse(ok: true)
+
         case .stopSelf:
             log("Received graceful stop_self command via IPC.")
             let callback = onStopRequested
@@ -830,6 +898,9 @@ public final class AgentRuntime: @unchecked Sendable {
             stateLock.lock()
             peerServer = server
             stateLock.unlock()
+            hostOps.setPrivacyIntrusionEventHandler { [weak self] event in
+                self?.publishPrivacyIntrusionEvent(event)
+            }
             log("AgentPeerServer listening on \(peerBindHost):\(server.boundPort).")
         } catch {
             stateLock.lock()
@@ -837,6 +908,11 @@ public final class AgentRuntime: @unchecked Sendable {
             stateLock.unlock()
             log("Failed to start AgentPeerServer: \(error.localizedDescription)")
         }
+    }
+
+    public func publishPrivacyIntrusionEvent(_ event: PrivacyIntrusionEventDto) {
+        let activePeer: AgentPeerServer? = stateLock.withLock { peerServer }
+        _ = activePeer?.publishPrivacyIntrusionEvent(event)
     }
 
     private func startIpcServer() throws {

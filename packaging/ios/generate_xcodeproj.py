@@ -29,6 +29,7 @@ REQUIRED_FRAMEWORKS = [
     "Network",
     "Security",
     "CryptoKit",
+    "Photos",
     "SystemConfiguration",
 ]
 

@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import SwiftUI
 import ApplicationServices
 import CoreGraphics
 import CoreMedia
@@ -537,8 +538,10 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
     private let lock = NSLock()
     private let headlessMode: Bool
     private let onEmergencyDismiss: (@Sendable () -> Void)?
+    private var additionalEmergencyDismissHandler: (@Sendable () -> Void)?
     private var _isEnabled = false
     private var _backgroundConfig: PrivacyCurtainBackgroundConfig?
+    private var _backdropConfig: PrivacyBackdropConfig = PrivacyBackdropConfig()
     private var curtainWindows: [NSWindow] = []
     private var globalKeyMonitor: Any?
     private var localKeyMonitor: Any?
@@ -553,6 +556,12 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return _backgroundConfig
+    }
+
+    public var currentBackdropConfig: PrivacyBackdropConfig {
+        lock.lock()
+        defer { lock.unlock() }
+        return _backdropConfig
     }
 
     public var activeWindowCount: Int {
@@ -577,25 +586,55 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
         disableSync()
     }
 
+    public func setAdditionalEmergencyDismissHandler(_ handler: (@Sendable () -> Void)?) {
+        lock.lock()
+        additionalEmergencyDismissHandler = handler
+        lock.unlock()
+    }
+
     public func updateBackground(_ config: PrivacyCurtainBackgroundConfig?) {
-        let shouldHotReload: Bool = lock.withLock {
+        let snapshot: (Bool, PrivacyCurtainBackgroundConfig?, PrivacyBackdropConfig) = lock.withLock {
             _backgroundConfig = config
-            return _isEnabled && !headlessMode
+            return (_isEnabled && !headlessMode, _backgroundConfig, _backdropConfig)
         }
-        guard shouldHotReload else { return }
+        guard snapshot.0 else { return }
         Task { @MainActor [weak self] in
-            self?.applyBackgroundToActiveWindowsOnMainActor(config)
+            self?.applyContentToActiveWindowsOnMainActor(background: snapshot.1, backdrop: snapshot.2)
         }
     }
 
     public func updateBackgroundAsync(_ config: PrivacyCurtainBackgroundConfig?) async {
-        let shouldHotReload: Bool = lock.withLock {
+        let snapshot: (Bool, PrivacyCurtainBackgroundConfig?, PrivacyBackdropConfig) = lock.withLock {
             _backgroundConfig = config
-            return _isEnabled && !headlessMode
+            return (_isEnabled && !headlessMode, _backgroundConfig, _backdropConfig)
         }
-        guard shouldHotReload else { return }
+        guard snapshot.0 else { return }
         await MainActor.run {
-            self.applyBackgroundToActiveWindowsOnMainActor(config)
+            self.applyContentToActiveWindowsOnMainActor(background: snapshot.1, backdrop: snapshot.2)
+        }
+    }
+
+    public func updateBackdropConfig(_ config: PrivacyBackdropConfig) {
+        let normalized = config.normalized()
+        let snapshot: (Bool, PrivacyCurtainBackgroundConfig?, PrivacyBackdropConfig) = lock.withLock {
+            _backdropConfig = normalized
+            return (_isEnabled && !headlessMode, _backgroundConfig, _backdropConfig)
+        }
+        guard snapshot.0 else { return }
+        Task { @MainActor [weak self] in
+            self?.applyContentToActiveWindowsOnMainActor(background: snapshot.1, backdrop: snapshot.2)
+        }
+    }
+
+    public func updateBackdropConfigAsync(_ config: PrivacyBackdropConfig) async {
+        let normalized = config.normalized()
+        let snapshot: (Bool, PrivacyCurtainBackgroundConfig?, PrivacyBackdropConfig) = lock.withLock {
+            _backdropConfig = normalized
+            return (_isEnabled && !headlessMode, _backgroundConfig, _backdropConfig)
+        }
+        guard snapshot.0 else { return }
+        await MainActor.run {
+            self.applyContentToActiveWindowsOnMainActor(background: snapshot.1, backdrop: snapshot.2)
         }
     }
 
@@ -633,7 +672,9 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
             )
         }
 
-        let currentBg = currentBackground
+        let (currentBg, currentBackdrop): (PrivacyCurtainBackgroundConfig?, PrivacyBackdropConfig) = lock.withLock {
+            (_backgroundConfig, _backdropConfig)
+        }
 
         let createdCount: Int = await MainActor.run {
             self.tearDownWindowsOnMainActor()
@@ -663,10 +704,13 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
                 window.ignoresMouseEvents = true
                 window.isReleasedWhenClosed = false
 
-                let contentView = PrivacyCurtainContentView(frame: NSRect(origin: .zero, size: screen.frame.size))
-                contentView.autoresizingMask = [.width, .height]
-                contentView.apply(background: currentBg, backingScale: screen.backingScaleFactor)
-                window.contentView = contentView
+                self.assignContentView(
+                    to: window,
+                    size: screen.frame.size,
+                    backingScale: screen.backingScaleFactor,
+                    background: currentBg,
+                    backdrop: currentBackdrop
+                )
 
                 window.orderFrontRegardless()
                 windows.append(window)
@@ -713,14 +757,14 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
     }
 
     public func triggerEmergencyDismiss() {
-        let wasEnabled: Bool
-        lock.lock()
-        wasEnabled = _isEnabled
-        lock.unlock()
+        let (wasEnabled, extraHandler): (Bool, (@Sendable () -> Void)?) = lock.withLock {
+            (_isEnabled, additionalEmergencyDismissHandler)
+        }
         guard wasEnabled else { return }
 
         disableSync()
         onEmergencyDismiss?()
+        extraHandler?()
     }
 
     public func disableSync() {
@@ -785,16 +829,59 @@ public final class MacPrivacyCurtainController: @unchecked Sendable {
     }
 
     @MainActor
-    private func applyBackgroundToActiveWindowsOnMainActor(_ config: PrivacyCurtainBackgroundConfig?) {
+    private func applyContentToActiveWindowsOnMainActor(
+        background: PrivacyCurtainBackgroundConfig?,
+        backdrop: PrivacyBackdropConfig
+    ) {
         let windows: [NSWindow] = lock.withLock { curtainWindows }
         for window in windows {
             let scale = window.screen?.backingScaleFactor ?? window.backingScaleFactor
-            if let contentView = window.contentView as? PrivacyCurtainContentView {
-                contentView.apply(background: config, backingScale: scale)
+            assignContentView(
+                to: window,
+                size: window.frame.size,
+                backingScale: scale,
+                background: background,
+                backdrop: backdrop
+            )
+        }
+    }
+
+    @MainActor
+    private func assignContentView(
+        to window: NSWindow,
+        size: NSSize,
+        backingScale: CGFloat,
+        background: PrivacyCurtainBackgroundConfig?,
+        backdrop: PrivacyBackdropConfig
+    ) {
+        switch backdrop.mode {
+        case .builtInTheme:
+            if let existing = window.contentView as? NSHostingView<PrivacyDecoyCurtainView> {
+                existing.rootView = PrivacyDecoyCurtainView(config: backdrop)
             } else {
-                let contentView = PrivacyCurtainContentView(frame: NSRect(origin: .zero, size: window.frame.size))
+                let hosting = NSHostingView(rootView: PrivacyDecoyCurtainView(config: backdrop))
+                hosting.frame = NSRect(origin: .zero, size: size)
+                hosting.autoresizingMask = [.width, .height]
+                window.contentView = hosting
+            }
+
+        case .customMedia:
+            if let existing = window.contentView as? PrivacyCurtainContentView {
+                existing.apply(background: background, backingScale: backingScale)
+            } else {
+                let contentView = PrivacyCurtainContentView(frame: NSRect(origin: .zero, size: size))
                 contentView.autoresizingMask = [.width, .height]
-                contentView.apply(background: config, backingScale: scale)
+                contentView.apply(background: background, backingScale: backingScale)
+                window.contentView = contentView
+            }
+
+        case .solidBlack:
+            if let existing = window.contentView as? PrivacyCurtainContentView {
+                existing.apply(background: nil, backingScale: backingScale)
+            } else {
+                let contentView = PrivacyCurtainContentView(frame: NSRect(origin: .zero, size: size))
+                contentView.autoresizingMask = [.width, .height]
+                contentView.apply(background: nil, backingScale: backingScale)
                 window.contentView = contentView
             }
         }
@@ -875,6 +962,9 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
     private var pendingPowerTask: Task<Void, Never>?
     private var pendingPowerAction: String?
 
+    private let intrusionLock = NSLock()
+    private var privacyIntrusionHandler: (@Sendable (PrivacyIntrusionEventDto) -> Void)?
+
     public init(
         isSystemService: Bool = false,
         clipboardBackend: ClipboardBackendProtocol = MacPasteboardBackend(),
@@ -919,6 +1009,10 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
                     isAnimated: loadedBg.metadata.isAnimated
                 )
             )
+        }
+        self.privacyCurtain.updateBackdropConfig(privacyBackgroundStore.loadBackdropConfig())
+        self.privacyCurtain.setAdditionalEmergencyDismissHandler { [weak self] in
+            self?.handleCurtainEmergencyDismiss()
         }
     }
 
@@ -1232,7 +1326,41 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
         )
     }
 
-    // MARK: - Privacy Screen & Custom Privacy Background
+    // MARK: - Privacy Screen, Custom Privacy Background & Privacy 2.0 Themes/Security
+
+    public func setPrivacyIntrusionEventHandler(_ handler: (@Sendable (PrivacyIntrusionEventDto) -> Void)?) {
+        intrusionLock.lock()
+        privacyIntrusionHandler = handler
+        intrusionLock.unlock()
+    }
+
+    private func handleCurtainEmergencyDismiss() {
+        let cfg = privacyBackgroundStore.loadBackdropConfig()
+        var autoLocked = false
+        if cfg.autoLockOnForceDismiss {
+            let lockRes = executeLocalLock()
+            autoLocked = lockRes.ok
+            if !lockRes.ok {
+                logger?("Auto-lock after privacy force dismiss failed: \(lockRes.message ?? lockRes.error ?? "unknown")")
+            }
+        }
+
+        let handler: (@Sendable (PrivacyIntrusionEventDto) -> Void)? = intrusionLock.withLock {
+            privacyIntrusionHandler
+        }
+        let message = autoLocked
+            ? "被控端本地按紧急快捷键强行解除了防窥屏，并已自动锁定系统屏幕。"
+            : "被控端本地按紧急快捷键强行解除了防窥屏。"
+        let event = PrivacyIntrusionEventDto(
+            eventType: AgentEventTypes.privacyForceDismissed,
+            inputKind: PrivacyIntrusionInputKinds.hotkey,
+            autoLocked: autoLocked,
+            occurredAtUtc: Int64(Date().timeIntervalSince1970),
+            privacyEnabled: false,
+            message: message
+        )
+        handler?(event)
+    }
 
     public func setPrivacyScreen(enabled: Bool) async -> AgentPrivacyResultDto {
         if isSystemService,
@@ -1255,8 +1383,69 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
             } else {
                 privacyCurtain.updateBackground(nil)
             }
+            privacyCurtain.updateBackdropConfig(privacyBackgroundStore.loadBackdropConfig())
         }
         return await privacyCurtain.setEnabled(enabled)
+    }
+
+    public func getPrivacyTheme() async -> PrivacyThemeConfigDto {
+        if isSystemService,
+           let bridged: PrivacyThemeConfigDto = await forwardToSessionBridge(command: "privacy_theme_get") {
+            return bridged
+        }
+        return privacyBackgroundStore.getThemeConfigDto(supported: true)
+    }
+
+    public func setPrivacyTheme(_ request: PrivacyThemeUpdateRequestDto) async -> PrivacyThemeResultDto {
+        let localRes = privacyBackgroundStore.updateThemeConfig(request)
+        guard localRes.ok else {
+            return localRes
+        }
+
+        if isSystemService {
+            if let payloadData = try? JSONEncoder().encode(request),
+               let payloadJson = String(data: payloadData, encoding: .utf8),
+               let bridged: PrivacyThemeResultDto = await forwardToSessionBridge(
+                   command: "privacy_theme_set",
+                   payloadJson: payloadJson
+               ) {
+                return bridged
+            }
+            return localRes
+        }
+
+        await privacyCurtain.updateBackdropConfigAsync(privacyBackgroundStore.loadBackdropConfig())
+        return localRes
+    }
+
+    public func getPrivacySecurity() async -> PrivacySecuritySettingsDto {
+        if isSystemService,
+           let bridged: PrivacySecuritySettingsDto = await forwardToSessionBridge(command: "privacy_security_get") {
+            return bridged
+        }
+        return privacyBackgroundStore.getSecuritySettingsDto(supported: true)
+    }
+
+    public func setPrivacySecurity(_ request: PrivacySecurityUpdateRequestDto) async -> PrivacySecurityResultDto {
+        let localRes = privacyBackgroundStore.updateSecuritySettings(request)
+        guard localRes.ok else {
+            return localRes
+        }
+
+        if isSystemService {
+            if let payloadData = try? JSONEncoder().encode(request),
+               let payloadJson = String(data: payloadData, encoding: .utf8),
+               let bridged: PrivacySecurityResultDto = await forwardToSessionBridge(
+                   command: "privacy_security_set",
+                   payloadJson: payloadJson
+               ) {
+                return bridged
+            }
+            return localRes
+        }
+
+        await privacyCurtain.updateBackdropConfigAsync(privacyBackgroundStore.loadBackdropConfig())
+        return localRes
     }
 
     public func getPrivacyBackground() async -> AgentPrivacyBackgroundInfoDto {
@@ -1346,6 +1535,7 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
                 isAnimated: saveRes.isAnimated
             )
         )
+        await privacyCurtain.updateBackdropConfigAsync(privacyBackgroundStore.loadBackdropConfig())
         return saveRes
     }
 
@@ -1356,6 +1546,7 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
             return bridged
         }
         await privacyCurtain.updateBackgroundAsync(nil)
+        await privacyCurtain.updateBackdropConfigAsync(privacyBackgroundStore.loadBackdropConfig())
         return localRes
     }
 

@@ -12,6 +12,7 @@ public struct EnginesSettingsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 engineHubCard
                 preferencesAndMirrorCard
+                replayAndMediaCard
                 appUpdateCard
             }
             .padding(.horizontal, 20)
@@ -248,6 +249,136 @@ public struct EnginesSettingsView: View {
                 Text(fb)
                     .font(.system(size: 12))
                     .foregroundStyle(palette.muted)
+            }
+        }
+        .rdCard()
+    }
+
+    // MARK: - Instant Replay, Recording & Lossless Screenshot Card
+
+    private var replayAndMediaCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("即时回放、手动录制与原画截图")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(palette.ink)
+                    Text("视频零重编码直封装 MP4（AudioToolbox 瞬时 Opus→AAC 转码），回放与录屏保存至 Movies/RemoteDesk，原画 PNG 截图保存至 Pictures/RemoteDesk")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.muted)
+                }
+                Spacer()
+                RDStatusBadge(
+                    vm.settings.replayBufferEnabled ? "回放缓冲 · \(vm.settings.replayDurationSeconds)秒" : "按需录制",
+                    tone: vm.settings.replayBufferEnabled ? .ready : .neutral
+                )
+            }
+
+            HStack(spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("启用「时光倒流」即时回放缓冲")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                        Text("串流期间在内存中维护关键帧环形缓冲，随时一键回存精彩片段")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.muted)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { vm.settings.replayBufferEnabled },
+                        set: { enabled in
+                            vm.updateReplayPreferences(
+                                enabled: enabled,
+                                durationSeconds: vm.settings.replayDurationSeconds,
+                                maxMemoryMb: vm.settings.replayMaxMemoryMb,
+                                screenshotCopyToClipboard: vm.settings.screenshotCopyToClipboard
+                            )
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .rdSubtleCard()
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("原画截图自动复制到剪贴板")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                        Text("导出无损 PNG 后同步写入本机剪贴板，方便直接粘贴分享")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.muted)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { vm.settings.screenshotCopyToClipboard },
+                        set: { copyClip in
+                            vm.updateReplayPreferences(
+                                enabled: vm.settings.replayBufferEnabled,
+                                durationSeconds: vm.settings.replayDurationSeconds,
+                                maxMemoryMb: vm.settings.replayMaxMemoryMb,
+                                screenshotCopyToClipboard: copyClip
+                            )
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .rdSubtleCard()
+            }
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("即时回放缓冲时长")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                    Picker("", selection: Binding(
+                        get: { vm.settings.replayDurationSeconds },
+                        set: { dur in
+                            vm.updateReplayPreferences(
+                                enabled: vm.settings.replayBufferEnabled,
+                                durationSeconds: dur,
+                                maxMemoryMb: vm.settings.replayMaxMemoryMb,
+                                screenshotCopyToClipboard: vm.settings.screenshotCopyToClipboard
+                            )
+                        }
+                    )) {
+                        Text("30 秒").tag(30)
+                        Text("60 秒").tag(60)
+                        Text("120 秒").tag(120)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .rdSubtleCard()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("环形缓冲内存上限保护")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                    Picker("", selection: Binding(
+                        get: { vm.settings.replayMaxMemoryMb },
+                        set: { mem in
+                            vm.updateReplayPreferences(
+                                enabled: vm.settings.replayBufferEnabled,
+                                durationSeconds: vm.settings.replayDurationSeconds,
+                                maxMemoryMb: mem,
+                                screenshotCopyToClipboard: vm.settings.screenshotCopyToClipboard
+                            )
+                        }
+                    )) {
+                        ForEach([128, 256, 384, 512, 768, 1024], id: \.self) { mb in
+                            Text("\(mb) MB").tag(mb)
+                        }
+                    }
+                    .labelsHidden()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .rdSubtleCard()
             }
         }
         .rdCard()

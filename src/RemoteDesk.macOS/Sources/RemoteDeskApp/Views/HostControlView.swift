@@ -224,29 +224,187 @@ public struct HostControlView: View {
         .rdCard()
     }
 
-    // MARK: - Custom Privacy Background Card
+    // MARK: - Privacy 2.0 Decoy Themes, Custom Background & Intrusion Security Card
 
     private var privacyBackgroundCard: some View {
         let info = vm.privacyBackgroundInfo
         let isContain = PrivacyBackgroundStore.normalizeFitMode(vm.privacyBackgroundFitMode) == PrivacyBackgroundFitMode.contain.rawValue
+        let modeBadgeText: String = {
+            switch vm.privacyThemeConfig.mode {
+            case .builtInTheme:
+                return "伪装皮肤 · \(PrivacyThemeIds.shortDisplayName(for: vm.privacyThemeConfig.themeId))"
+            case .customMedia:
+                return info.hasBackground ? (info.isAnimated ? "GIF 动图" : "自定义图片") : "默认纯黑"
+            case .solidBlack:
+                return "默认纯黑"
+            }
+        }()
+        let modeBadgeTone: RDStatusBadge.Tone = vm.privacyThemeConfig.mode == .solidBlack ? .neutral : .accent
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("防窥背景（图片 / GIF 动图）")
+                    Text("防窥 2.0：动态伪装皮肤、自定义背景与入侵防护")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(palette.ink)
-                    Text("被控开启防窥屏时，本地物理屏幕显示自定义图片或 GIF 动图，多显示器各自独立渲染；支持远程控制端随时更换")
+                    Text("支持 4 套零 WebView 原生 SwiftUI 动态伪装皮肤、自定义静态图/GIF，多显示器独立渲染且支持控制端实时热切换")
                         .font(.system(size: 12))
                         .foregroundStyle(palette.muted)
                 }
                 Spacer()
-                RDStatusBadge(
-                    info.hasBackground ? (info.isAnimated ? "GIF 动图" : "自定义图片") : "默认纯黑",
-                    tone: info.hasBackground ? .accent : .neutral
-                )
+                RDStatusBadge(modeBadgeText, tone: modeBadgeTone)
             }
 
+            // Active Privacy Backdrop Mode Selector
+            HStack(spacing: 10) {
+                Text("当前遮罩形态")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                Picker("", selection: Binding(
+                    get: { vm.privacyThemeModeDraft },
+                    set: { nextMode in
+                        Task { await vm.selectLocalPrivacyBackdropMode(nextMode) }
+                    }
+                )) {
+                    Text("默认纯黑").tag(PrivacyBackdropMode.solidBlack)
+                    Text("动态伪装皮肤").tag(PrivacyBackdropMode.builtInTheme)
+                    Text("自定义图 / GIF").tag(PrivacyBackdropMode.customMedia)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 360)
+                .disabled(vm.isPrivacyThemeBusy)
+                Spacer()
+            }
+
+            // Built-In Dynamic Decoy Theme Editor
+            if vm.privacyThemeModeDraft == .builtInTheme {
+                VStack(alignment: .leading, spacing: 10) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                        ForEach(PrivacyThemeIds.all, id: \.self) { themeId in
+                            let selected = vm.privacyThemeIdDraft == themeId
+                            Button {
+                                vm.selectLocalPrivacyThemeId(themeId)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: PrivacyThemeIds.systemImage(for: themeId))
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(selected ? palette.accent : palette.muted)
+                                        .frame(width: 26, height: 26)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(PrivacyThemeIds.displayName(for: themeId))
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(palette.ink)
+                                        Text(PrivacyThemeIds.subtitleHint(for: themeId))
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(palette.muted)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(selected ? palette.accentSoft : palette.card)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .strokeBorder(selected ? palette.accentBorder : palette.line, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    let subChoices = PrivacyThemeIds.subModeChoices(for: vm.privacyThemeIdDraft)
+                    if !subChoices.isEmpty {
+                        HStack(spacing: 10) {
+                            Text("子样式")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.muted)
+                                .frame(width: 54, alignment: .leading)
+                            Picker("", selection: $vm.privacyThemeSubModeDraft) {
+                                ForEach(subChoices, id: \.id) { choice in
+                                    Text(choice.label).tag(choice.id)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(maxWidth: 340)
+                            Spacer()
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("主标题文案（留空使用默认）")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.muted)
+                            TextField(
+                                PrivacyThemeIds.defaultTitle(for: vm.privacyThemeIdDraft),
+                                text: $vm.privacyThemeTitleDraft
+                            )
+                            .textFieldStyle(RDTextFieldStyle())
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("副标题 / 状态提示（留空使用默认）")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.muted)
+                            TextField(
+                                PrivacyThemeIds.defaultSubtitle(for: vm.privacyThemeIdDraft),
+                                text: $vm.privacyThemeSubtitleDraft
+                            )
+                            .textFieldStyle(RDTextFieldStyle())
+                        }
+                    }
+
+                    if vm.privacyThemeIdDraft == PrivacyThemeIds.pomodoroBoard {
+                        HStack(spacing: 10) {
+                            Text("倒计时时长")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.muted)
+                            Picker("", selection: $vm.privacyThemeCountdownMinutesDraft) {
+                                ForEach([15, 25, 30, 45, 60, 90, 120], id: \.self) { mins in
+                                    Text("\(mins) 分钟").tag(mins)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 120)
+
+                            Button("重置并立即开始计时") {
+                                Task { await vm.saveLocalPrivacyTheme(resetCountdown: true) }
+                            }
+                            .buttonStyle(RDQuietButtonStyle(horizontalPadding: 11, verticalPadding: 6))
+                            .disabled(vm.isPrivacyThemeBusy)
+                            Spacer()
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await vm.saveLocalPrivacyTheme(resetCountdown: false) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if vm.isPrivacyThemeBusy {
+                                    ProgressView().controlSize(.small).tint(.white)
+                                }
+                                Text("保存伪装皮肤配置")
+                            }
+                        }
+                        .buttonStyle(RDPrimaryButtonStyle(horizontalPadding: 14, verticalPadding: 7))
+                        .disabled(vm.isPrivacyThemeBusy)
+
+                        Text("提示：开启防窥后本地修改或远程切换均实时热更新，无需重连。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.muted)
+                        Spacer()
+                    }
+                }
+                .rdSubtleCard()
+            }
+
+            // Custom Static Image / GIF Section (always accessible for upload/manage)
             HStack(alignment: .center, spacing: 14) {
                 // 16:9 Preview Thumbnail
                 ZStack {
@@ -305,7 +463,7 @@ public struct HostControlView: View {
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(palette.muted)
                     } else {
-                        Text("尚未设置自定义防窥背景")
+                        Text("自定义图片 / GIF 动图背景")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.ink)
                         Text("支持 PNG / JPEG / BMP / WebP / GIF（≤ 20 MB），纯净无水印展示")
@@ -354,6 +512,54 @@ public struct HostControlView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .rdSubtleCard()
+
+            // Intrusion Alert & Force-Dismiss Auto-Lock Security Options
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("本地强行解除防窥时自动锁屏")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                        Text("当有人在被控电脑本地按下 Ctrl+Alt+End 或 Cmd+Ctrl+Option+Esc 强解防窥时，立即锁定系统屏幕并通知控制端")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.muted)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { vm.privacySecuritySettings.autoLockOnForceDismiss },
+                        set: { enabled in
+                            Task { await vm.updateLocalPrivacySecurity(autoLockOnForceDismiss: enabled) }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .disabled(vm.isPrivacySecurityBusy)
+                }
+
+                Divider().overlay(palette.line)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("防窥入侵与强解实时事件推送")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                        Text("通过加密 SSE 事件流向当前远控端实时推送本地强解/物理入侵提醒，自动同步防窥状态")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.muted)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { vm.privacySecuritySettings.intrusionAlertEnabled },
+                        set: { enabled in
+                            Task { await vm.updateLocalPrivacySecurity(intrusionAlertEnabled: enabled) }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .disabled(vm.isPrivacySecurityBusy)
+                }
             }
             .rdSubtleCard()
         }

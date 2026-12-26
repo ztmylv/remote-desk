@@ -16,6 +16,11 @@ public enum AgentIpcCommand: String, Codable, CaseIterable, Sendable {
     case getPrivacyBackground = "privacy_bg_get"
     case setPrivacyBackground = "privacy_bg_set"
     case clearPrivacyBackground = "privacy_bg_clear"
+    case getPrivacyTheme = "privacy_theme_get"
+    case setPrivacyTheme = "privacy_theme_set"
+    case getPrivacySecurity = "privacy_security_get"
+    case setPrivacySecurity = "privacy_security_set"
+    case publishPrivacyIntrusionEvent = "privacy_intrusion_event"
     case stopSelf = "stop_self"
 }
 
@@ -198,6 +203,80 @@ public final class AgentIpcClient: AgentIpcProtocol, @unchecked Sendable {
             error: resp.ok ? nil : "IPC_ERROR",
             message: resp.error ?? (resp.ok ? "已恢复默认纯黑防窥背景。" : "清除防窥背景失败。")
         )
+    }
+
+    public func getPrivacyTheme(socketPathOverride: String? = nil) async -> PrivacyThemeConfigDto? {
+        let resp = await send(
+            AgentIpcRequest(command: AgentIpcCommand.getPrivacyTheme.rawValue),
+            socketPathOverride: socketPathOverride
+        )
+        guard let json = resp.payloadJson, let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(PrivacyThemeConfigDto.self, from: data)
+    }
+
+    public func setPrivacyTheme(
+        _ request: PrivacyThemeUpdateRequestDto,
+        socketPathOverride: String? = nil
+    ) async -> PrivacyThemeResultDto {
+        let payloadJson = (try? encoder.encode(request)).flatMap { String(data: $0, encoding: .utf8) }
+        let resp = await send(
+            AgentIpcRequest(command: AgentIpcCommand.setPrivacyTheme.rawValue, payloadJson: payloadJson),
+            socketPathOverride: socketPathOverride
+        )
+        if let json = resp.payloadJson, let data = json.data(using: .utf8),
+           let parsed = try? decoder.decode(PrivacyThemeResultDto.self, from: data) {
+            return parsed
+        }
+        return PrivacyThemeResultDto(
+            ok: resp.ok,
+            theme: nil,
+            error: resp.ok ? nil : "IPC_ERROR",
+            message: resp.error ?? (resp.ok ? "已更新防窥伪装主题。" : "更新防窥伪装主题失败。")
+        )
+    }
+
+    public func getPrivacySecurity(socketPathOverride: String? = nil) async -> PrivacySecuritySettingsDto? {
+        let resp = await send(
+            AgentIpcRequest(command: AgentIpcCommand.getPrivacySecurity.rawValue),
+            socketPathOverride: socketPathOverride
+        )
+        guard let json = resp.payloadJson, let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(PrivacySecuritySettingsDto.self, from: data)
+    }
+
+    public func setPrivacySecurity(
+        _ request: PrivacySecurityUpdateRequestDto,
+        socketPathOverride: String? = nil
+    ) async -> PrivacySecurityResultDto {
+        let payloadJson = (try? encoder.encode(request)).flatMap { String(data: $0, encoding: .utf8) }
+        let resp = await send(
+            AgentIpcRequest(command: AgentIpcCommand.setPrivacySecurity.rawValue, payloadJson: payloadJson),
+            socketPathOverride: socketPathOverride
+        )
+        if let json = resp.payloadJson, let data = json.data(using: .utf8),
+           let parsed = try? decoder.decode(PrivacySecurityResultDto.self, from: data) {
+            return parsed
+        }
+        return PrivacySecurityResultDto(
+            ok: resp.ok,
+            settings: nil,
+            error: resp.ok ? nil : "IPC_ERROR",
+            message: resp.error ?? (resp.ok ? "已更新防窥安全设置。" : "更新防窥安全设置失败。")
+        )
+    }
+
+    @discardableResult
+    public func publishPrivacyIntrusionEvent(
+        _ event: PrivacyIntrusionEventDto,
+        socketPathOverride: String? = nil
+    ) async -> Bool {
+        let payloadJson = (try? encoder.encode(event)).flatMap { String(data: $0, encoding: .utf8) }
+        let resp = await send(
+            AgentIpcRequest(command: AgentIpcCommand.publishPrivacyIntrusionEvent.rawValue, payloadJson: payloadJson),
+            timeoutSeconds: 3,
+            socketPathOverride: socketPathOverride
+        )
+        return resp.ok
     }
 
     public func tryRequestServiceStop(socketPathOverride: String? = nil) async -> Bool {

@@ -968,6 +968,13 @@ public final class MobileAppViewModel: ObservableObject {
         persistSettingsQuietly()
     }
 
+    public func updateReplayPreferences(enabled: Bool, durationSeconds: Int, maxMemoryMb: Int) {
+        settings.replayBufferEnabled = enabled
+        settings.replayDurationSeconds = AppSettings.normalizeReplayDurationSeconds(durationSeconds)
+        settings.replayMaxMemoryMb = AppSettings.normalizeReplayMaxMemoryMb(maxMemoryMb)
+        persistSettingsQuietly()
+    }
+
     // MARK: - Smart Route Resolution & Connect / Pair
 
     private struct ResolvedRoute {

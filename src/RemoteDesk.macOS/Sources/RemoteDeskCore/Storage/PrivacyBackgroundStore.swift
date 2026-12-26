@@ -80,6 +80,7 @@ public struct LoadedPrivacyBackground: Equatable, Sendable {
 public final class PrivacyBackgroundStore: @unchecked Sendable {
     public static let maxFileSizeBytes: Int64 = 20 * 1024 * 1024
     public static let metadataFileName = "privacy-background-meta.json"
+    public static let backdropConfigFileName = PrivacyBackgroundConstants.backdropConfigFileName
     public static let supportedExtensions = ["png", "jpg", "jpeg", "bmp", "webp", "gif"]
     public static let errorUnsupportedHost = "UNSUPPORTED_HOST"
     public static let errorLinuxUnsupported = "LINUX_PRIVACY_BACKGROUND_UNSUPPORTED"
@@ -87,6 +88,10 @@ public final class PrivacyBackgroundStore: @unchecked Sendable {
     public static let errorInvalidFormat = "INVALID_IMAGE_FORMAT"
     public static let errorInvalidFitMode = "INVALID_FIT_MODE"
     public static let errorNoBackground = "NO_BACKGROUND"
+    public static let errorInvalidBackdropMode = PrivacyBackgroundConstants.errorInvalidBackdropMode
+    public static let errorInvalidThemeId = PrivacyBackgroundConstants.errorInvalidThemeId
+    public static let errorInvalidSubMode = PrivacyBackgroundConstants.errorInvalidSubMode
+    public static let errorInvalidCountdown = PrivacyBackgroundConstants.errorInvalidCountdown
 
     private static let pngMagic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
     private static let jpegMagic: [UInt8] = [0xFF, 0xD8, 0xFF]
@@ -108,6 +113,10 @@ public final class PrivacyBackgroundStore: @unchecked Sendable {
 
     public var metadataURL: URL {
         directory.appendingPathComponent(Self.metadataFileName)
+    }
+
+    public var backdropConfigURL: URL {
+        directory.appendingPathComponent(Self.backdropConfigFileName)
     }
 
     public init(directory: URL, makeWorldReadable: Bool = false) {
@@ -344,6 +353,15 @@ public final class PrivacyBackgroundStore: @unchecked Sendable {
             // Clean up any stale background files with different extensions.
             removeStaleImageFilesLocked(keeping: storedFileName)
 
+            // If a v2.3+ backdrop config already exists and was set to another mode,
+            // seamlessly switch active mode to CustomMedia while preserving theme & security settings.
+            if var existingBackdrop = tryLoadExplicitBackdropConfigLocked(),
+               existingBackdrop.mode != .customMedia {
+                existingBackdrop.mode = .customMedia
+                existingBackdrop.updatedUtc = Self.nextTimestampUtc(previousUpdatedUtc: existingBackdrop.updatedUtc)
+                try? writeBackdropConfigLocked(existingBackdrop)
+            }
+
             let dto = AgentPrivacyBackgroundResultDto(
                 ok: true,
                 hasBackground: true,
@@ -436,7 +454,7 @@ public final class PrivacyBackgroundStore: @unchecked Sendable {
     }
 
     @discardableResult
-    public func clear() -> AgentPrivacyBackgroundResultDto {
+    public func clear(resetBackdropModeIfCustom: Bool = true) -> AgentPrivacyBackgroundResultDto {
         lock.lock()
         defer { lock.unlock() }
 
@@ -445,6 +463,14 @@ public final class PrivacyBackgroundStore: @unchecked Sendable {
             try? fm.removeItem(at: metadataURL)
         }
         removeStaleImageFilesLocked(keeping: nil)
+
+        if resetBackdropModeIfCustom,
+           var existingBackdrop = tryLoadExplicitBackdropConfigLocked(),
+           existingBackdrop.mode == .customMedia {
+            existingBackdrop.mode = .solidBlack
+            existingBackdrop.updatedUtc = Self.nextTimestampUtc(previousUpdatedUtc: existingBackdrop.updatedUtc)
+            try? writeBackdropConfigLocked(existingBackdrop)
+        }
 
         return AgentPrivacyBackgroundResultDto(
             ok: true,
@@ -460,7 +486,319 @@ public final class PrivacyBackgroundStore: @unchecked Sendable {
         )
     }
 
+    // MARK: - Privacy 2.0 Backdrop Theme & Security Config
+
+    public func tryLoadExplicitBackdropConfig() -> PrivacyBackdropConfig? {
+        lock.lock()
+        defer { lock.unlock() }
+        return tryLoadExplicitBackdropConfigLocked()
+    }
+
+    public func loadBackdropConfig() -> PrivacyBackdropConfig {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadBackdropConfigLocked()
+    }
+
+    @discardableResult
+    public func saveBackdropConfig(_ config: PrivacyBackdropConfig) -> (ok: Bool, config: PrivacyBackdropConfig, error: String?, message: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let existing = tryLoadExplicitBackdropConfigLocked()
+        var toWrite = config.normalized()
+        let prevUpdated = existing?.updatedUtc ?? 0
+        if toWrite.updatedUtc > 0 {
+            toWrite.updatedUtc = max(toWrite.updatedUtc, prevUpdated + 1)
+        } else {
+            toWrite.updatedUtc = Self.nextTimestampUtc(previousUpdatedUtc: prevUpdated)
+        }
+
+        do {
+            try writeBackdropConfigLocked(toWrite)
+            return (true, toWrite, nil, "已保存防窥配置。")
+        } catch {
+            return (false, toWrite, "STORE_WRITE_FAILED", "保存防窥配置失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func getThemeConfigDto(supported: Bool = true) -> PrivacyThemeConfigDto {
+        guard supported else {
+            return PrivacyThemeConfigDto(
+                supported: false,
+                error: Self.errorUnsupportedHost,
+                message: "当前节点不支持动态伪装主题配置。"
+            )
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        let cfg = loadBackdropConfigLocked()
+        let hasMedia = hasStoredMediaLocked()
+        return Self.toThemeConfigDto(cfg, hasCustomMedia: hasMedia, supported: true)
+    }
+
+    @discardableResult
+    public func updateThemeConfig(_ req: PrivacyThemeUpdateRequestDto) -> PrivacyThemeResultDto {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let current = loadBackdropConfigLocked()
+        let applied = Self.applyThemeUpdate(current: current, request: req)
+        guard applied.ok else {
+            return PrivacyThemeResultDto(ok: false, theme: nil, error: applied.error, message: applied.message)
+        }
+
+        do {
+            try writeBackdropConfigLocked(applied.updated)
+            let hasMedia = hasStoredMediaLocked()
+            return PrivacyThemeResultDto(
+                ok: true,
+                theme: Self.toThemeConfigDto(applied.updated, hasCustomMedia: hasMedia, supported: true),
+                error: nil,
+                message: "已更新防窥伪装配置。"
+            )
+        } catch {
+            return PrivacyThemeResultDto(
+                ok: false,
+                theme: nil,
+                error: "STORE_WRITE_FAILED",
+                message: "保存防窥主题配置失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func getSecuritySettingsDto(supported: Bool = true) -> PrivacySecuritySettingsDto {
+        guard supported else {
+            return PrivacySecuritySettingsDto(
+                supported: false,
+                error: Self.errorUnsupportedHost,
+                message: "当前节点不支持防窥入侵安全设置。"
+            )
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        let cfg = loadBackdropConfigLocked()
+        return Self.toSecuritySettingsDto(cfg, supported: true)
+    }
+
+    @discardableResult
+    public func updateSecuritySettings(_ req: PrivacySecurityUpdateRequestDto) -> PrivacySecurityResultDto {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let current = loadBackdropConfigLocked()
+        let next = Self.applySecurityUpdate(current: current, request: req)
+
+        do {
+            try writeBackdropConfigLocked(next)
+            return PrivacySecurityResultDto(
+                ok: true,
+                settings: Self.toSecuritySettingsDto(next, supported: true),
+                error: nil,
+                message: "已更新防窥安全设置。"
+            )
+        } catch {
+            return PrivacySecurityResultDto(
+                ok: false,
+                settings: nil,
+                error: "STORE_WRITE_FAILED",
+                message: "保存防窥安全设置失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public static func toThemeConfigDto(
+        _ config: PrivacyBackdropConfig,
+        hasCustomMedia: Bool,
+        supported: Bool = true
+    ) -> PrivacyThemeConfigDto {
+        let norm = config.normalized()
+        return PrivacyThemeConfigDto(
+            supported: supported,
+            mode: norm.mode,
+            themeId: norm.themeId,
+            title: norm.title,
+            subtitle: norm.subtitle,
+            countdownMinutes: norm.countdownMinutes,
+            countdownStartedAtUtc: norm.countdownStartedAtUtc,
+            subMode: norm.subMode,
+            hasCustomMedia: hasCustomMedia,
+            updatedUtc: norm.updatedUtc
+        )
+    }
+
+    public static func toSecuritySettingsDto(
+        _ config: PrivacyBackdropConfig,
+        supported: Bool = true
+    ) -> PrivacySecuritySettingsDto {
+        let norm = config.normalized()
+        return PrivacySecuritySettingsDto(
+            supported: supported,
+            autoLockOnForceDismiss: norm.autoLockOnForceDismiss,
+            intrusionAlertEnabled: norm.intrusionAlertEnabled,
+            updatedUtc: norm.updatedUtc
+        )
+    }
+
+    public static func applyThemeUpdate(
+        current: PrivacyBackdropConfig,
+        request req: PrivacyThemeUpdateRequestDto,
+        nowUnixSeconds: Int64? = nil
+    ) -> (ok: Bool, updated: PrivacyBackdropConfig, error: String?, message: String?) {
+        let normCurrent = current.normalized()
+        let nextMode = req.mode ?? normCurrent.mode
+
+        var nextThemeId = normCurrent.themeId
+        if let rawThemeId = req.themeId {
+            let trimmed = rawThemeId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let resolvedThemeId = PrivacyThemeIds.tryNormalizeThemeId(trimmed) else {
+                return (
+                    false,
+                    normCurrent,
+                    Self.errorInvalidThemeId,
+                    "不支持的防窥伪装主题 ID，仅支持 clock_badge、system_update、geek_terminal、pomodoro_board。"
+                )
+            }
+            nextThemeId = resolvedThemeId
+        }
+
+        var nextCountdown = normCurrent.countdownMinutes
+        if let requestedMinutes = req.countdownMinutes {
+            guard requestedMinutes >= PrivacyBackgroundConstants.minCountdownMinutes &&
+                  requestedMinutes <= PrivacyBackgroundConstants.maxCountdownMinutes else {
+                return (
+                    false,
+                    normCurrent,
+                    Self.errorInvalidCountdown,
+                    "倒计时分钟数必须在 \(PrivacyBackgroundConstants.minCountdownMinutes) 到 \(PrivacyBackgroundConstants.maxCountdownMinutes) 分钟之间。"
+                )
+            }
+            nextCountdown = requestedMinutes
+        }
+
+        let nextSubMode: String?
+        if let rawSubMode = req.subMode {
+            if rawSubMode.isEmpty {
+                nextSubMode = nil
+            } else {
+                let parsed = PrivacyThemeIds.tryNormalizeSubMode(themeId: nextThemeId, raw: rawSubMode)
+                guard parsed.valid else {
+                    return (
+                        false,
+                        normCurrent,
+                        Self.errorInvalidSubMode,
+                        "主题「\(nextThemeId)」不支持子模式「\(rawSubMode)」。"
+                    )
+                }
+                nextSubMode = parsed.normalized
+            }
+        } else if nextThemeId != normCurrent.themeId {
+            nextSubMode = nil
+        } else {
+            nextSubMode = normCurrent.subMode
+        }
+
+        let nextTitle = req.title == nil
+            ? normCurrent.title
+            : PrivacyBackdropConfig.sanitizeText(req.title, maxLength: PrivacyBackgroundConstants.maxTitleLength)
+        let nextSubtitle = req.subtitle == nil
+            ? normCurrent.subtitle
+            : PrivacyBackdropConfig.sanitizeText(req.subtitle, maxLength: PrivacyBackgroundConstants.maxSubtitleLength)
+
+        let now = nowUnixSeconds ?? Int64(Date().timeIntervalSince1970)
+        var nextStartedAt = normCurrent.countdownStartedAtUtc
+        if let explicitStart = req.countdownStartedAtUtc {
+            nextStartedAt = explicitStart > 0 ? explicitStart : nil
+        } else if req.resetCountdown ||
+                  (nextMode == .builtInTheme &&
+                   nextThemeId == PrivacyThemeIds.pomodoroBoard &&
+                   (normCurrent.countdownStartedAtUtc == nil ||
+                    req.countdownMinutes != nil ||
+                    normCurrent.themeId != PrivacyThemeIds.pomodoroBoard ||
+                    normCurrent.mode != .builtInTheme)) {
+            nextStartedAt = now
+        }
+
+        let updated = PrivacyBackdropConfig(
+            mode: nextMode,
+            themeId: nextThemeId,
+            title: nextTitle,
+            subtitle: nextSubtitle,
+            countdownMinutes: nextCountdown,
+            countdownStartedAtUtc: nextStartedAt,
+            subMode: nextSubMode,
+            autoLockOnForceDismiss: normCurrent.autoLockOnForceDismiss,
+            intrusionAlertEnabled: normCurrent.intrusionAlertEnabled,
+            updatedUtc: max(now, normCurrent.updatedUtc + 1)
+        ).normalized()
+        return (true, updated, nil, nil)
+    }
+
+    public static func applySecurityUpdate(
+        current: PrivacyBackdropConfig,
+        request req: PrivacySecurityUpdateRequestDto,
+        nowUnixSeconds: Int64? = nil
+    ) -> PrivacyBackdropConfig {
+        let normCurrent = current.normalized()
+        let now = nowUnixSeconds ?? Int64(Date().timeIntervalSince1970)
+        return PrivacyBackdropConfig(
+            mode: normCurrent.mode,
+            themeId: normCurrent.themeId,
+            title: normCurrent.title,
+            subtitle: normCurrent.subtitle,
+            countdownMinutes: normCurrent.countdownMinutes,
+            countdownStartedAtUtc: normCurrent.countdownStartedAtUtc,
+            subMode: normCurrent.subMode,
+            autoLockOnForceDismiss: req.autoLockOnForceDismiss ?? normCurrent.autoLockOnForceDismiss,
+            intrusionAlertEnabled: req.intrusionAlertEnabled ?? normCurrent.intrusionAlertEnabled,
+            updatedUtc: max(now, normCurrent.updatedUtc + 1)
+        ).normalized()
+    }
+
     // MARK: - Helpers
+
+    private func hasStoredMediaLocked() -> Bool {
+        guard let meta = readMetadataLocked() else { return false }
+        let imageURL = directory.appendingPathComponent(meta.storedFileName)
+        return FileManager.default.fileExists(atPath: imageURL.path)
+    }
+
+    private func tryLoadExplicitBackdropConfigLocked() -> PrivacyBackdropConfig? {
+        guard FileManager.default.fileExists(atPath: backdropConfigURL.path),
+              let data = try? Data(contentsOf: backdropConfigURL),
+              let cfg = try? decoder.decode(PrivacyBackdropConfig.self, from: data) else {
+            return nil
+        }
+        return cfg.normalized()
+    }
+
+    private func loadBackdropConfigLocked() -> PrivacyBackdropConfig {
+        if let explicit = tryLoadExplicitBackdropConfigLocked() {
+            return explicit
+        }
+        let hasMedia = hasStoredMediaLocked()
+        return PrivacyBackdropConfig(
+            mode: hasMedia ? .customMedia : .solidBlack
+        ).normalized()
+    }
+
+    private func writeBackdropConfigLocked(_ config: PrivacyBackdropConfig) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        if makeWorldReadable {
+            _ = chmod(directory.path, 0o755)
+        }
+        let bytes = try encoder.encode(config)
+        try bytes.write(to: backdropConfigURL, options: .atomic)
+        if makeWorldReadable {
+            _ = chmod(backdropConfigURL.path, 0o644)
+        }
+    }
+
+    private static func nextTimestampUtc(previousUpdatedUtc: Int64) -> Int64 {
+        let now = Int64(Date().timeIntervalSince1970)
+        return previousUpdatedUtc >= now ? previousUpdatedUtc + 1 : now
+    }
 
     private func readMetadataLocked() -> PrivacyBackgroundMetadata? {
         guard FileManager.default.fileExists(atPath: metadataURL.path),

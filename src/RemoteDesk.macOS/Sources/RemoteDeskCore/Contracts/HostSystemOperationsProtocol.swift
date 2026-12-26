@@ -14,6 +14,11 @@ public protocol HostSystemOperationsProtocol: AnyObject, Sendable {
     func getPrivacyBackground() async -> AgentPrivacyBackgroundInfoDto
     func setPrivacyBackground(fileName: String, data: Data, sha256: String, fitMode: String) async -> AgentPrivacyBackgroundResultDto
     func clearPrivacyBackground() async -> AgentPrivacyBackgroundResultDto
+    func getPrivacyTheme() async -> PrivacyThemeConfigDto
+    func setPrivacyTheme(_ request: PrivacyThemeUpdateRequestDto) async -> PrivacyThemeResultDto
+    func getPrivacySecurity() async -> PrivacySecuritySettingsDto
+    func setPrivacySecurity(_ request: PrivacySecurityUpdateRequestDto) async -> PrivacySecurityResultDto
+    func setPrivacyIntrusionEventHandler(_ handler: (@Sendable (PrivacyIntrusionEventDto) -> Void)?)
     func executePowerAction(_ action: String) async -> AgentPowerResultDto
     func detectGpuEncoders() -> [GpuEncoderInfo]
     func checkPermissions() -> MacPermissionStatus
@@ -48,6 +53,42 @@ public extension HostSystemOperationsProtocol {
             message: "当前节点不支持自定义防窥背景。"
         )
     }
+
+    func getPrivacyTheme() async -> PrivacyThemeConfigDto {
+        PrivacyThemeConfigDto(
+            supported: false,
+            error: "NOT_IMPLEMENTED",
+            message: "当前节点不支持动态伪装主题配置。"
+        )
+    }
+
+    func setPrivacyTheme(_ request: PrivacyThemeUpdateRequestDto) async -> PrivacyThemeResultDto {
+        PrivacyThemeResultDto(
+            ok: false,
+            theme: nil,
+            error: "NOT_IMPLEMENTED",
+            message: "当前节点不支持动态伪装主题配置。"
+        )
+    }
+
+    func getPrivacySecurity() async -> PrivacySecuritySettingsDto {
+        PrivacySecuritySettingsDto(
+            supported: false,
+            error: "NOT_IMPLEMENTED",
+            message: "当前节点不支持防窥入侵安全设置。"
+        )
+    }
+
+    func setPrivacySecurity(_ request: PrivacySecurityUpdateRequestDto) async -> PrivacySecurityResultDto {
+        PrivacySecurityResultDto(
+            ok: false,
+            settings: nil,
+            error: "NOT_IMPLEMENTED",
+            message: "当前节点不支持防窥入侵安全设置。"
+        )
+    }
+
+    func setPrivacyIntrusionEventHandler(_ handler: (@Sendable (PrivacyIntrusionEventDto) -> Void)?) {}
 
     func createPeerFeatureHandlers(onSessionEnded: (@Sendable (String) async -> Void)? = nil) -> AgentPeerFeatureHandlers {
         AgentPeerFeatureHandlers(
@@ -114,6 +155,30 @@ public extension HostSystemOperationsProtocol {
                     return AgentPrivacyBackgroundResultDto(ok: false, hasBackground: false, error: "UNAVAILABLE", message: "宿主服务不可用。")
                 }
                 return await self.clearPrivacyBackground()
+            },
+            getPrivacyTheme: { [weak self] in
+                guard let self else {
+                    return PrivacyThemeConfigDto(supported: false, error: "UNAVAILABLE", message: "宿主服务不可用。")
+                }
+                return await self.getPrivacyTheme()
+            },
+            setPrivacyTheme: { [weak self] req in
+                guard let self else {
+                    return PrivacyThemeResultDto(ok: false, theme: nil, error: "UNAVAILABLE", message: "宿主服务不可用。")
+                }
+                return await self.setPrivacyTheme(req)
+            },
+            getPrivacySecurity: { [weak self] in
+                guard let self else {
+                    return PrivacySecuritySettingsDto(supported: false, error: "UNAVAILABLE", message: "宿主服务不可用。")
+                }
+                return await self.getPrivacySecurity()
+            },
+            setPrivacySecurity: { [weak self] req in
+                guard let self else {
+                    return PrivacySecurityResultDto(ok: false, settings: nil, error: "UNAVAILABLE", message: "宿主服务不可用。")
+                }
+                return await self.setPrivacySecurity(req)
             },
             executePowerAction: { [weak self] action in
                 guard let self else {

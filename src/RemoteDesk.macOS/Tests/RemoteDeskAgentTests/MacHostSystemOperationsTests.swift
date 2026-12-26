@@ -519,4 +519,75 @@ final class MacHostSystemOperationsTests: XCTestCase {
         let infoCleared = await ops.getPrivacyBackground()
         XCTAssertFalse(infoCleared.hasBackground)
     }
+
+    func testPrivacy2ThemeSecurityAndEmergencyDismissAutoLock() async throws {
+        let bgDir = tempDir.appendingPathComponent("privacy-v2", isDirectory: true)
+        let runner = RecordingCommandRunner()
+        let curtain = MacPrivacyCurtainController(headlessMode: true)
+        let ops = MacHostSystemOperations(
+            clipboardBackend: InMemoryClipboardBackend(),
+            displayBackend: MockDisplayBackend(current: DisplayModeInfo(width: 1920, height: 1080, refreshRate: 60), supported: []),
+            commandRunner: runner,
+            privacyCurtain: curtain,
+            uploadDirectoryOverride: tempDir.appendingPathComponent("uploads"),
+            displayRestoreStateURL: tempDir.appendingPathComponent("display.json"),
+            privacyBackgroundDirectoryOverride: bgDir
+        )
+
+        final class EventCaptureBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var events: [PrivacyIntrusionEventDto] = []
+            func append(_ e: PrivacyIntrusionEventDto) {
+                lock.lock()
+                events.append(e)
+                lock.unlock()
+            }
+            func snapshot() -> [PrivacyIntrusionEventDto] {
+                lock.lock()
+                defer { lock.unlock() }
+                return events
+            }
+        }
+        let capture = EventCaptureBox()
+        ops.setPrivacyIntrusionEventHandler { event in
+            capture.append(event)
+        }
+
+        // Update theme to built-in dynamic skin
+        let themeRes = await ops.setPrivacyTheme(PrivacyThemeUpdateRequestDto(
+            mode: .builtInTheme,
+            themeId: PrivacyThemeIds.clockBadge,
+            title: "会议外出中",
+            subtitle: "请勿关闭 Mac",
+            subMode: PrivacyThemeIds.clockSubMode12H
+        ))
+        XCTAssertTrue(themeRes.ok)
+        XCTAssertEqual(curtain.currentBackdropConfig.mode, .builtInTheme)
+        XCTAssertEqual(curtain.currentBackdropConfig.themeId, PrivacyThemeIds.clockBadge)
+        XCTAssertEqual(curtain.currentBackdropConfig.title, "会议外出中")
+
+        // Enable auto-lock on force dismiss
+        let secRes = await ops.setPrivacySecurity(PrivacySecurityUpdateRequestDto(
+            autoLockOnForceDismiss: true,
+            intrusionAlertEnabled: true
+        ))
+        XCTAssertTrue(secRes.ok)
+        XCTAssertEqual(secRes.settings?.autoLockOnForceDismiss, true)
+
+        // Enable curtain then trigger local emergency dismiss
+        let onRes = await ops.setPrivacyScreen(enabled: true)
+        XCTAssertTrue(onRes.ok)
+        XCTAssertTrue(curtain.isEnabled)
+
+        curtain.triggerEmergencyDismiss()
+        XCTAssertFalse(curtain.isEnabled)
+
+        let captured = capture.snapshot()
+        XCTAssertEqual(captured.count, 1)
+        XCTAssertEqual(captured.first?.eventType, AgentEventTypes.privacyForceDismissed)
+        XCTAssertEqual(captured.first?.inputKind, PrivacyIntrusionInputKinds.hotkey)
+        XCTAssertEqual(captured.first?.autoLocked, true)
+        XCTAssertEqual(captured.first?.privacyEnabled, false)
+        XCTAssertTrue(runner.invocations.contains { $0.executablePath.contains("CGSession") && $0.arguments == ["-suspend"] })
+    }
 }

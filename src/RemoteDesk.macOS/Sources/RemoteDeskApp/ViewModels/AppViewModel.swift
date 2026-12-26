@@ -202,6 +202,16 @@ public final class AppViewModel: ObservableObject {
     @Published public var privacyBackgroundPreviewImage: NSImage?
     @Published public var privacyBackgroundFitMode: String = PrivacyBackgroundFitMode.cover.rawValue
     @Published public var isPrivacyBackgroundBusy: Bool = false
+    @Published public var privacyThemeConfig: PrivacyThemeConfigDto = PrivacyThemeConfigDto(supported: true)
+    @Published public var privacySecuritySettings: PrivacySecuritySettingsDto = PrivacySecuritySettingsDto(supported: true)
+    @Published public var privacyThemeModeDraft: PrivacyBackdropMode = .solidBlack
+    @Published public var privacyThemeIdDraft: String = PrivacyThemeIds.clockBadge
+    @Published public var privacyThemeSubModeDraft: String = PrivacyThemeIds.clockSubMode24H
+    @Published public var privacyThemeTitleDraft: String = ""
+    @Published public var privacyThemeSubtitleDraft: String = ""
+    @Published public var privacyThemeCountdownMinutesDraft: Int = PrivacyBackgroundConstants.defaultCountdownMinutes
+    @Published public var isPrivacyThemeBusy: Bool = false
+    @Published public var isPrivacySecurityBusy: Bool = false
 
     // MARK: - Engines & Settings & Updates
     @Published public var sunshineEngineStatus: EngineStatus
@@ -1094,6 +1104,10 @@ public final class AppViewModel: ObservableObject {
             lockContext: lockContext,
             autoMatchResolution: settings.autoMatchResolution,
             autoSyncClipboard: settings.autoSyncClipboard,
+            replayBufferEnabled: settings.replayBufferEnabled,
+            replayDurationSeconds: settings.replayDurationSeconds,
+            replayMaxMemoryMb: settings.replayMaxMemoryMb,
+            screenshotCopyToClipboard: settings.screenshotCopyToClipboard,
             onStreamOptionsChanged: { [weak self] updatedOptions in
                 Task { @MainActor [weak self] in
                     self?.updateActiveStreamOptions(updatedOptions)
@@ -1104,6 +1118,16 @@ public final class AppViewModel: ObservableObject {
                     self?.settings.autoMatchResolution = autoMatch
                     self?.settings.autoSyncClipboard = autoClip
                     self?.persistSettingsQuietly()
+                }
+            },
+            onReplayPrefsChanged: { [weak self] enabled, durationSec, maxMemMb, copyClip in
+                Task { @MainActor [weak self] in
+                    self?.updateReplayPreferences(
+                        enabled: enabled,
+                        durationSeconds: durationSec,
+                        maxMemoryMb: maxMemMb,
+                        screenshotCopyToClipboard: copyClip
+                    )
                 }
             },
             onClosed: { [weak self] in
@@ -1978,6 +2002,134 @@ public final class AppViewModel: ObservableObject {
         } else {
             privacyBackgroundPreviewImage = nil
         }
+
+        await refreshPrivacyThemeAndSecurity()
+    }
+
+    public func refreshPrivacyThemeAndSecurity() async {
+        let userStore = PrivacyBackgroundStore(directory: AgentIpcConstants.getUserApplicationSupportDirectory())
+        let systemStore = PrivacyBackgroundStore(directory: AgentIpcConstants.getSystemApplicationSupportDirectory())
+
+        var theme: PrivacyThemeConfigDto?
+        var security: PrivacySecuritySettingsDto?
+        if daemonStatus?.serviceRunning == true {
+            theme = await agentIpc.getPrivacyTheme()
+            security = await agentIpc.getPrivacySecurity()
+        }
+
+        if theme == nil {
+            if userStore.tryLoadExplicitBackdropConfig() != nil {
+                theme = userStore.getThemeConfigDto(supported: true)
+            } else if systemStore.tryLoadExplicitBackdropConfig() != nil {
+                theme = systemStore.getThemeConfigDto(supported: true)
+            } else {
+                theme = userStore.getThemeConfigDto(supported: true)
+            }
+        }
+        if security == nil {
+            if userStore.tryLoadExplicitBackdropConfig() != nil {
+                security = userStore.getSecuritySettingsDto(supported: true)
+            } else if systemStore.tryLoadExplicitBackdropConfig() != nil {
+                security = systemStore.getSecuritySettingsDto(supported: true)
+            } else {
+                security = userStore.getSecuritySettingsDto(supported: true)
+            }
+        }
+
+        let resolvedTheme = theme ?? PrivacyThemeConfigDto(supported: true)
+        privacyThemeConfig = resolvedTheme
+        privacyThemeModeDraft = resolvedTheme.mode
+        privacyThemeIdDraft = PrivacyThemeIds.normalizeThemeIdOrDefault(resolvedTheme.themeId)
+        privacyThemeSubModeDraft = resolvedTheme.subMode ?? PrivacyThemeIds.defaultSubMode(for: privacyThemeIdDraft)
+        privacyThemeTitleDraft = resolvedTheme.title ?? ""
+        privacyThemeSubtitleDraft = resolvedTheme.subtitle ?? ""
+        privacyThemeCountdownMinutesDraft = resolvedTheme.countdownMinutes
+
+        privacySecuritySettings = security ?? PrivacySecuritySettingsDto(supported: true)
+    }
+
+    public func selectLocalPrivacyThemeId(_ themeId: String) {
+        let normalized = PrivacyThemeIds.normalizeThemeIdOrDefault(themeId)
+        privacyThemeIdDraft = normalized
+        privacyThemeSubModeDraft = PrivacyThemeIds.defaultSubMode(for: normalized)
+        privacyThemeModeDraft = .builtInTheme
+    }
+
+    public func selectLocalPrivacyBackdropMode(_ mode: PrivacyBackdropMode) async {
+        privacyThemeModeDraft = mode
+        await saveLocalPrivacyTheme(resetCountdown: false)
+    }
+
+    public func saveLocalPrivacyTheme(resetCountdown: Bool = false) async {
+        guard !isPrivacyThemeBusy else { return }
+        isPrivacyThemeBusy = true
+        defer { isPrivacyThemeBusy = false }
+
+        let req = PrivacyThemeUpdateRequestDto(
+            mode: privacyThemeModeDraft,
+            themeId: privacyThemeIdDraft,
+            title: privacyThemeTitleDraft,
+            subtitle: privacyThemeSubtitleDraft,
+            countdownMinutes: privacyThemeCountdownMinutesDraft,
+            subMode: privacyThemeSubModeDraft,
+            resetCountdown: resetCountdown
+        )
+
+        let res: PrivacyThemeResultDto
+        if daemonStatus?.serviceRunning == true {
+            res = await agentIpc.setPrivacyTheme(req)
+        } else {
+            let userStore = PrivacyBackgroundStore(directory: AgentIpcConstants.getUserApplicationSupportDirectory())
+            res = userStore.updateThemeConfig(req)
+        }
+
+        if res.ok, let theme = res.theme {
+            privacyThemeConfig = theme
+            privacyThemeModeDraft = theme.mode
+            privacyThemeIdDraft = PrivacyThemeIds.normalizeThemeIdOrDefault(theme.themeId)
+            privacyThemeSubModeDraft = theme.subMode ?? PrivacyThemeIds.defaultSubMode(for: privacyThemeIdDraft)
+            privacyThemeTitleDraft = theme.title ?? ""
+            privacyThemeSubtitleDraft = theme.subtitle ?? ""
+            privacyThemeCountdownMinutesDraft = theme.countdownMinutes
+            showBanner(res.message ?? "已保存防窥伪装配置。", tone: .ready)
+        } else if res.ok {
+            await refreshPrivacyThemeAndSecurity()
+            showBanner(res.message ?? "已保存防窥伪装配置。", tone: .ready)
+        } else {
+            showBanner(res.message ?? "保存防窥伪装配置失败。", tone: .danger)
+        }
+    }
+
+    public func updateLocalPrivacySecurity(
+        autoLockOnForceDismiss: Bool? = nil,
+        intrusionAlertEnabled: Bool? = nil
+    ) async {
+        guard !isPrivacySecurityBusy else { return }
+        isPrivacySecurityBusy = true
+        defer { isPrivacySecurityBusy = false }
+
+        let req = PrivacySecurityUpdateRequestDto(
+            autoLockOnForceDismiss: autoLockOnForceDismiss,
+            intrusionAlertEnabled: intrusionAlertEnabled
+        )
+
+        let res: PrivacySecurityResultDto
+        if daemonStatus?.serviceRunning == true {
+            res = await agentIpc.setPrivacySecurity(req)
+        } else {
+            let userStore = PrivacyBackgroundStore(directory: AgentIpcConstants.getUserApplicationSupportDirectory())
+            res = userStore.updateSecuritySettings(req)
+        }
+
+        if res.ok, let updated = res.settings {
+            privacySecuritySettings = updated
+            showBanner(res.message ?? "已保存防窥入侵防护设置。", tone: .ready)
+        } else if res.ok {
+            await refreshPrivacyThemeAndSecurity()
+            showBanner(res.message ?? "已保存防窥入侵防护设置。", tone: .ready)
+        } else {
+            showBanner(res.message ?? "保存防窥入侵防护设置失败。", tone: .danger)
+        }
     }
 
     public func chooseAndUploadLocalPrivacyBackground() {
@@ -2055,6 +2207,7 @@ public final class AppViewModel: ObservableObject {
                     sha256: res.sha256,
                     isAnimated: res.isAnimated
                 )
+                await refreshPrivacyThemeAndSecurity()
                 showBanner(res.message ?? "已保存防窥背景图片。", tone: .ready)
             } else {
                 showBanner(res.message ?? "保存防窥背景失败。", tone: .danger)
@@ -2115,6 +2268,7 @@ public final class AppViewModel: ObservableObject {
                 hasBackground: false,
                 fitMode: privacyBackgroundFitMode
             )
+            await refreshPrivacyThemeAndSecurity()
             showBanner(res.message ?? "已恢复默认纯黑防窥背景。", tone: .neutral)
         } else {
             showBanner(res.message ?? "清除防窥背景失败。", tone: .warning)
@@ -2217,6 +2371,19 @@ public final class AppViewModel: ObservableObject {
     public func updateSessionPreferences(autoMatch: Bool, autoClipboard: Bool) {
         settings.autoMatchResolution = autoMatch
         settings.autoSyncClipboard = autoClipboard
+        persistSettingsQuietly()
+    }
+
+    public func updateReplayPreferences(
+        enabled: Bool,
+        durationSeconds: Int,
+        maxMemoryMb: Int,
+        screenshotCopyToClipboard: Bool
+    ) {
+        settings.replayBufferEnabled = enabled
+        settings.replayDurationSeconds = AppSettings.normalizeReplayDurationSeconds(durationSeconds)
+        settings.replayMaxMemoryMb = AppSettings.normalizeReplayMaxMemoryMb(maxMemoryMb)
+        settings.screenshotCopyToClipboard = screenshotCopyToClipboard
         persistSettingsQuietly()
     }
 

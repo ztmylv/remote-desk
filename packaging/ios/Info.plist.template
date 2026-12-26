@@ -45,6 +45,8 @@
 	<string>Copyright © 2026 zhengbaiyang. Licensed under GNU GPL-3.0.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>RemoteDesk 需要“本地网络”权限以发现局域网内的 Sunshine 主机、发起直连串流并维护 EasyTier P2P 虚拟组网。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>RemoteDesk 需要“添加照片”权限以将远控原画截图、即时回放与录屏视频保存到系统相册。</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIDeviceFamily</key>

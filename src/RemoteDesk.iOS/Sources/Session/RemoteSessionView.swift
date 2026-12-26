@@ -27,6 +27,16 @@ public enum MobileSessionConnectionHealth: Equatable, Sendable {
     case disconnected
 }
 
+public struct MobileIntrusionAlert: Identifiable, Equatable, Sendable {
+    public let id = UUID()
+    public let eventType: String
+    public let title: String
+    public let detail: String
+    public let isHighSeverity: Bool
+    public let autoLocked: Bool
+    public let occurredAtUtc: Int64
+}
+
 // MARK: - Mobile Remote Session Controller
 
 @MainActor
@@ -44,6 +54,7 @@ public final class MobileRemoteSessionController: ObservableObject {
     public let lockContext: RemoteSessionLockContext?
     private let onStreamOptionsChanged: ((StreamOptions) -> Void)?
     private let onSessionPrefsChanged: ((Bool, Bool) -> Void)?
+    private let onReplayPrefsChanged: ((Bool, Int, Int) -> Void)?
     public var onRequestDismiss: (() -> Void)?
 
     private let sessionId = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -72,6 +83,24 @@ public final class MobileRemoteSessionController: ObservableObject {
     @Published private(set) var privacyEnabled: Bool?
     @Published private(set) var privacyBusy = false
     @Published private(set) var privacyMessage: String?
+    @Published public var remotePrivacyTheme: PrivacyThemeConfigDto?
+    @Published public var remoteThemeModeDraft: PrivacyBackdropMode = .solidBlack
+    @Published public var remoteThemeIdDraft: String = PrivacyThemeIds.clockBadge
+    @Published public var remoteThemeSubModeDraft: String = PrivacyThemeIds.clockSubMode24H
+    @Published public var remoteThemeTitleDraft: String = ""
+    @Published public var remoteThemeSubtitleDraft: String = ""
+    @Published public var remoteThemeCountdownMinutesDraft: Int = PrivacyBackgroundConstants.defaultCountdownMinutes
+    @Published public var isRemotePrivacyThemeBusy: Bool = false
+    @Published public var activeIntrusionAlert: MobileIntrusionAlert?
+
+    @Published public var replayBufferEnabled: Bool
+    @Published public var replayDurationSeconds: Int
+    @Published public var replayMaxMemoryMb: Int
+    @Published public var isRecording: Bool = false
+    @Published public var recordingElapsedSeconds: Int = 0
+    @Published public var isMediaExporting: Bool = false
+    @Published public var photoPermissionAlertMessage: String?
+
     private var privacyWrite: Task<Void, Never>?
     private var needsPrivacyCleanup = false
 
@@ -108,8 +137,10 @@ public final class MobileRemoteSessionController: ObservableObject {
 
     private var connectionGeneration: Int = 0
     private var connectTask: Task<Void, Never>?
+    private var eventStreamTask: Task<Void, Never>?
     private var clipboardTimer: Timer?
     private var heartbeatTimer: Timer?
+    private var recordingTimer: Timer?
     private var toastTimer: Timer?
     private var isClosing: Bool = false
     private var displayOverrideApplied: Bool = false
@@ -126,7 +157,9 @@ public final class MobileRemoteSessionController: ObservableObject {
     private var currentConnectStage: String = "初始化原生串流引擎"
     private var peerChannelReachable: Bool = true
     private let keyTapHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let alertHaptic = UINotificationFeedbackGenerator()
 
+    public var currentSessionId: String { sessionId }
     public var hasPeerChannel: Bool { peerContext != nil }
 
     public var effectiveStreamWidth: Int {
@@ -157,8 +190,12 @@ public final class MobileRemoteSessionController: ObservableObject {
         initialHudVisible: Bool,
         autoMatchResolution: Bool,
         autoSyncClipboard: Bool,
+        replayBufferEnabled: Bool = false,
+        replayDurationSeconds: Int = AppSettings.defaultReplayDurationSeconds,
+        replayMaxMemoryMb: Int = AppSettings.defaultReplayMaxMemoryMb,
         onStreamOptionsChanged: ((StreamOptions) -> Void)?,
-        onSessionPrefsChanged: ((Bool, Bool) -> Void)?
+        onSessionPrefsChanged: ((Bool, Bool) -> Void)?,
+        onReplayPrefsChanged: ((Bool, Int, Int) -> Void)? = nil
     ) {
         self.device = launch.device
         self.targetHost = launch.targetHost
@@ -174,8 +211,12 @@ public final class MobileRemoteSessionController: ObservableObject {
         self.isHudVisible = initialHudVisible
         self.autoMatchResolution = autoMatchResolution
         self.clipboardSyncEnabled = autoSyncClipboard
+        self.replayBufferEnabled = replayBufferEnabled
+        self.replayDurationSeconds = AppSettings.normalizeReplayDurationSeconds(replayDurationSeconds)
+        self.replayMaxMemoryMb = AppSettings.normalizeReplayMaxMemoryMb(replayMaxMemoryMb)
         self.onStreamOptionsChanged = onStreamOptionsChanged
         self.onSessionPrefsChanged = onSessionPrefsChanged
+        self.onReplayPrefsChanged = onReplayPrefsChanged
 
         let normalized = StreamOptions.normalize(launch.device.stream)
         self.currentOptions = normalized
@@ -209,6 +250,12 @@ public final class MobileRemoteSessionController: ObservableObject {
         privacyBusy = false
         privacyMessage = nil
         connectTask?.cancel()
+        eventStreamTask?.cancel()
+        eventStreamTask = nil
+        stopRecordingTimer()
+        isRecording = false
+        recordingElapsedSeconds = 0
+        isMediaExporting = false
         cancelWatchdogs()
         clearStickyModifiers()
         firstFrameReceived = false
@@ -237,9 +284,15 @@ public final class MobileRemoteSessionController: ObservableObject {
         guard !isClosing else { return }
         isClosing = true
         connectTask?.cancel()
+        eventStreamTask?.cancel()
+        eventStreamTask = nil
         cancelWatchdogs()
         clipboardTimer?.invalidate()
         heartbeatTimer?.invalidate()
+        stopRecordingTimer()
+        isRecording = false
+        recordingElapsedSeconds = 0
+        isMediaExporting = false
         toastTimer?.invalidate()
         clearStickyModifiers()
 
@@ -538,7 +591,13 @@ public final class MobileRemoteSessionController: ObservableObject {
 
             session.setAudioMuted(isMuted)
             session.setSharpening(currentOptions.sharpeningPercent)
+            _ = session.setReplayConfig(
+                enabled: replayBufferEnabled,
+                durationSec: replayDurationSeconds,
+                maxMemoryMb: replayMaxMemoryMb
+            )
             metalView?.session = session
+            startEventStream(generation: generation)
         } catch is CancellationError {
             return
         } catch {
@@ -609,6 +668,12 @@ public final class MobileRemoteSessionController: ObservableObject {
 
     private func cleanupAfterConnectFailure(cancelRemoteStream: Bool) async {
         cancelWatchdogs()
+        eventStreamTask?.cancel()
+        eventStreamTask = nil
+        stopRecordingTimer()
+        isRecording = false
+        recordingElapsedSeconds = 0
+        isMediaExporting = false
         heartbeatTimer?.invalidate()
         privacyEnabled = nil
         privacyBusy = false
@@ -706,6 +771,12 @@ public final class MobileRemoteSessionController: ObservableObject {
                 let poor = metrics.rttMs > 120 || metrics.droppedFrames > 20
                 self.connectionHealth = poor ? .warning : .healthy
                 self.statusDotColor = poor ? Color(hex: 0xFF9F0A) : Color(hex: 0x30D158)
+            }
+        }
+
+        session.onRecorderEvent = { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleRecorderEvent(event, generation: generation)
             }
         }
     }
@@ -897,6 +968,437 @@ public final class MobileRemoteSessionController: ObservableObject {
     func openPrivacySheet() {
         activeSheet = .privacy
         refreshPrivacy()
+        Task { await refreshRemotePrivacyTheme() }
+    }
+
+    // MARK: - Instant Replay, Manual Recording & Lossless PNG Screenshot (Saved to Photos)
+
+    public var formattedRecordingDuration: String {
+        let m = recordingElapsedSeconds / 60
+        let s = recordingElapsedSeconds % 60
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    public func updateReplayConfigLive(enabled: Bool, durationSeconds: Int? = nil) {
+        replayBufferEnabled = enabled
+        if let durationSeconds {
+            replayDurationSeconds = AppSettings.normalizeReplayDurationSeconds(durationSeconds)
+        }
+        onReplayPrefsChanged?(replayBufferEnabled, replayDurationSeconds, replayMaxMemoryMb)
+        if let session = activeSession, session.isStarted {
+            _ = session.setReplayConfig(
+                enabled: replayBufferEnabled,
+                durationSec: replayDurationSeconds,
+                maxMemoryMb: replayMaxMemoryMb
+            )
+        }
+        showToast(
+            replayBufferEnabled
+                ? "即时回放缓冲已开启（\(replayDurationSeconds) 秒）"
+                : "即时回放缓冲已关闭"
+        )
+    }
+
+    public func captureOriginalScreenshot() {
+        guard let session = activeSession, session.isStarted else {
+            showToast("请等待串流连接成功后再截图")
+            return
+        }
+        guard session.isRecorderAvailable else {
+            showToast("当前原生内核版本暂不支持原画截图")
+            return
+        }
+        guard let tmpURL = Self.makeTempMediaURL(prefix: "RemoteDesk_Shot", ext: "png") else {
+            showToast("无法创建临时截图目录")
+            return
+        }
+        triggerKeyTapHaptic()
+        let rc = session.captureScreenshot(to: tmpURL.path)
+        if rc != RecorderErrorCode.ok.rawValue {
+            try? FileManager.default.removeItem(at: tmpURL)
+            showToast(RecorderErrorCode(rawValue: rc)?.localizedDescription ?? "截图失败（错误码 \(rc)）")
+        }
+    }
+
+    public func saveInstantReplay() {
+        guard let session = activeSession, session.isStarted else {
+            showToast("请等待串流连接成功后再保存回放")
+            return
+        }
+        guard session.isRecorderAvailable else {
+            showToast("当前原生内核版本暂不支持即时回放")
+            return
+        }
+        if !replayBufferEnabled {
+            updateReplayConfigLive(enabled: true)
+            showToast("已开启 \(replayDurationSeconds) 秒即时回放缓冲，请稍候片刻再保存", duration: 3.8)
+            return
+        }
+        guard !isMediaExporting else {
+            showToast("正在导出媒体文件，请稍候")
+            return
+        }
+        guard let tmpURL = Self.makeTempMediaURL(prefix: "RemoteDesk_Replay", ext: "mp4") else {
+            showToast("无法创建临时回放目录")
+            return
+        }
+        triggerKeyTapHaptic()
+        isMediaExporting = true
+        let rc = session.saveReplay(to: tmpURL.path)
+        if rc != RecorderErrorCode.ok.rawValue {
+            isMediaExporting = false
+            try? FileManager.default.removeItem(at: tmpURL)
+            showToast(RecorderErrorCode(rawValue: rc)?.localizedDescription ?? "保存回放失败（错误码 \(rc)）")
+        } else {
+            showToast("正在导出最近 \(replayDurationSeconds) 秒回放…", duration: 4.0)
+        }
+    }
+
+    public func toggleManualRecording() {
+        guard let session = activeSession, session.isStarted else {
+            showToast("请等待串流连接成功后再录制")
+            return
+        }
+        guard session.isRecorderAvailable else {
+            showToast("当前原生内核版本暂不支持录屏")
+            return
+        }
+        triggerKeyTapHaptic()
+
+        if isRecording {
+            isMediaExporting = true
+            let rc = session.stopRecording()
+            if rc != RecorderErrorCode.ok.rawValue {
+                isMediaExporting = false
+                showToast(RecorderErrorCode(rawValue: rc)?.localizedDescription ?? "停止录制失败（错误码 \(rc)）")
+            } else {
+                showToast("正在封装录屏 MP4…", duration: 4.0)
+            }
+            return
+        }
+
+        guard let tmpURL = Self.makeTempMediaURL(prefix: "RemoteDesk_Rec", ext: "mp4") else {
+            showToast("无法创建临时录制目录")
+            return
+        }
+        let rc = session.startRecording(to: tmpURL.path)
+        if rc == RecorderErrorCode.ok.rawValue {
+            isRecording = true
+            recordingElapsedSeconds = 0
+            startRecordingTimer()
+            showToast("已开始零重编码录屏，结束后将自动存入系统相册")
+        } else {
+            try? FileManager.default.removeItem(at: tmpURL)
+            showToast(RecorderErrorCode(rawValue: rc)?.localizedDescription ?? "开始录制失败（错误码 \(rc)）")
+        }
+    }
+
+    private func handleRecorderEvent(_ event: RecorderEvent, generation: Int) {
+        guard !isStale(generation) else {
+            if !event.outputPath.isEmpty {
+                try? FileManager.default.removeItem(atPath: event.outputPath)
+            }
+            return
+        }
+
+        let fileURL = event.outputPath.isEmpty ? nil : URL(fileURLWithPath: event.outputPath)
+
+        switch event.eventType {
+        case .screenshotSaved:
+            guard event.isSuccess, let fileURL else {
+                if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+                let msg = event.message.isEmpty
+                    ? (RecorderErrorCode(rawValue: event.errorCode)?.localizedDescription ?? "截图保存失败")
+                    : event.message
+                showToast("原画截图失败：\(msg)")
+                return
+            }
+            Task { @MainActor [weak self] in
+                let result = await IOSPhotoLibrarySaver.saveImageFile(at: fileURL, deleteSourceAfter: true)
+                guard let self, !self.isStale(generation) else { return }
+                switch result {
+                case .saved:
+                    self.alertHaptic.notificationOccurred(.success)
+                    self.showToast("原画截图已保存至系统相册")
+                case .permissionDenied:
+                    self.photoPermissionAlertMessage = "未获得「添加照片」权限，无法将原画截图保存到系统相册。请前往系统设置开启照片写入权限。"
+                case .failed(let err):
+                    self.showToast(err)
+                }
+            }
+
+        case .replaySaved:
+            isMediaExporting = false
+            guard event.isSuccess, let fileURL else {
+                if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+                let msg = event.message.isEmpty
+                    ? (RecorderErrorCode(rawValue: event.errorCode)?.localizedDescription ?? "回放导出失败")
+                    : event.message
+                showToast("保存回放失败：\(msg)")
+                return
+            }
+            let secText = String(format: "%.1f秒", Double(event.durationMs) / 1000.0)
+            Task { @MainActor [weak self] in
+                let result = await IOSPhotoLibrarySaver.saveVideoFile(at: fileURL, deleteSourceAfter: true)
+                guard let self, !self.isStale(generation) else { return }
+                switch result {
+                case .saved:
+                    self.alertHaptic.notificationOccurred(.success)
+                    self.showToast("即时回放（\(secText)）已保存至系统相册", duration: 3.8)
+                case .permissionDenied:
+                    self.photoPermissionAlertMessage = "未获得「添加照片」权限，无法将即时回放保存到系统相册。请前往系统设置开启照片写入权限。"
+                case .failed(let err):
+                    self.showToast(err)
+                }
+            }
+
+        case .recordingStopped:
+            isMediaExporting = false
+            isRecording = false
+            stopRecordingTimer()
+            recordingElapsedSeconds = 0
+            guard event.isSuccess, let fileURL else {
+                if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+                let msg = event.message.isEmpty
+                    ? (RecorderErrorCode(rawValue: event.errorCode)?.localizedDescription ?? "录屏封装失败")
+                    : event.message
+                showToast("录屏保存失败：\(msg)")
+                return
+            }
+            let secText = String(format: "%.1f秒", Double(event.durationMs) / 1000.0)
+            Task { @MainActor [weak self] in
+                let result = await IOSPhotoLibrarySaver.saveVideoFile(at: fileURL, deleteSourceAfter: true)
+                guard let self, !self.isStale(generation) else { return }
+                switch result {
+                case .saved:
+                    self.alertHaptic.notificationOccurred(.success)
+                    self.showToast("录屏视频（\(secText)）已保存至系统相册", duration: 3.8)
+                case .permissionDenied:
+                    self.photoPermissionAlertMessage = "未获得「添加照片」权限，无法将录屏视频保存到系统相册。请前往系统设置开启照片写入权限。"
+                case .failed(let err):
+                    self.showToast(err)
+                }
+            }
+
+        case .error:
+            isMediaExporting = false
+            if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+            if let status = activeSession?.getRecorderStatus() {
+                isRecording = status.isRecording
+                if !status.isRecording { stopRecordingTimer() }
+            }
+            let msg = event.message.isEmpty
+                ? (RecorderErrorCode(rawValue: event.errorCode)?.localizedDescription ?? "媒体导出异常")
+                : event.message
+            showToast("录制/截图异常：\(msg)")
+        }
+    }
+
+    private func startRecordingTimer() {
+        stopRecordingTimer()
+        recordingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRecording else { return }
+                self.recordingElapsedSeconds += 1
+            }
+        }
+    }
+
+    private func stopRecordingTimer() {
+        recordingTimer?.invalidate()
+        recordingTimer = nil
+    }
+
+    private static func makeTempMediaURL(prefix: String, ext: String) -> URL? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("RemoteDeskMedia", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd_HHmmss"
+        let stamp = fmt.string(from: Date())
+        let suffix = UUID().uuidString.prefix(6).lowercased()
+        return dir.appendingPathComponent("\(prefix)_\(stamp)_\(suffix).\(ext)")
+    }
+
+    // MARK: - Privacy 2.0 Remote Theme Switching & SSE Intrusion Stream
+
+    public func refreshRemotePrivacyTheme() async {
+        guard let pCtx = peerContext, let pClient = peerClient else { return }
+        let gen = connectionGeneration
+        let (ok, theme, _) = await pClient.getPrivacyTheme(
+            targetHost: targetHost,
+            agentPort: pCtx.agentPort,
+            agentAuthKey: pCtx.agentAuthKey
+        )
+        guard !isStale(gen) else { return }
+        if let theme {
+            remotePrivacyTheme = theme
+            remoteThemeModeDraft = theme.mode
+            remoteThemeIdDraft = PrivacyThemeIds.normalizeThemeIdOrDefault(theme.themeId)
+            remoteThemeSubModeDraft = theme.subMode ?? PrivacyThemeIds.defaultSubMode(for: remoteThemeIdDraft)
+            remoteThemeTitleDraft = theme.title ?? ""
+            remoteThemeSubtitleDraft = theme.subtitle ?? ""
+            remoteThemeCountdownMinutesDraft = theme.countdownMinutes
+        } else if !ok {
+            remotePrivacyTheme = PrivacyThemeConfigDto(
+                supported: false,
+                error: PrivacyBackgroundConstants.errorUnsupportedHost,
+                message: "目标主机版本较旧，不支持动态伪装皮肤。"
+            )
+        }
+    }
+
+    public func selectRemotePrivacyThemeId(_ themeId: String) {
+        let normalized = PrivacyThemeIds.normalizeThemeIdOrDefault(themeId)
+        remoteThemeIdDraft = normalized
+        remoteThemeSubModeDraft = PrivacyThemeIds.defaultSubMode(for: normalized)
+        remoteThemeModeDraft = .builtInTheme
+    }
+
+    public func applyRemotePrivacyTheme(resetCountdown: Bool = false) async {
+        guard let pCtx = peerContext, let pClient = peerClient, !isRemotePrivacyThemeBusy else { return }
+        let gen = connectionGeneration
+        isRemotePrivacyThemeBusy = true
+        defer { isRemotePrivacyThemeBusy = false }
+
+        let req = PrivacyThemeUpdateRequestDto(
+            mode: remoteThemeModeDraft,
+            themeId: remoteThemeIdDraft,
+            title: remoteThemeTitleDraft,
+            subtitle: remoteThemeSubtitleDraft,
+            countdownMinutes: remoteThemeCountdownMinutesDraft,
+            subMode: remoteThemeSubModeDraft,
+            resetCountdown: resetCountdown
+        )
+        let res = await pClient.setPrivacyTheme(
+            targetHost: targetHost,
+            agentPort: pCtx.agentPort,
+            agentAuthKey: pCtx.agentAuthKey,
+            request: req
+        )
+        guard !isStale(gen) else { return }
+
+        if res.ok, let theme = res.theme {
+            remotePrivacyTheme = theme
+            remoteThemeModeDraft = theme.mode
+            remoteThemeIdDraft = PrivacyThemeIds.normalizeThemeIdOrDefault(theme.themeId)
+            remoteThemeSubModeDraft = theme.subMode ?? PrivacyThemeIds.defaultSubMode(for: remoteThemeIdDraft)
+            remoteThemeTitleDraft = theme.title ?? ""
+            remoteThemeSubtitleDraft = theme.subtitle ?? ""
+            remoteThemeCountdownMinutesDraft = theme.countdownMinutes
+            showToast(res.message ?? "已实时切换远程防窥伪装皮肤")
+        } else if res.ok {
+            showToast(res.message ?? "已实时切换远程防窥伪装皮肤")
+        } else {
+            showToast(res.message ?? "切换防窥伪装皮肤失败")
+        }
+    }
+
+    public func dismissIntrusionAlert() {
+        activeIntrusionAlert = nil
+    }
+
+    private func startEventStream(generation: Int) {
+        eventStreamTask?.cancel()
+        eventStreamTask = nil
+        guard let pCtx = peerContext, let pClient = peerClient else { return }
+
+        let host = targetHost
+        let expectedDeviceKey = lockContext?.targetDeviceKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedSessionId = sessionId
+
+        eventStreamTask = Task.detached { [weak self] in
+            var backoffSeconds: UInt64 = 2
+            while !Task.isCancelled {
+                let res = await pClient.subscribeEvents(
+                    targetHost: host,
+                    agentPort: pCtx.agentPort,
+                    agentAuthKey: pCtx.agentAuthKey,
+                    onEvent: { envelope in
+                        await MainActor.run { [weak self] in
+                            guard let self,
+                                  !self.isStale(generation),
+                                  self.currentSessionId == expectedSessionId else { return }
+                            if let expectedKey = expectedDeviceKey, !expectedKey.isEmpty,
+                               let incomingKey = envelope.deviceKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !incomingKey.isEmpty,
+                               expectedKey.caseInsensitiveCompare(incomingKey) != .orderedSame {
+                                return
+                            }
+                            self.handleAgentEvent(envelope)
+                        }
+                    }
+                )
+
+                if Task.isCancelled { break }
+                if !res.ok && (res.statusCode == 404 || res.statusCode == 501 || res.statusCode == 401) {
+                    break
+                }
+
+                let shouldStop = await MainActor.run { [weak self] () -> Bool in
+                    guard let self else { return true }
+                    return self.isStale(generation)
+                }
+                if shouldStop { break }
+
+                try? await Task.sleep(nanoseconds: backoffSeconds * 1_000_000_000)
+                backoffSeconds = min(15, backoffSeconds * 2)
+            }
+        }
+    }
+
+    private func handleAgentEvent(_ envelope: AgentEventEnvelopeDto) {
+        let type = envelope.eventType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let intrusion = envelope.intrusion
+        let timeStr = Self.formatEventTime(envelope.occurredAtUtc)
+
+        switch type {
+        case AgentEventTypes.privacyForceDismissed:
+            let nextPrivacy = intrusion?.privacyEnabled ?? false
+            privacyEnabled = nextPrivacy
+            needsPrivacyCleanup = nextPrivacy
+            let autoLocked = intrusion?.autoLocked ?? false
+            let fallbackDetail = autoLocked
+                ? "被控端本地按快捷键强行解除了防窥，已自动锁屏（\(timeStr)）。"
+                : "被控端本地按快捷键强行解除了防窥，胶囊状态已同步关闭（\(timeStr)）。"
+            activeIntrusionAlert = MobileIntrusionAlert(
+                eventType: AgentEventTypes.privacyForceDismissed,
+                title: autoLocked ? "防窥已被强解（已锁屏）" : "防窥已被本地强行解除",
+                detail: (intrusion?.message?.isEmpty == false) ? "\(intrusion!.message!)（\(timeStr)）" : fallbackDetail,
+                isHighSeverity: true,
+                autoLocked: autoLocked,
+                occurredAtUtc: envelope.occurredAtUtc
+            )
+            alertHaptic.notificationOccurred(.error)
+
+        case AgentEventTypes.physicalInputDetected:
+            let kindLabel = PrivacyIntrusionInputKinds.displayName(for: intrusion?.inputKind ?? "")
+            let fallbackDetail = "检测到有人在被控主机本地触碰了物理\(kindLabel)（\(timeStr)）。"
+            activeIntrusionAlert = MobileIntrusionAlert(
+                eventType: AgentEventTypes.physicalInputDetected,
+                title: "入侵预警：本地物理\(kindLabel)触碰",
+                detail: (intrusion?.message?.isEmpty == false) ? "\(intrusion!.message!)（\(timeStr)）" : fallbackDetail,
+                isHighSeverity: false,
+                autoLocked: intrusion?.autoLocked ?? false,
+                occurredAtUtc: envelope.occurredAtUtc
+            )
+            alertHaptic.notificationOccurred(.warning)
+
+        default:
+            break
+        }
+    }
+
+    private static func formatEventTime(_ unixSeconds: Int64) -> String {
+        guard unixSeconds > 0 else { return "刚刚" }
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "HH:mm:ss"
+        return fmt.string(from: Date(timeIntervalSince1970: TimeInterval(unixSeconds)))
     }
 
     func refreshPrivacy() { updatePrivacy(target: nil) }
@@ -1246,12 +1748,16 @@ public struct RemoteSessionView: View {
         preferLandscape: Bool,
         autoMatchResolution: Bool,
         autoSyncClipboard: Bool,
+        replayBufferEnabled: Bool = false,
+        replayDurationSeconds: Int = AppSettings.defaultReplayDurationSeconds,
+        replayMaxMemoryMb: Int = AppSettings.defaultReplayMaxMemoryMb,
         statusDisplayMode: MobileSessionStatusDisplayMode = .floatingCapsule,
         supportsDynamicIsland: Bool = false,
         initialCapsuleDockState: MobileCapsuleDockState = .defaultState,
         onCapsuleDockStateChanged: ((MobileCapsuleDockState) -> Void)? = nil,
         onStreamOptionsChanged: ((StreamOptions) -> Void)?,
-        onSessionPrefsChanged: ((Bool, Bool) -> Void)?
+        onSessionPrefsChanged: ((Bool, Bool) -> Void)?,
+        onReplayPrefsChanged: ((Bool, Int, Int) -> Void)? = nil
     ) {
         self.preferLandscapeOnStart = preferLandscape
         self.preferredStatusDisplayMode = statusDisplayMode
@@ -1265,8 +1771,12 @@ public struct RemoteSessionView: View {
             initialHudVisible: initialHudVisible,
             autoMatchResolution: autoMatchResolution,
             autoSyncClipboard: autoSyncClipboard,
+            replayBufferEnabled: replayBufferEnabled,
+            replayDurationSeconds: replayDurationSeconds,
+            replayMaxMemoryMb: replayMaxMemoryMb,
             onStreamOptionsChanged: onStreamOptionsChanged,
-            onSessionPrefsChanged: onSessionPrefsChanged
+            onSessionPrefsChanged: onSessionPrefsChanged,
+            onReplayPrefsChanged: onReplayPrefsChanged
         ))
     }
 
@@ -1375,6 +1885,18 @@ public struct RemoteSessionView: View {
                         screenSize: fullSize,
                         safeInsets: safeInsets
                     )
+
+                    // Real-Time Privacy 2.0 Intrusion Alert Banner
+                    if let intrusionAlert = controller.activeIntrusionAlert {
+                        VStack {
+                            mobileIntrusionBanner(intrusionAlert)
+                                .padding(.top, CGFloat(max(safeInsets.top, 8.0) + 12.0))
+                                .padding(.horizontal, CGFloat(max(max(safeInsets.leading, safeInsets.trailing), 14.0)))
+                            Spacer()
+                        }
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(35)
+                    }
 
                     // Connecting / Error Status Card
                     if controller.showStatusCard {
@@ -1519,6 +2041,23 @@ public struct RemoteSessionView: View {
             if let pending = controller.pendingPowerAlertAction {
                 Text("确定要对远程主机「\(controller.device.name)」执行「\(pending.label)」吗？")
             }
+        }
+        .alert(
+            "需要系统相册写入权限",
+            isPresented: Binding(
+                get: { controller.photoPermissionAlertMessage != nil },
+                set: { if !$0 { controller.photoPermissionAlertMessage = nil } }
+            )
+        ) {
+            Button("前往系统设置") {
+                controller.photoPermissionAlertMessage = nil
+                IOSPhotoLibrarySaver.openAppSettings()
+            }
+            Button("暂不开启", role: .cancel) {
+                controller.photoPermissionAlertMessage = nil
+            }
+        } message: {
+            Text(controller.photoPermissionAlertMessage ?? "请在系统设置中允许 RemoteDesk 将截图和录屏添加到照片库。")
         }
     }
 
@@ -2039,7 +2578,7 @@ public struct RemoteSessionView: View {
                 }
             }
 
-            // Row 2: Privacy, Sound, HUD, Clipboard, Power, Help
+            // Row 2: Privacy, Screenshot, Replay, Record, Sound, HUD, Clipboard, Power, Help
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     Button {
@@ -2049,6 +2588,26 @@ public struct RemoteSessionView: View {
                               systemImage: controller.privacyEnabled == true ? "eye.slash.fill" : "eye")
                     }
                     .buttonStyle(RDSessionControlButtonStyle(tone: controller.privacyEnabled == true ? .warning : .normal))
+
+                    Button {
+                        controller.captureOriginalScreenshot()
+                    } label: {
+                        Label("原画截图", systemImage: "camera.viewfinder")
+                    }
+                    .buttonStyle(RDSessionControlButtonStyle())
+
+                    replayMenuButton(fullWidth: false)
+
+                    Button {
+                        controller.toggleManualRecording()
+                    } label: {
+                        Label(
+                            controller.isRecording ? "停止 \(controller.formattedRecordingDuration)" : "录制",
+                            systemImage: controller.isRecording ? "stop.circle.fill" : "record.circle"
+                        )
+                    }
+                    .buttonStyle(RDSessionControlButtonStyle(tone: controller.isRecording ? .danger : .normal))
+                    .disabled(controller.isMediaExporting && !controller.isRecording)
 
                     Button {
                         controller.toggleMute()
@@ -2182,6 +2741,25 @@ public struct RemoteSessionView: View {
                         controller.openPrivacySheet()
                     }
 
+                    sideDrawerButton(
+                        title: "原画截图",
+                        systemImage: "camera.viewfinder",
+                        tone: .normal
+                    ) {
+                        controller.captureOriginalScreenshot()
+                    }
+
+                    replayMenuButton(fullWidth: true)
+
+                    sideDrawerButton(
+                        title: controller.isRecording ? "停止 \(controller.formattedRecordingDuration)" : "录制",
+                        systemImage: controller.isRecording ? "stop.circle.fill" : "record.circle",
+                        tone: controller.isRecording ? .danger : .normal,
+                        disabled: controller.isMediaExporting && !controller.isRecording
+                    ) {
+                        controller.toggleManualRecording()
+                    }
+
                     powerMenuButton(fullWidth: true)
 
                     sideDrawerButton(
@@ -2287,6 +2865,104 @@ public struct RemoteSessionView: View {
         }
         .buttonStyle(RDSessionControlButtonStyle(tone: tone, horizontalPadding: 8, verticalPadding: 7))
         .disabled(disabled)
+    }
+
+    @ViewBuilder
+    private func replayMenuButton(fullWidth: Bool) -> some View {
+        Menu {
+            Button {
+                controller.saveInstantReplay()
+            } label: {
+                Label("立即保存回放（最近 \(controller.replayDurationSeconds) 秒）", systemImage: "square.and.arrow.down")
+            }
+            .disabled(controller.isMediaExporting)
+
+            Divider()
+
+            Button {
+                controller.updateReplayConfigLive(enabled: !controller.replayBufferEnabled)
+            } label: {
+                Label(
+                    controller.replayBufferEnabled ? "关闭即时回放缓冲" : "开启即时回放缓冲",
+                    systemImage: controller.replayBufferEnabled ? "pause.circle" : "play.circle"
+                )
+            }
+
+            Divider()
+
+            ForEach(AppSettings.validReplayDurations, id: \.self) { sec in
+                Button {
+                    controller.updateReplayConfigLive(enabled: true, durationSeconds: sec)
+                } label: {
+                    if controller.replayDurationSeconds == sec {
+                        Label("回放时长：\(sec) 秒", systemImage: "checkmark")
+                    } else {
+                        Text("回放时长：\(sec) 秒")
+                    }
+                }
+            }
+        } label: {
+            Label(
+                controller.replayBufferEnabled ? "回放 \(controller.replayDurationSeconds)s" : "保存回放",
+                systemImage: "clock.arrow.circlepath"
+            )
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.80)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .padding(.horizontal, fullWidth ? 8 : 11)
+            .padding(.vertical, 7)
+            .background(
+                (controller.replayBufferEnabled ? Color(uiColor: .systemBlue).opacity(0.80) : Color.white.opacity(0.14)),
+                in: Capsule(style: .continuous)
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func mobileIntrusionBanner(_ alert: MobileIntrusionAlert) -> some View {
+        let tint: Color = alert.isHighSeverity ? Color(uiColor: .systemRed) : Color(uiColor: .systemOrange)
+        HStack(spacing: 10) {
+            Image(systemName: alert.isHighSeverity ? "exclamationmark.shield.fill" : "hand.raised.fill")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(tint)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(alert.title)
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.white)
+                Text(alert.detail)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.82))
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 4)
+
+            if alert.isHighSeverity && controller.hasPeerChannel && controller.privacyEnabled != true {
+                Button("重新防窥") {
+                    controller.dismissIntrusionAlert()
+                    controller.setPrivacyScreen(true)
+                }
+                .buttonStyle(RDSessionControlButtonStyle(tone: .warning, horizontalPadding: 9, verticalPadding: 5))
+            }
+
+            Button {
+                controller.dismissIntrusionAlert()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(6)
+                    .background(Color.white.opacity(0.16), in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 460)
+        .rdLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), tint: tint)
     }
 
     @ViewBuilder
@@ -3133,7 +3809,7 @@ private struct IOSQualitySheet: View {
     }
 }
 
-// MARK: - Session Privacy Sheet
+// MARK: - Session Privacy 2.0 Sheet
 
 private struct IOSPrivacySheet: View {
     @ObservedObject var controller: MobileRemoteSessionController
@@ -3157,22 +3833,115 @@ private struct IOSPrivacySheet: View {
                         if let message = controller.privacyMessage {
                             Text(message).font(.footnote).foregroundStyle(.secondary)
                         }
-                        Button("刷新") { controller.refreshPrivacy() }
+                        Button("刷新状态") {
+                            controller.refreshPrivacy()
+                            Task { await controller.refreshRemotePrivacyTheme() }
+                        }
                     } footer: {
-                        Text("开启后，电脑的物理屏幕会变黑，手机仍可查看和操作桌面。")
+                        Text("开启后，电脑物理屏幕会显示所选防窥遮罩或伪装皮肤，手机仍可正常查看和操作桌面；若本地强行解除，手机会通过实时事件流即时预警。")
                     }
-                    Section {
+
+                    Section("开关控制") {
                         Button("开启防窥") { controller.setPrivacyScreen(true) }
                             .disabled(controller.privacyEnabled == true)
                         Button("关闭防窥") { controller.setPrivacyScreen(false) }
                             .disabled(controller.privacyEnabled == false)
+                    }
+
+                    if let theme = controller.remotePrivacyTheme, !theme.supported {
+                        Section("动态伪装皮肤") {
+                            Text(theme.message ?? "目标主机版本较旧，不支持动态伪装皮肤。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Section("远程热切伪装皮肤（防窥 2.0）") {
+                            Picker("遮罩模式", selection: $controller.remoteThemeModeDraft) {
+                                Text("默认纯黑").tag(PrivacyBackdropMode.solidBlack)
+                                Text("动态皮肤").tag(PrivacyBackdropMode.builtInTheme)
+                                if controller.remotePrivacyTheme?.hasCustomMedia == true {
+                                    Text("自定义图/GIF").tag(PrivacyBackdropMode.customMedia)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+
+                            if controller.remoteThemeModeDraft == .builtInTheme {
+                                ForEach(PrivacyThemeIds.all, id: \.self) { tid in
+                                    Button {
+                                        controller.selectRemotePrivacyThemeId(tid)
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: PrivacyThemeIds.systemImage(for: tid))
+                                                .foregroundStyle(controller.remoteThemeIdDraft == tid ? Color(uiColor: .systemBlue) : Color.secondary)
+                                                .frame(width: 22)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(PrivacyThemeIds.displayName(for: tid))
+                                                    .foregroundStyle(.primary)
+                                                Text(PrivacyThemeIds.subtitleHint(for: tid))
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            if controller.remoteThemeIdDraft == tid {
+                                                Image(systemName: "checkmark")
+                                                    .font(.footnote.weight(.semibold))
+                                                    .foregroundStyle(Color(uiColor: .systemBlue))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                let subChoices = PrivacyThemeIds.subModeChoices(for: controller.remoteThemeIdDraft)
+                                if !subChoices.isEmpty {
+                                    Picker("子样式", selection: $controller.remoteThemeSubModeDraft) {
+                                        ForEach(subChoices, id: \.id) { c in
+                                            Text(c.label).tag(c.id)
+                                        }
+                                    }
+                                }
+
+                                TextField(
+                                    "主标题（留空使用默认）",
+                                    text: $controller.remoteThemeTitleDraft
+                                )
+                                TextField(
+                                    "副标题（留空使用默认）",
+                                    text: $controller.remoteThemeSubtitleDraft
+                                )
+
+                                if controller.remoteThemeIdDraft == PrivacyThemeIds.pomodoroBoard {
+                                    Picker("倒计时时长", selection: $controller.remoteThemeCountdownMinutesDraft) {
+                                        ForEach([15, 25, 30, 45, 60, 90], id: \.self) { mins in
+                                            Text("\(mins) 分钟").tag(mins)
+                                        }
+                                    }
+                                    Button("重置并立即开始计时") {
+                                        Task { await controller.applyRemotePrivacyTheme(resetCountdown: true) }
+                                    }
+                                    .disabled(controller.isRemotePrivacyThemeBusy)
+                                }
+                            }
+
+                            Button {
+                                Task { await controller.applyRemotePrivacyTheme(resetCountdown: false) }
+                            } label: {
+                                HStack {
+                                    if controller.isRemotePrivacyThemeBusy {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                    Text(controller.remoteThemeModeDraft == .builtInTheme ? "实时应用伪装皮肤" : "应用遮罩模式")
+                                        .fontWeight(.semibold)
+                                }
+                            }
+                            .disabled(controller.isRemotePrivacyThemeBusy)
+                        }
                     }
                 } else {
                     Text("此连接没有设备控制通道。请从同一账号的同步设备列表发起远控。")
                 }
             }
             .disabled(!connected || controller.privacyBusy)
-            .navigationTitle("电脑防窥")
+            .navigationTitle("电脑防窥 2.0")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

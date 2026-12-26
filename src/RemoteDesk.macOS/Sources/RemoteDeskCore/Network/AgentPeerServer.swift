@@ -47,6 +47,10 @@ public struct AgentPeerFeatureHandlers: Sendable {
     public var getPrivacyBackground: (@Sendable () async -> AgentPrivacyBackgroundInfoDto)?
     public var setPrivacyBackground: (@Sendable (_ fileName: String, _ data: Data, _ sha256: String, _ fitMode: String) async -> AgentPrivacyBackgroundResultDto)?
     public var clearPrivacyBackground: (@Sendable () async -> AgentPrivacyBackgroundResultDto)?
+    public var getPrivacyTheme: (@Sendable () async -> PrivacyThemeConfigDto)?
+    public var setPrivacyTheme: (@Sendable (PrivacyThemeUpdateRequestDto) async -> PrivacyThemeResultDto)?
+    public var getPrivacySecurity: (@Sendable () async -> PrivacySecuritySettingsDto)?
+    public var setPrivacySecurity: (@Sendable (PrivacySecurityUpdateRequestDto) async -> PrivacySecurityResultDto)?
     public var executePowerAction: (@Sendable (String) async -> AgentPowerResultDto)?
     public var onSessionEnded: (@Sendable (String) async -> Void)?
 
@@ -61,6 +65,10 @@ public struct AgentPeerFeatureHandlers: Sendable {
         getPrivacyBackground: (@Sendable () async -> AgentPrivacyBackgroundInfoDto)? = nil,
         setPrivacyBackground: (@Sendable (_ fileName: String, _ data: Data, _ sha256: String, _ fitMode: String) async -> AgentPrivacyBackgroundResultDto)? = nil,
         clearPrivacyBackground: (@Sendable () async -> AgentPrivacyBackgroundResultDto)? = nil,
+        getPrivacyTheme: (@Sendable () async -> PrivacyThemeConfigDto)? = nil,
+        setPrivacyTheme: (@Sendable (PrivacyThemeUpdateRequestDto) async -> PrivacyThemeResultDto)? = nil,
+        getPrivacySecurity: (@Sendable () async -> PrivacySecuritySettingsDto)? = nil,
+        setPrivacySecurity: (@Sendable (PrivacySecurityUpdateRequestDto) async -> PrivacySecurityResultDto)? = nil,
         executePowerAction: (@Sendable (String) async -> AgentPowerResultDto)? = nil,
         onSessionEnded: (@Sendable (String) async -> Void)? = nil
     ) {
@@ -74,6 +82,10 @@ public struct AgentPeerFeatureHandlers: Sendable {
         self.getPrivacyBackground = getPrivacyBackground
         self.setPrivacyBackground = setPrivacyBackground
         self.clearPrivacyBackground = clearPrivacyBackground
+        self.getPrivacyTheme = getPrivacyTheme
+        self.setPrivacyTheme = setPrivacyTheme
+        self.getPrivacySecurity = getPrivacySecurity
+        self.setPrivacySecurity = setPrivacySecurity
         self.executePowerAction = executePowerAction
         self.onSessionEnded = onSessionEnded
     }
@@ -88,6 +100,14 @@ public final class AgentPeerServer: @unchecked Sendable {
     private static let maxBodyBytes = 32 * 1024
     private static let maxClipboardBodyBytes = 12 * 1024 * 1024
     private static let maxUploadBytes: Int64 = 200 * 1024 * 1024
+    private static let maxEventSubscribers = 16
+    private static let eventSubscriberQueueCapacity = 64
+
+    private struct EventSubscriberEntry: Sendable {
+        let id: UUID
+        let fd: Int32
+        let continuation: AsyncStream<AgentEventEnvelopeDto>.Continuation
+    }
 
     private let getState: @Sendable () -> AgentPeerServerState
     private let submitPinCallback: AgentSubmitPinHandler
@@ -99,12 +119,78 @@ public final class AgentPeerServer: @unchecked Sendable {
     private var listenFd: Int32 = -1
     private var _boundPort: Int = 0
     private var isRunning = false
+    private var eventSubscribers: [UUID: EventSubscriberEntry] = [:]
+    private var eventSequence: Int64 = 0
+    private var _eventHeartbeatInterval: TimeInterval = 15.0
     private let acceptQueue = DispatchQueue(label: "com.remotedesk.agentpeerserver.accept", qos: .userInitiated)
 
     public var boundPort: Int {
         stateLock.lock()
         defer { stateLock.unlock() }
         return _boundPort
+    }
+
+    public var eventSubscriberCount: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return eventSubscribers.count
+    }
+
+    public var eventHeartbeatInterval: TimeInterval {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return _eventHeartbeatInterval
+        }
+        set {
+            stateLock.lock()
+            _eventHeartbeatInterval = max(0.05, newValue)
+            stateLock.unlock()
+        }
+    }
+
+    @discardableResult
+    public func publishEvent(
+        eventType: String,
+        intrusion: PrivacyIntrusionEventDto? = nil,
+        payloadJson: String? = nil,
+        occurredAtUtc: Int64? = nil
+    ) -> AgentEventEnvelopeDto {
+        let sanitizedType = eventType
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+        let resolvedType = sanitizedType.isEmpty ? "event" : sanitizedType
+        let state = getState()
+        let ts = (occurredAtUtc ?? 0) > 0 ? occurredAtUtc! : Int64(Date().timeIntervalSince1970)
+
+        let (seq, subscribers): (Int64, [EventSubscriberEntry]) = stateLock.withLock {
+            eventSequence += 1
+            return (eventSequence, Array(eventSubscribers.values))
+        }
+
+        let envelope = AgentEventEnvelopeDto(
+            sequence: seq,
+            eventType: resolvedType,
+            occurredAtUtc: ts,
+            deviceKey: state.deviceKey,
+            intrusion: intrusion,
+            payloadJson: payloadJson
+        )
+        for sub in subscribers {
+            _ = sub.continuation.yield(envelope)
+        }
+        return envelope
+    }
+
+    @discardableResult
+    public func publishPrivacyIntrusionEvent(_ intrusion: PrivacyIntrusionEventDto) -> AgentEventEnvelopeDto {
+        publishEvent(
+            eventType: intrusion.eventType,
+            intrusion: intrusion,
+            payloadJson: nil,
+            occurredAtUtc: intrusion.occurredAtUtc
+        )
     }
 
     public init(
@@ -224,7 +310,14 @@ public final class AgentPeerServer: @unchecked Sendable {
         listenFd = -1
         _boundPort = 0
         isRunning = false
+        let activeSubs = Array(eventSubscribers.values)
+        eventSubscribers.removeAll()
         stateLock.unlock()
+
+        for sub in activeSubs {
+            sub.continuation.finish()
+            Darwin.shutdown(sub.fd, SHUT_RDWR)
+        }
 
         if fd >= 0 {
             Darwin.shutdown(fd, SHUT_RDWR)
@@ -305,6 +398,11 @@ public final class AgentPeerServer: @unchecked Sendable {
         let state = getState()
         guard let authKey = state.agentAuthKey, !authKey.isEmpty else {
             writeJsonResponse(fd: fd, status: 401, reason: "Unauthorized", payload: ErrorPayload(error: "AGENT_UNCONFIGURED", message: "被控节点尚未绑定同账号认证密钥。"))
+            return
+        }
+
+        if method == "GET" && path == "/agent/v1/events" {
+            await handleEventStream(fd: fd, headers: headers, authKey: authKey, path: path)
             return
         }
 
@@ -574,6 +672,114 @@ public final class AgentPeerServer: @unchecked Sendable {
             }
             let res = await handler()
             let (status, reason) = Self.mapPrivacyBackgroundStatusCode(res)
+            writeJsonResponse(fd: fd, status: status, reason: reason, payload: res)
+            return
+        }
+
+        if method == "GET" && path == "/agent/v1/privacy/theme" {
+            guard let handler = featureHandlers.getPrivacyTheme else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: PrivacyThemeConfigDto(
+                        supported: false,
+                        error: "NOT_IMPLEMENTED",
+                        message: "当前节点不支持动态伪装主题配置。"
+                    )
+                )
+                return
+            }
+            let theme = await handler()
+            writeJsonResponse(fd: fd, status: 200, reason: "OK", payload: theme)
+            return
+        }
+
+        if method == "PUT" && path == "/agent/v1/privacy/theme" {
+            guard let handler = featureHandlers.setPrivacyTheme else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: PrivacyThemeResultDto(
+                        ok: false,
+                        theme: nil,
+                        error: "NOT_IMPLEMENTED",
+                        message: "当前节点不支持动态伪装主题配置。"
+                    )
+                )
+                return
+            }
+            guard let req = try? decoder.decode(PrivacyThemeUpdateRequestDto.self, from: body) else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 400,
+                    reason: "Bad Request",
+                    payload: PrivacyThemeResultDto(
+                        ok: false,
+                        theme: nil,
+                        error: "INVALID_REQUEST",
+                        message: "防窥主题配置 JSON 无效或包含不支持的模式值。"
+                    )
+                )
+                return
+            }
+            let res = await handler(req)
+            let (status, reason) = Self.mapPrivacyFeatureStatusCode(ok: res.ok, error: res.error)
+            writeJsonResponse(fd: fd, status: status, reason: reason, payload: res)
+            return
+        }
+
+        if method == "GET" && path == "/agent/v1/privacy/security" {
+            guard let handler = featureHandlers.getPrivacySecurity else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: PrivacySecuritySettingsDto(
+                        supported: false,
+                        error: "NOT_IMPLEMENTED",
+                        message: "当前节点不支持防窥入侵安全设置。"
+                    )
+                )
+                return
+            }
+            let settings = await handler()
+            writeJsonResponse(fd: fd, status: 200, reason: "OK", payload: settings)
+            return
+        }
+
+        if method == "PUT" && path == "/agent/v1/privacy/security" {
+            guard let handler = featureHandlers.setPrivacySecurity else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: PrivacySecurityResultDto(
+                        ok: false,
+                        settings: nil,
+                        error: "NOT_IMPLEMENTED",
+                        message: "当前节点不支持防窥入侵安全设置。"
+                    )
+                )
+                return
+            }
+            guard let req = try? decoder.decode(PrivacySecurityUpdateRequestDto.self, from: body) else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 400,
+                    reason: "Bad Request",
+                    payload: PrivacySecurityResultDto(
+                        ok: false,
+                        settings: nil,
+                        error: "INVALID_REQUEST",
+                        message: "防窥安全设置 JSON 无效。"
+                    )
+                )
+                return
+            }
+            let res = await handler(req)
+            let (status, reason) = Self.mapPrivacyFeatureStatusCode(ok: res.ok, error: res.error)
             writeJsonResponse(fd: fd, status: status, reason: reason, payload: res)
             return
         }
@@ -884,17 +1090,166 @@ public final class AgentPeerServer: @unchecked Sendable {
     }
 
     private static func mapPrivacyBackgroundStatusCode(_ res: AgentPrivacyBackgroundResultDto) -> (Int, String) {
-        if res.ok {
+        mapPrivacyFeatureStatusCode(ok: res.ok, error: res.error)
+    }
+
+    private static func mapPrivacyFeatureStatusCode(ok: Bool, error: String?) -> (Int, String) {
+        if ok {
             return (200, "OK")
         }
-        switch res.error {
-        case PrivacyBackgroundStore.errorLinuxUnsupported, "NOT_IMPLEMENTED":
+        switch error {
+        case PrivacyBackgroundStore.errorLinuxUnsupported, PrivacyBackgroundStore.errorUnsupportedHost, "NOT_IMPLEMENTED":
             return (501, "Not Implemented")
         case PrivacyBackgroundStore.errorFileTooLarge:
             return (413, "Payload Too Large")
         default:
             return (400, "Bad Request")
         }
+    }
+
+    private func handleEventStream(
+        fd: Int32,
+        headers: [String: String],
+        authKey: String,
+        path: String
+    ) async {
+        guard verifyHeaders(headers: headers, authKey: authKey, method: "GET", path: path, bodyHashHex: nil, body: Data()) else {
+            writeJsonResponse(
+                fd: fd,
+                status: 401,
+                reason: "Unauthorized",
+                payload: ErrorPayload(error: "INVALID_SIGNATURE", message: "同账号签名校验失败或已过期。")
+            )
+            return
+        }
+
+        let subscriberId = UUID()
+        var tempContinuation: AsyncStream<AgentEventEnvelopeDto>.Continuation?
+        let stream = AsyncStream<AgentEventEnvelopeDto>(
+            bufferingPolicy: .bufferingNewest(Self.eventSubscriberQueueCapacity)
+        ) { cont in
+            tempContinuation = cont
+        }
+        guard let continuation = tempContinuation else { return }
+
+        let registered: Bool = stateLock.withLock {
+            guard isRunning, eventSubscribers.count < Self.maxEventSubscribers else {
+                return false
+            }
+            eventSubscribers[subscriberId] = EventSubscriberEntry(
+                id: subscriberId,
+                fd: fd,
+                continuation: continuation
+            )
+            return true
+        }
+
+        guard registered else {
+            continuation.finish()
+            writeJsonResponse(
+                fd: fd,
+                status: 503,
+                reason: "Service Unavailable",
+                payload: ErrorPayload(error: "TOO_MANY_SUBSCRIBERS", message: "实时事件流订阅连接数已达上限。")
+            )
+            return
+        }
+
+        defer {
+            stateLock.withLock {
+                _ = eventSubscribers.removeValue(forKey: subscriberId)
+            }
+            continuation.finish()
+        }
+
+        var sndTimeout = timeval(tv_sec: 15, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sndTimeout, socklen_t(MemoryLayout<timeval>.size))
+
+        let writeLock = NSLock()
+        let initialHeader =
+            "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/event-stream; charset=utf-8\r\n" +
+            "Cache-Control: no-cache, no-store\r\n" +
+            "Connection: keep-alive\r\n" +
+            "X-Accel-Buffering: no\r\n\r\n" +
+            ": connected\n\n"
+
+        let wroteInitial: Bool = writeLock.withLock {
+            writeAll(fd: fd, data: Data(initialHeader.utf8))
+        }
+        guard wroteInitial else { return }
+
+        let heartbeatTask = Task.detached { [weak self] in
+            var lastHeartbeat = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard let self, !Task.isCancelled else { break }
+
+                if Self.isSocketDisconnected(fd: fd) {
+                    continuation.finish()
+                    break
+                }
+
+                let interval = self.eventHeartbeatInterval
+                if Date().timeIntervalSince(lastHeartbeat) >= interval {
+                    lastHeartbeat = Date()
+                    let ping = ": heartbeat \(Int64(Date().timeIntervalSince1970))\n\n"
+                    let ok = writeLock.withLock {
+                        self.writeAll(fd: fd, data: Data(ping.utf8))
+                    }
+                    if !ok {
+                        continuation.finish()
+                        break
+                    }
+                }
+            }
+        }
+        defer { heartbeatTask.cancel() }
+
+        for await envelope in stream {
+            let frameData = Self.formatSseFrame(envelope)
+            let ok = writeLock.withLock {
+                writeAll(fd: fd, data: frameData)
+            }
+            if !ok {
+                break
+            }
+        }
+    }
+
+    private static func formatSseFrame(_ envelope: AgentEventEnvelopeDto) -> Data {
+        let eventName = envelope.eventType
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+        let resolvedName = eventName.isEmpty ? "event" : eventName
+        let jsonData = (try? JSONEncoder().encode(envelope)) ?? Data("{}".utf8)
+        let json = String(data: jsonData, encoding: .utf8) ?? "{}"
+        return Data("id: \(envelope.sequence)\nevent: \(resolvedName)\ndata: \(json)\n\n".utf8)
+    }
+
+    private static func isSocketDisconnected(fd: Int32) -> Bool {
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP | POLLERR), revents: 0)
+        let rc = Darwin.poll(&pfd, 1, 0)
+        if rc < 0 {
+            return errno != EINTR
+        }
+        if rc == 0 {
+            return false
+        }
+        if (pfd.revents & Int16(POLLERR | POLLNVAL)) != 0 {
+            return true
+        }
+        if (pfd.revents & Int16(POLLHUP | POLLIN)) != 0 {
+            var byte: UInt8 = 0
+            let peek = Darwin.recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+            if peek == 0 {
+                return true
+            }
+            if peek < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR {
+                return true
+            }
+        }
+        return false
     }
 
     private func verifyHeaders(
@@ -950,18 +1305,20 @@ public final class AgentPeerServer: @unchecked Sendable {
         writeAll(fd: fd, data: full)
     }
 
-    private func writeAll(fd: Int32, data: Data) {
+    @discardableResult
+    private func writeAll(fd: Int32, data: Data) -> Bool {
         data.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.baseAddress else { return }
+            guard let base = rawBuf.baseAddress else { return true }
             var sent = 0
             while sent < data.count {
                 let n = Darwin.send(fd, base.advanced(by: sent), data.count - sent, 0)
                 if n <= 0 {
                     if n < 0 && errno == EINTR { continue }
-                    break
+                    return false
                 }
                 sent += n
             }
+            return true
         }
     }
 

@@ -24,6 +24,9 @@ public struct RemoteDeskIOSApp: App {
                         preferLandscape: vm.preferLandscapeSession,
                         autoMatchResolution: vm.settings.autoMatchResolution,
                         autoSyncClipboard: vm.settings.autoSyncClipboard,
+                        replayBufferEnabled: vm.settings.replayBufferEnabled,
+                        replayDurationSeconds: vm.settings.replayDurationSeconds,
+                        replayMaxMemoryMb: vm.settings.replayMaxMemoryMb,
                         statusDisplayMode: vm.sessionStatusDisplayMode,
                         supportsDynamicIsland: vm.supportsDynamicIsland,
                         initialCapsuleDockState: vm.capsuleDockState,
@@ -35,6 +38,13 @@ public struct RemoteDeskIOSApp: App {
                         },
                         onSessionPrefsChanged: { autoMatch, autoClip in
                             vm.updateSessionPreferences(autoMatch: autoMatch, autoClipboard: autoClip)
+                        },
+                        onReplayPrefsChanged: { enabled, durationSec, maxMemMb in
+                            vm.updateReplayPreferences(
+                                enabled: enabled,
+                                durationSeconds: durationSec,
+                                maxMemoryMb: maxMemMb
+                            )
                         }
                     )
                 }

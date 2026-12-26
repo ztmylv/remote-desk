@@ -7,6 +7,7 @@ public final class AgentPeerClient: @unchecked Sendable {
     private static let defaultUploadTimeout: TimeInterval = 120.0
 
     private let session: URLSession
+    private let sseSession: URLSession
     private let ownsSession: Bool
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -14,6 +15,7 @@ public final class AgentPeerClient: @unchecked Sendable {
     public init(urlSession: URLSession? = nil) {
         if let urlSession {
             self.session = urlSession
+            self.sseSession = urlSession
             self.ownsSession = false
         } else {
             let config = URLSessionConfiguration.ephemeral
@@ -21,6 +23,12 @@ public final class AgentPeerClient: @unchecked Sendable {
             config.timeoutIntervalForRequest = Self.defaultUploadTimeout
             config.timeoutIntervalForResource = Self.defaultUploadTimeout
             self.session = URLSession(configuration: config)
+
+            let sseConfig = URLSessionConfiguration.ephemeral
+            sseConfig.connectionProxyDictionary = [:]
+            sseConfig.timeoutIntervalForRequest = 60.0
+            sseConfig.timeoutIntervalForResource = 60.0 * 60.0 * 24.0 * 7.0
+            self.sseSession = URLSession(configuration: sseConfig)
             self.ownsSession = true
         }
     }
@@ -28,6 +36,7 @@ public final class AgentPeerClient: @unchecked Sendable {
     deinit {
         if ownsSession {
             session.invalidateAndCancel()
+            sseSession.invalidateAndCancel()
         }
     }
 
@@ -712,6 +721,315 @@ public final class AgentPeerClient: @unchecked Sendable {
             responseType: AgentPowerResultDto.self
         )
         return data ?? AgentPowerResultDto(ok: ok, action: action, error: ok ? nil : "NETWORK_ERROR", message: err)
+    }
+
+    // MARK: - Privacy 2.0 Theme, Security & Real-Time SSE Events
+
+    public func getPrivacyTheme(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String
+    ) async -> (ok: Bool, theme: PrivacyThemeConfigDto?, error: String?) {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let path = "/agent/v1/privacy/theme"
+            let req = try buildSignedRequest(
+                method: "GET",
+                baseUrl: baseUrl,
+                path: path,
+                bodyData: Data(),
+                authKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout
+            )
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let parsed = try? decoder.decode(PrivacyThemeConfigDto.self, from: data)
+
+            if statusCode == 404 {
+                let msg = "目标节点版本较旧，不支持动态防窥主题配置。"
+                return (
+                    false,
+                    PrivacyThemeConfigDto(
+                        supported: false,
+                        error: PrivacyBackgroundConstants.errorUnsupportedHost,
+                        message: msg
+                    ),
+                    msg
+                )
+            }
+
+            if !(200...299).contains(statusCode) {
+                let err = parsed?.message ?? extractErrorMessage(from: data, statusCode: statusCode)
+                return (
+                    false,
+                    parsed ?? PrivacyThemeConfigDto(
+                        supported: false,
+                        error: "HTTP_\(statusCode)",
+                        message: err
+                    ),
+                    err
+                )
+            }
+
+            if let parsed {
+                return (true, parsed, nil)
+            }
+            return (false, nil, "目标节点返回了无效的防窥主题配置。")
+        } catch {
+            return (false, nil, "查询目标节点防窥主题配置失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func setPrivacyTheme(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        request: PrivacyThemeUpdateRequestDto
+    ) async -> PrivacyThemeResultDto {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let path = "/agent/v1/privacy/theme"
+            let bodyData = try encoder.encode(request)
+            let req = try buildSignedRequest(
+                method: "PUT",
+                baseUrl: baseUrl,
+                path: path,
+                bodyData: bodyData,
+                authKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout
+            )
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+
+            if statusCode == 404 {
+                return PrivacyThemeResultDto(
+                    ok: false,
+                    theme: nil,
+                    error: PrivacyBackgroundConstants.errorUnsupportedHost,
+                    message: "目标节点版本较旧，不支持动态防窥主题配置。"
+                )
+            }
+
+            if let parsed = try? decoder.decode(PrivacyThemeResultDto.self, from: data) {
+                return parsed
+            }
+            if (200...299).contains(statusCode) {
+                return PrivacyThemeResultDto(ok: true)
+            }
+            return PrivacyThemeResultDto(
+                ok: false,
+                theme: nil,
+                error: "HTTP_\(statusCode)",
+                message: extractErrorMessage(from: data, statusCode: statusCode)
+            )
+        } catch {
+            return PrivacyThemeResultDto(
+                ok: false,
+                theme: nil,
+                error: "NETWORK_ERROR",
+                message: "更新防窥主题配置失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func getPrivacySecurity(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String
+    ) async -> (ok: Bool, settings: PrivacySecuritySettingsDto?, error: String?) {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let path = "/agent/v1/privacy/security"
+            let req = try buildSignedRequest(
+                method: "GET",
+                baseUrl: baseUrl,
+                path: path,
+                bodyData: Data(),
+                authKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout
+            )
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let parsed = try? decoder.decode(PrivacySecuritySettingsDto.self, from: data)
+
+            if statusCode == 404 {
+                let msg = "目标节点版本较旧，不支持防窥入侵安全设置。"
+                return (
+                    false,
+                    PrivacySecuritySettingsDto(
+                        supported: false,
+                        error: PrivacyBackgroundConstants.errorUnsupportedHost,
+                        message: msg
+                    ),
+                    msg
+                )
+            }
+
+            if !(200...299).contains(statusCode) {
+                let err = parsed?.message ?? extractErrorMessage(from: data, statusCode: statusCode)
+                return (
+                    false,
+                    parsed ?? PrivacySecuritySettingsDto(
+                        supported: false,
+                        error: "HTTP_\(statusCode)",
+                        message: err
+                    ),
+                    err
+                )
+            }
+
+            if let parsed {
+                return (true, parsed, nil)
+            }
+            return (false, nil, "目标节点返回了无效的防窥安全设置。")
+        } catch {
+            return (false, nil, "查询目标节点防窥安全设置失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func setPrivacySecurity(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        request: PrivacySecurityUpdateRequestDto
+    ) async -> PrivacySecurityResultDto {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let path = "/agent/v1/privacy/security"
+            let bodyData = try encoder.encode(request)
+            let req = try buildSignedRequest(
+                method: "PUT",
+                baseUrl: baseUrl,
+                path: path,
+                bodyData: bodyData,
+                authKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout
+            )
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+
+            if statusCode == 404 {
+                return PrivacySecurityResultDto(
+                    ok: false,
+                    settings: nil,
+                    error: PrivacyBackgroundConstants.errorUnsupportedHost,
+                    message: "目标节点版本较旧，不支持防窥入侵安全设置。"
+                )
+            }
+
+            if let parsed = try? decoder.decode(PrivacySecurityResultDto.self, from: data) {
+                return parsed
+            }
+            if (200...299).contains(statusCode) {
+                return PrivacySecurityResultDto(ok: true)
+            }
+            return PrivacySecurityResultDto(
+                ok: false,
+                settings: nil,
+                error: "HTTP_\(statusCode)",
+                message: extractErrorMessage(from: data, statusCode: statusCode)
+            )
+        } catch {
+            return PrivacySecurityResultDto(
+                ok: false,
+                settings: nil,
+                error: "NETWORK_ERROR",
+                message: "更新防窥安全设置失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    /// Subscribes to the host agent's HMAC-authenticated `GET /agent/v1/events` SSE stream.
+    /// Reads raw bytes (preserving empty separator lines) and tears down cleanly on Task cancellation.
+    public func subscribeEvents(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        onEvent: @escaping @Sendable (AgentEventEnvelopeDto) async -> Void,
+        onConnected: (@Sendable () -> Void)? = nil,
+        onHeartbeat: (@Sendable (String) -> Void)? = nil,
+        connectTimeoutOverride: TimeInterval? = nil
+    ) async -> (ok: Bool, statusCode: Int, error: String?) {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let path = "/agent/v1/events"
+            var req = try buildSignedRequest(
+                method: "GET",
+                baseUrl: baseUrl,
+                path: path,
+                bodyData: Data(),
+                authKey: agentAuthKey,
+                timeout: connectTimeoutOverride ?? 60.0
+            )
+            req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+
+            let (asyncBytes, resp) = try await sseSession.bytes(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if !(200...299).contains(statusCode) {
+                var errBytes = Data()
+                for try await byte in asyncBytes {
+                    errBytes.append(byte)
+                    if errBytes.count >= 4096 { break }
+                }
+                return (false, statusCode, extractErrorMessage(from: errBytes, statusCode: statusCode))
+            }
+
+            onConnected?()
+
+            var parser = AgentSseEventParser()
+            var lineBuffer: [UInt8] = []
+            lineBuffer.reserveCapacity(512)
+            let maxLineBytes = 256 * 1024
+
+            for try await byte in asyncBytes {
+                if Task.isCancelled {
+                    return (true, statusCode, nil)
+                }
+
+                if byte == 0x0A { // '\n'
+                    if lineBuffer.last == 0x0D { // '\r'
+                        lineBuffer.removeLast()
+                    }
+                    let line = String(decoding: lineBuffer, as: UTF8.self)
+                    lineBuffer.removeAll(keepingCapacity: true)
+
+                    if let frame = parser.feedLine(line) {
+                        switch frame {
+                        case .event(let envelope):
+                            await onEvent(envelope)
+                        case .heartbeat(let comment):
+                            onHeartbeat?(comment)
+                        case .comment:
+                            break
+                        }
+                    }
+                } else if lineBuffer.count < maxLineBytes {
+                    lineBuffer.append(byte)
+                }
+            }
+
+            if !lineBuffer.isEmpty {
+                let tail = String(decoding: lineBuffer, as: UTF8.self)
+                if let frame = parser.feedLine(tail), case .event(let env) = frame {
+                    await onEvent(env)
+                }
+            }
+            if let flushed = parser.flush(), case .event(let env) = flushed {
+                await onEvent(env)
+            }
+
+            return (true, statusCode, nil)
+        } catch is CancellationError {
+            return (true, 200, nil)
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            return (true, 200, nil)
+        } catch {
+            if Task.isCancelled {
+                return (true, 200, nil)
+            }
+            return (false, 0, "实时事件流连接中断：\(error.localizedDescription)")
+        }
     }
 
     // MARK: - Helpers

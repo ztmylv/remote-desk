@@ -18,6 +18,104 @@ public struct VideoFrameInfo: Equatable, Sendable {
     }
 }
 
+public enum RecorderEventType: Int32, Equatable, Sendable {
+    case replaySaved = 1
+    case recordingStopped = 2
+    case screenshotSaved = 3
+    case error = 4
+}
+
+public enum RecorderErrorCode: Int32, Equatable, Sendable {
+    case ok = 0
+    case invalidArg = -1
+    case notStreaming = -2
+    case noKeyframe = -3
+    case alreadyRecording = -4
+    case notRecording = -5
+    case noFrame = -6
+    case io = -7
+    case codec = -8
+    case busy = -9
+
+    public var localizedDescription: String {
+        switch self {
+        case .ok: return "操作成功"
+        case .invalidArg: return "录制/截图参数或保存路径无效"
+        case .notStreaming: return "当前尚未建立活跃串流连接"
+        case .noKeyframe: return "回放缓冲区尚未积累关键帧，请稍候片刻再试"
+        case .alreadyRecording: return "当前已处于录制中"
+        case .notRecording: return "当前未处于录制状态"
+        case .noFrame: return "尚未收到可截图的视频帧"
+        case .io: return "媒体文件写入失败，请检查磁盘空间与权限"
+        case .codec: return "音视频封装或 AAC 转码失败"
+        case .busy: return "正在导出其他媒体文件，请稍候"
+        }
+    }
+}
+
+public struct RecorderEvent: Equatable, Sendable {
+    public var eventType: RecorderEventType
+    public var errorCode: Int32
+    public var outputPath: String
+    public var message: String
+    public var durationMs: UInt64
+    public var fileSizeBytes: UInt64
+
+    public var isSuccess: Bool {
+        errorCode == RecorderErrorCode.ok.rawValue && eventType != .error
+    }
+
+    public init(
+        eventType: RecorderEventType,
+        errorCode: Int32 = 0,
+        outputPath: String = "",
+        message: String = "",
+        durationMs: UInt64 = 0,
+        fileSizeBytes: UInt64 = 0
+    ) {
+        self.eventType = eventType
+        self.errorCode = errorCode
+        self.outputPath = outputPath
+        self.message = message
+        self.durationMs = durationMs
+        self.fileSizeBytes = fileSizeBytes
+    }
+}
+
+public struct RecorderStatus: Equatable, Sendable {
+    public var replayEnabled: Bool
+    public var replayDurationSec: Int
+    public var replayMaxMemoryMb: Int
+    public var isRecording: Bool
+    public var isExporting: Bool
+    public var replayBufferedMs: UInt64
+    public var replayMemoryBytes: UInt64
+    public var recordingDurationMs: UInt64
+    public var recordingBytes: UInt64
+
+    public init(
+        replayEnabled: Bool = false,
+        replayDurationSec: Int = 60,
+        replayMaxMemoryMb: Int = 384,
+        isRecording: Bool = false,
+        isExporting: Bool = false,
+        replayBufferedMs: UInt64 = 0,
+        replayMemoryBytes: UInt64 = 0,
+        recordingDurationMs: UInt64 = 0,
+        recordingBytes: UInt64 = 0
+    ) {
+        self.replayEnabled = replayEnabled
+        self.replayDurationSec = replayDurationSec
+        self.replayMaxMemoryMb = replayMaxMemoryMb
+        self.isRecording = isRecording
+        self.isExporting = isExporting
+        self.replayBufferedMs = replayBufferedMs
+        self.replayMemoryBytes = replayMemoryBytes
+        self.recordingDurationMs = recordingDurationMs
+        self.recordingBytes = recordingBytes
+    }
+}
+
 public enum StreamCoreError: Error, LocalizedError, Equatable, Sendable {
     case libraryNotFound([String])
     case missingSymbol(String)
@@ -86,6 +184,17 @@ public final class StreamCoreBridge: @unchecked Sendable {
         "rd_input_send_hotkey",
     ]
 
+    // All 7 v2.3 recorder / replay / screenshot C symbols from `stream_core_api.h`
+    public static let recorderSymbols: [String] = [
+        "rd_recorder_set_callback",
+        "rd_recorder_set_replay_config",
+        "rd_recorder_save_replay",
+        "rd_recorder_start_recording",
+        "rd_recorder_stop_recording",
+        "rd_recorder_capture_screenshot",
+        "rd_recorder_get_status",
+    ]
+
     // C function pointer typedefs
     public typealias FnQuerySupportedCodecs = @convention(c) () -> UInt32
     public typealias FnStreamStart = @convention(c) (UnsafeRawPointer, UnsafeRawPointer) -> Int32
@@ -104,6 +213,13 @@ public final class StreamCoreBridge: @unchecked Sendable {
     public typealias FnInputKeyEvent = @convention(c) (Int16, CChar, CChar) -> Int32
     public typealias FnInputUtf8Text = @convention(c) (UnsafePointer<CChar>?, UInt32) -> Int32
     public typealias FnInputSendHotkey = @convention(c) (Int32) -> Int32
+    public typealias FnRecorderSetCallback = @convention(c) (UnsafeMutableRawPointer?) -> Void
+    public typealias FnRecorderSetReplayConfig = @convention(c) (Int32, Int32, Int32) -> Int32
+    public typealias FnRecorderSaveReplay = @convention(c) (UnsafePointer<CChar>?) -> Int32
+    public typealias FnRecorderStartRecording = @convention(c) (UnsafePointer<CChar>?) -> Int32
+    public typealias FnRecorderStopRecording = @convention(c) () -> Int32
+    public typealias FnRecorderCaptureScreenshot = @convention(c) (UnsafePointer<CChar>?) -> Int32
+    public typealias FnRecorderGetStatus = @convention(c) (UnsafeMutableRawPointer?) -> Int32
 
     public static let shared = StreamCoreBridge()
 
@@ -128,6 +244,13 @@ public final class StreamCoreBridge: @unchecked Sendable {
     private var fnInputKeyEvent: FnInputKeyEvent?
     private var fnInputUtf8Text: FnInputUtf8Text?
     private var fnInputSendHotkey: FnInputSendHotkey?
+    private var fnRecorderSetCallback: FnRecorderSetCallback?
+    private var fnRecorderSetReplayConfig: FnRecorderSetReplayConfig?
+    private var fnRecorderSaveReplay: FnRecorderSaveReplay?
+    private var fnRecorderStartRecording: FnRecorderStartRecording?
+    private var fnRecorderStopRecording: FnRecorderStopRecording?
+    private var fnRecorderCaptureScreenshot: FnRecorderCaptureScreenshot?
+    private var fnRecorderGetStatus: FnRecorderGetStatus?
 
     public init() {}
 
@@ -184,6 +307,19 @@ public final class StreamCoreBridge: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return handle != nil
+    }
+
+    public var isRecorderAvailable: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return handle != nil
+            && fnRecorderSetCallback != nil
+            && fnRecorderSetReplayConfig != nil
+            && fnRecorderSaveReplay != nil
+            && fnRecorderStartRecording != nil
+            && fnRecorderStopRecording != nil
+            && fnRecorderCaptureScreenshot != nil
+            && fnRecorderGetStatus != nil
     }
 
     public var currentLoadedPath: String? {
@@ -284,6 +420,15 @@ public final class StreamCoreBridge: @unchecked Sendable {
         fnInputKeyEvent = try resolveSymbol(h, "rd_input_key_event", as: FnInputKeyEvent.self)
         fnInputUtf8Text = try resolveSymbol(h, "rd_input_utf8_text", as: FnInputUtf8Text.self)
         fnInputSendHotkey = try resolveSymbol(h, "rd_input_send_hotkey", as: FnInputSendHotkey.self)
+
+        // Optional v2.3 recorder / instant replay / screenshot exports
+        fnRecorderSetCallback = try? resolveSymbol(h, "rd_recorder_set_callback", as: FnRecorderSetCallback.self)
+        fnRecorderSetReplayConfig = try? resolveSymbol(h, "rd_recorder_set_replay_config", as: FnRecorderSetReplayConfig.self)
+        fnRecorderSaveReplay = try? resolveSymbol(h, "rd_recorder_save_replay", as: FnRecorderSaveReplay.self)
+        fnRecorderStartRecording = try? resolveSymbol(h, "rd_recorder_start_recording", as: FnRecorderStartRecording.self)
+        fnRecorderStopRecording = try? resolveSymbol(h, "rd_recorder_stop_recording", as: FnRecorderStopRecording.self)
+        fnRecorderCaptureScreenshot = try? resolveSymbol(h, "rd_recorder_capture_screenshot", as: FnRecorderCaptureScreenshot.self)
+        fnRecorderGetStatus = try? resolveSymbol(h, "rd_recorder_get_status", as: FnRecorderGetStatus.self)
     }
 
     private func resolveSymbol<T>(_ handle: UnsafeMutableRawPointer, _ name: String, as type: T.Type) throws -> T {
@@ -423,12 +568,67 @@ public final class StreamCoreBridge: @unchecked Sendable {
         return fn(hotkeyId)
     }
 
+    // MARK: - Recorder / Instant Replay / Screenshot C ABI Wrappers
+
+    public func recorderSetCallback(_ callback: UnsafeMutableRawPointer?) {
+        guard isLoaded, let fn = fnRecorderSetCallback else { return }
+        fn(callback)
+    }
+
+    @discardableResult
+    public func recorderSetReplayConfig(enabled: Bool, durationSec: Int32, maxMemoryMb: Int32) -> Int32 {
+        guard isLoaded, let fn = fnRecorderSetReplayConfig else { return RecorderErrorCode.notStreaming.rawValue }
+        return fn(enabled ? 1 : 0, durationSec, maxMemoryMb)
+    }
+
+    @discardableResult
+    public func recorderSaveReplay(outputPath: String) -> Int32 {
+        guard isLoaded, let fn = fnRecorderSaveReplay, !outputPath.isEmpty else {
+            return RecorderErrorCode.invalidArg.rawValue
+        }
+        return outputPath.withCString { fn($0) }
+    }
+
+    @discardableResult
+    public func recorderStartRecording(outputPath: String) -> Int32 {
+        guard isLoaded, let fn = fnRecorderStartRecording, !outputPath.isEmpty else {
+            return RecorderErrorCode.invalidArg.rawValue
+        }
+        return outputPath.withCString { fn($0) }
+    }
+
+    @discardableResult
+    public func recorderStopRecording() -> Int32 {
+        guard isLoaded, let fn = fnRecorderStopRecording else { return RecorderErrorCode.notStreaming.rawValue }
+        return fn()
+    }
+
+    @discardableResult
+    public func recorderCaptureScreenshot(outputPath: String) -> Int32 {
+        guard isLoaded, let fn = fnRecorderCaptureScreenshot, !outputPath.isEmpty else {
+            return RecorderErrorCode.invalidArg.rawValue
+        }
+        return outputPath.withCString { fn($0) }
+    }
+
+    public func recorderGetStatus() -> RecorderStatus? {
+        guard isLoaded, let fn = fnRecorderGetStatus else { return nil }
+        let buf = UnsafeMutableRawBufferPointer.allocate(byteCount: Self.recorderStatusSize, alignment: 8)
+        defer { buf.deallocate() }
+        buf.initializeMemory(as: UInt8.self, repeating: 0)
+        let rc = fn(buf.baseAddress)
+        guard rc == RecorderErrorCode.ok.rawValue else { return nil }
+        return Self.unpackRecorderStatus(buf.baseAddress!)
+    }
+
     // MARK: - ABI-Guaranteed C Struct Packing/Unpacking (LP64 arm64 & x86_64)
 
     public static let streamConfigSize = 128
     public static let streamStatsSize = 80
     public static let streamCallbacksSize = 40
     public static let videoFrameInfoSize = 24
+    public static let recorderEventSize = 40
+    public static let recorderStatusSize = 56
 
     public static func unpackStreamMetrics(_ ptr: UnsafeRawPointer) -> StreamMetrics {
         StreamMetrics(
@@ -459,6 +659,39 @@ public final class StreamCoreBridge: @unchecked Sendable {
             frameIndex: ptr.load(fromByteOffset: 16, as: UInt64.self)
         )
     }
+
+    public static func unpackRecorderEvent(_ ptr: UnsafeRawPointer) -> RecorderEvent {
+        let rawType = ptr.load(fromByteOffset: 0, as: Int32.self)
+        let errorCode = ptr.load(fromByteOffset: 4, as: Int32.self)
+        let pathPtr = ptr.load(fromByteOffset: 8, as: UnsafePointer<CChar>?.self)
+        let msgPtr = ptr.load(fromByteOffset: 16, as: UnsafePointer<CChar>?.self)
+        let durationMs = ptr.load(fromByteOffset: 24, as: UInt64.self)
+        let fileSizeBytes = ptr.load(fromByteOffset: 32, as: UInt64.self)
+
+        return RecorderEvent(
+            eventType: RecorderEventType(rawValue: rawType) ?? .error,
+            errorCode: errorCode,
+            outputPath: pathPtr.map { String(cString: $0) } ?? "",
+            message: msgPtr.map { String(cString: $0) } ?? "",
+            durationMs: durationMs,
+            fileSizeBytes: fileSizeBytes
+        )
+    }
+
+    public static func unpackRecorderStatus(_ ptr: UnsafeRawPointer) -> RecorderStatus {
+        RecorderStatus(
+            replayEnabled: ptr.load(fromByteOffset: 0, as: Int32.self) != 0,
+            replayDurationSec: Int(ptr.load(fromByteOffset: 4, as: Int32.self)),
+            replayMaxMemoryMb: Int(ptr.load(fromByteOffset: 8, as: Int32.self)),
+            isRecording: ptr.load(fromByteOffset: 12, as: Int32.self) != 0,
+            isExporting: ptr.load(fromByteOffset: 16, as: Int32.self) != 0,
+            // 4 bytes alignment padding at offsets 20..23 on LP64
+            replayBufferedMs: ptr.load(fromByteOffset: 24, as: UInt64.self),
+            replayMemoryBytes: ptr.load(fromByteOffset: 32, as: UInt64.self),
+            recordingDurationMs: ptr.load(fromByteOffset: 40, as: UInt64.self),
+            recordingBytes: ptr.load(fromByteOffset: 48, as: UInt64.self)
+        )
+    }
 }
 
 /// High-level session controller wrapping `StreamCoreBridge` with Swift closure callbacks
@@ -466,6 +699,10 @@ public final class StreamCoreBridge: @unchecked Sendable {
 public final class NativeStreamSession: @unchecked Sendable {
     private static let activeLock = NSLock()
     private static weak var activeSession: NativeStreamSession?
+    private static let recorderDispatchQueue = DispatchQueue(
+        label: "com.remotedesk.streamcore.recorder.events",
+        qos: .userInitiated
+    )
 
     public let bridge: StreamCoreBridge
     private let stateLock = NSLock()
@@ -477,6 +714,7 @@ public final class NativeStreamSession: @unchecked Sendable {
     public var onConnectionQualityChanged: (@Sendable (Bool) -> Void)?
     public var onStatsUpdated: (@Sendable (StreamMetrics) -> Void)?
     public var onFrameReady: (@Sendable (VideoFrameInfo) -> Void)?
+    public var onRecorderEvent: (@Sendable (RecorderEvent) -> Void)?
 
     public init(bridge: StreamCoreBridge = .shared) {
         self.bridge = bridge
@@ -522,6 +760,17 @@ public final class NativeStreamSession: @unchecked Sendable {
             NativeStreamSession.withActive { $0.onFrameReady?(info) }
         }
         bridge.streamSetFrameCallback(unsafeBitCast(frameCb, to: UnsafeMutableRawPointer.self))
+
+        let recorderCb: @convention(c) (UnsafeRawPointer?) -> Void = { eventPtr in
+            guard let eventPtr else { return }
+            // Copy C strings immediately before native callback returns, then dispatch
+            // asynchronously off the StreamCore recorder thread so callers never deadlock.
+            let event = StreamCoreBridge.unpackRecorderEvent(eventPtr)
+            NativeStreamSession.recorderDispatchQueue.async {
+                NativeStreamSession.withActive { $0.onRecorderEvent?(event) }
+            }
+        }
+        bridge.recorderSetCallback(unsafeBitCast(recorderCb, to: UnsafeMutableRawPointer.self))
 
         let stageCb: @convention(c) (Int32, UnsafePointer<CChar>?) -> Void = { stage, namePtr in
             let name = namePtr.map { String(cString: $0) } ?? "Stage \(stage)"
@@ -595,6 +844,7 @@ public final class NativeStreamSession: @unchecked Sendable {
         }
 
         if rc != 0 {
+            bridge.recorderSetCallback(nil)
             bridge.streamSetFrameCallback(nil)
             stateLock.lock()
             started = false
@@ -612,6 +862,7 @@ public final class NativeStreamSession: @unchecked Sendable {
         started = false
         stateLock.unlock()
 
+        bridge.recorderSetCallback(nil)
         bridge.streamSetFrameCallback(nil)
         bridge.streamStop()
 
@@ -620,6 +871,49 @@ public final class NativeStreamSession: @unchecked Sendable {
             Self.activeSession = nil
         }
         Self.activeLock.unlock()
+    }
+
+    public var isRecorderAvailable: Bool {
+        bridge.isRecorderAvailable
+    }
+
+    @discardableResult
+    public func setReplayConfig(enabled: Bool, durationSec: Int, maxMemoryMb: Int) -> Int32 {
+        guard isStarted else { return RecorderErrorCode.notStreaming.rawValue }
+        return bridge.recorderSetReplayConfig(
+            enabled: enabled,
+            durationSec: Int32(durationSec),
+            maxMemoryMb: Int32(maxMemoryMb)
+        )
+    }
+
+    @discardableResult
+    public func saveReplay(to outputPath: String) -> Int32 {
+        guard isStarted else { return RecorderErrorCode.notStreaming.rawValue }
+        return bridge.recorderSaveReplay(outputPath: outputPath)
+    }
+
+    @discardableResult
+    public func startRecording(to outputPath: String) -> Int32 {
+        guard isStarted else { return RecorderErrorCode.notStreaming.rawValue }
+        return bridge.recorderStartRecording(outputPath: outputPath)
+    }
+
+    @discardableResult
+    public func stopRecording() -> Int32 {
+        guard isStarted else { return RecorderErrorCode.notStreaming.rawValue }
+        return bridge.recorderStopRecording()
+    }
+
+    @discardableResult
+    public func captureScreenshot(to outputPath: String) -> Int32 {
+        guard isStarted else { return RecorderErrorCode.notStreaming.rawValue }
+        return bridge.recorderCaptureScreenshot(outputPath: outputPath)
+    }
+
+    public func getRecorderStatus() -> RecorderStatus? {
+        guard isStarted else { return nil }
+        return bridge.recorderGetStatus()
     }
 
     public func copyLatestFrame(
