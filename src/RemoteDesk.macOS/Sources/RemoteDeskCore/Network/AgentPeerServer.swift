@@ -1192,6 +1192,7 @@ public final class AgentPeerServer: @unchecked Sendable {
 
                 let interval = self.eventHeartbeatInterval
                 if Date().timeIntervalSince(lastHeartbeat) >= interval {
+                    guard !Task.isCancelled else { break }
                     lastHeartbeat = Date()
                     let ping = ": heartbeat \(Int64(Date().timeIntervalSince1970))\n\n"
                     let ok = writeLock.withLock {
@@ -1204,7 +1205,6 @@ public final class AgentPeerServer: @unchecked Sendable {
                 }
             }
         }
-        defer { heartbeatTask.cancel() }
 
         for await envelope in stream {
             let frameData = Self.formatSseFrame(envelope)
@@ -1215,6 +1215,10 @@ public final class AgentPeerServer: @unchecked Sendable {
                 break
             }
         }
+
+        // Always wait for heartbeatTask to stop touching `fd` before handleConnection closes it.
+        heartbeatTask.cancel()
+        await heartbeatTask.value
     }
 
     private static func formatSseFrame(_ envelope: AgentEventEnvelopeDto) -> Data {

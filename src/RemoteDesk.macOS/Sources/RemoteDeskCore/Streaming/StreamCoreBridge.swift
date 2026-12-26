@@ -621,6 +621,19 @@ public final class StreamCoreBridge: @unchecked Sendable {
         return Self.unpackRecorderStatus(buf.baseAddress!)
     }
 
+    /// Waits asynchronously for any in-flight `StreamCore` recorder export jobs to finish
+    /// (for example after `rd_stream_stop()` triggers automatic MP4 finalization).
+    public func waitForPendingRecorderExports(timeoutSeconds: TimeInterval = 15.0) async {
+        let deadline = Date().addingTimeInterval(max(0.1, timeoutSeconds))
+        while Date() < deadline {
+            guard let status = recorderGetStatus() else { return }
+            if !status.isExporting && !status.isRecording {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
     // MARK: - ABI-Guaranteed C Struct Packing/Unpacking (LP64 arm64 & x86_64)
 
     public static let streamConfigSize = 128
@@ -699,6 +712,7 @@ public final class StreamCoreBridge: @unchecked Sendable {
 public final class NativeStreamSession: @unchecked Sendable {
     private static let activeLock = NSLock()
     private static weak var activeSession: NativeStreamSession?
+    private static var lastRecorderEventHandler: (@Sendable (RecorderEvent) -> Void)?
     private static let recorderDispatchQueue = DispatchQueue(
         label: "com.remotedesk.streamcore.recorder.events",
         qos: .userInitiated
@@ -714,7 +728,15 @@ public final class NativeStreamSession: @unchecked Sendable {
     public var onConnectionQualityChanged: (@Sendable (Bool) -> Void)?
     public var onStatsUpdated: (@Sendable (StreamMetrics) -> Void)?
     public var onFrameReady: (@Sendable (VideoFrameInfo) -> Void)?
-    public var onRecorderEvent: (@Sendable (RecorderEvent) -> Void)?
+    public var onRecorderEvent: (@Sendable (RecorderEvent) -> Void)? {
+        didSet {
+            Self.activeLock.lock()
+            if Self.activeSession === self {
+                Self.lastRecorderEventHandler = onRecorderEvent
+            }
+            Self.activeLock.unlock()
+        }
+    }
 
     public init(bridge: StreamCoreBridge = .shared) {
         self.bridge = bridge
@@ -752,6 +774,7 @@ public final class NativeStreamSession: @unchecked Sendable {
 
         Self.activeLock.lock()
         Self.activeSession = self
+        Self.lastRecorderEventHandler = onRecorderEvent
         Self.activeLock.unlock()
 
         let frameCb: @convention(c) (UnsafeRawPointer?) -> Void = { infoPtr in
@@ -763,11 +786,13 @@ public final class NativeStreamSession: @unchecked Sendable {
 
         let recorderCb: @convention(c) (UnsafeRawPointer?) -> Void = { eventPtr in
             guard let eventPtr else { return }
-            // Copy C strings immediately before native callback returns, then dispatch
-            // asynchronously off the StreamCore recorder thread so callers never deadlock.
+            // Copy C strings and snapshot the handler synchronously before returning from the
+            // native callback so final stop() export events are never dropped by activeSession clearing,
+            // then dispatch asynchronously off the StreamCore recorder thread to avoid deadlocks.
             let event = StreamCoreBridge.unpackRecorderEvent(eventPtr)
+            guard let handler = NativeStreamSession.snapshotRecorderEventHandler() else { return }
             NativeStreamSession.recorderDispatchQueue.async {
-                NativeStreamSession.withActive { $0.onRecorderEvent?(event) }
+                handler(event)
             }
         }
         bridge.recorderSetCallback(unsafeBitCast(recorderCb, to: UnsafeMutableRawPointer.self))
@@ -846,6 +871,12 @@ public final class NativeStreamSession: @unchecked Sendable {
         if rc != 0 {
             bridge.recorderSetCallback(nil)
             bridge.streamSetFrameCallback(nil)
+            Self.activeLock.lock()
+            if Self.activeSession === self {
+                Self.activeSession = nil
+                Self.lastRecorderEventHandler = nil
+            }
+            Self.activeLock.unlock()
             stateLock.lock()
             started = false
             stateLock.unlock()
@@ -862,13 +893,22 @@ public final class NativeStreamSession: @unchecked Sendable {
         started = false
         stateLock.unlock()
 
-        bridge.recorderSetCallback(nil)
         bridge.streamSetFrameCallback(nil)
+        // Call streamStop() BEFORE clearing recorder callback / activeSession so
+        // RdRecorderOnStreamStopped() can enqueue & emit final recording-stopped events.
         bridge.streamStop()
+
+        let stillExporting = bridge.recorderGetStatus()?.isExporting ?? false
+        if !stillExporting {
+            bridge.recorderSetCallback(nil)
+        }
 
         Self.activeLock.lock()
         if Self.activeSession === self {
             Self.activeSession = nil
+            if !stillExporting {
+                Self.lastRecorderEventHandler = nil
+            }
         }
         Self.activeLock.unlock()
     }
@@ -995,5 +1035,12 @@ public final class NativeStreamSession: @unchecked Sendable {
         if let session {
             body(session)
         }
+    }
+
+    private static func snapshotRecorderEventHandler() -> (@Sendable (RecorderEvent) -> Void)? {
+        activeLock.lock()
+        let handler = activeSession?.onRecorderEvent ?? lastRecorderEventHandler
+        activeLock.unlock()
+        return handler
     }
 }

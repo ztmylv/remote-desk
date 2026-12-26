@@ -103,6 +103,8 @@ public final class MobileRemoteSessionController: ObservableObject {
 
     private var privacyWrite: Task<Void, Never>?
     private var needsPrivacyCleanup = false
+    private var activeRecordingTempURL: URL?
+    private var teardownClaimedRecordingPaths: Set<String> = []
 
     @Published public var activeSheet: MobileSessionSheetKind?
     @Published public var pendingPowerAlertAction: (action: String, label: String)?
@@ -265,7 +267,35 @@ public final class MobileRemoteSessionController: ObservableObject {
             metalView?.cancelActiveTouchInteraction(releasingOn: old)
             activeSession = nil
             metalView?.session = nil
-            Task.detached { old.stop() }
+            let pendingRecordingURL = claimPendingRecordingForTeardown()
+            Task.detached { [weak self] in
+                old.stop()
+                if let pendingRecordingURL {
+                    await old.bridge.waitForPendingRecorderExports(timeoutSeconds: 15.0)
+                    if FileManager.default.fileExists(atPath: pendingRecordingURL.path) {
+                        let res = await IOSPhotoLibrarySaver.saveVideoFile(at: pendingRecordingURL, deleteSourceAfter: true)
+                        await MainActor.run { [weak self] in
+                            guard let self, !self.isClosing else { return }
+                            switch res {
+                            case .saved:
+                                self.alertHaptic.notificationOccurred(.success)
+                                self.showToast("切换前录制的视频已自动保存至系统相册", duration: 3.8)
+                            case .permissionDenied:
+                                self.photoPermissionAlertMessage = "未获得「添加照片」权限，无法将录屏视频保存到系统相册。请前往系统设置开启照片写入权限。"
+                            case .failed(let err):
+                                self.showToast(err)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let pendingRecordingURL = claimPendingRecordingForTeardown() {
+            Task.detached {
+                await StreamCoreBridge.shared.waitForPendingRecorderExports(timeoutSeconds: 15.0)
+                if FileManager.default.fileExists(atPath: pendingRecordingURL.path) {
+                    _ = await IOSPhotoLibrarySaver.saveVideoFile(at: pendingRecordingURL, deleteSourceAfter: true)
+                }
+            }
         }
 
         connectTask = Task { [weak self] in
@@ -299,6 +329,7 @@ public final class MobileRemoteSessionController: ObservableObject {
         let sess = activeSession
         activeSession = nil
         metalView?.session = nil
+        let pendingRecordingURL = claimPendingRecordingForTeardown()
 
         let restoreNeeded = peerContext != nil && (displayOverrideApplied || displayApplyAttempted || autoMatchResolution)
         let disablePrivacy = needsPrivacyCleanup
@@ -323,6 +354,13 @@ public final class MobileRemoteSessionController: ObservableObject {
 
         Task.detached {
             sess?.stop()
+            if let pendingRecordingURL {
+                let bridgeRef = sess?.bridge ?? StreamCoreBridge.shared
+                await bridgeRef.waitForPendingRecorderExports(timeoutSeconds: 15.0)
+                if FileManager.default.fileExists(atPath: pendingRecordingURL.path) {
+                    _ = await IOSPhotoLibrarySaver.saveVideoFile(at: pendingRecordingURL, deleteSourceAfter: true)
+                }
+            }
             if cancelRemote, let gClient {
                 await gClient.cancelSession(host: host)
             }
@@ -681,8 +719,30 @@ public final class MobileRemoteSessionController: ObservableObject {
         let old = activeSession
         activeSession = nil
         metalView?.session = nil
+        let pendingRecordingURL = claimPendingRecordingForTeardown()
         if let old {
-            Task.detached { old.stop() }
+            Task.detached { [weak self] in
+                old.stop()
+                if let pendingRecordingURL {
+                    await old.bridge.waitForPendingRecorderExports(timeoutSeconds: 15.0)
+                    if FileManager.default.fileExists(atPath: pendingRecordingURL.path) {
+                        let res = await IOSPhotoLibrarySaver.saveVideoFile(at: pendingRecordingURL, deleteSourceAfter: true)
+                        await MainActor.run { [weak self] in
+                            guard let self, !self.isClosing else { return }
+                            if case .saved = res {
+                                self.showToast("断连前录制的视频已自动保存至系统相册", duration: 3.8)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let pendingRecordingURL {
+            Task.detached {
+                await StreamCoreBridge.shared.waitForPendingRecorderExports(timeoutSeconds: 15.0)
+                if FileManager.default.fileExists(atPath: pendingRecordingURL.path) {
+                    _ = await IOSPhotoLibrarySaver.saveVideoFile(at: pendingRecordingURL, deleteSourceAfter: true)
+                }
+            }
         }
         if cancelRemoteStream, let gsClient {
             launchedRemoteStream = false
@@ -1083,6 +1143,7 @@ public final class MobileRemoteSessionController: ObservableObject {
         }
         let rc = session.startRecording(to: tmpURL.path)
         if rc == RecorderErrorCode.ok.rawValue {
+            activeRecordingTempURL = tmpURL
             isRecording = true
             recordingElapsedSeconds = 0
             startRecordingTimer()
@@ -1093,15 +1154,39 @@ public final class MobileRemoteSessionController: ObservableObject {
         }
     }
 
+    private func claimPendingRecordingForTeardown() -> URL? {
+        guard let url = activeRecordingTempURL else { return nil }
+        activeRecordingTempURL = nil
+        teardownClaimedRecordingPaths.insert(url.standardizedFileURL.path)
+        return url
+    }
+
     private func handleRecorderEvent(_ event: RecorderEvent, generation: Int) {
-        guard !isStale(generation) else {
-            if !event.outputPath.isEmpty {
-                try? FileManager.default.removeItem(atPath: event.outputPath)
-            }
+        let fileURL = event.outputPath.isEmpty ? nil : URL(fileURLWithPath: event.outputPath)
+        let standardizedPath = fileURL?.standardizedFileURL.path
+
+        // If teardown already claimed this recording path, let the teardown task import & clean it up.
+        if let standardizedPath, teardownClaimedRecordingPaths.contains(standardizedPath) {
             return
         }
 
-        let fileURL = event.outputPath.isEmpty ? nil : URL(fileURLWithPath: event.outputPath)
+        guard !isStale(generation) else {
+            if event.eventType == .recordingStopped, event.isSuccess, let fileURL {
+                if let standardizedPath, activeRecordingTempURL?.standardizedFileURL.path == standardizedPath {
+                    activeRecordingTempURL = nil
+                }
+                Task.detached {
+                    if FileManager.default.fileExists(atPath: fileURL.path) {
+                        _ = await IOSPhotoLibrarySaver.saveVideoFile(at: fileURL, deleteSourceAfter: true)
+                    }
+                }
+                return
+            }
+            if let fileURL {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+            return
+        }
 
         switch event.eventType {
         case .screenshotSaved:
@@ -1157,6 +1242,9 @@ public final class MobileRemoteSessionController: ObservableObject {
             isRecording = false
             stopRecordingTimer()
             recordingElapsedSeconds = 0
+            if let standardizedPath, activeRecordingTempURL?.standardizedFileURL.path == standardizedPath {
+                activeRecordingTempURL = nil
+            }
             guard event.isSuccess, let fileURL else {
                 if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
                 let msg = event.message.isEmpty
@@ -1182,6 +1270,9 @@ public final class MobileRemoteSessionController: ObservableObject {
 
         case .error:
             isMediaExporting = false
+            if let standardizedPath, activeRecordingTempURL?.standardizedFileURL.path == standardizedPath {
+                activeRecordingTempURL = nil
+            }
             if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
             if let status = activeSession?.getRecorderStatus() {
                 isRecording = status.isRecording

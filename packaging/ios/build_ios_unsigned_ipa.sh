@@ -257,6 +257,13 @@ REQUIRED_SYMBOLS=(
   _rd_stream_set_frame_callback
   _rd_stream_copy_latest_frame
   _rd_stream_acquire_latest_pixel_buffer
+  _rd_recorder_set_callback
+  _rd_recorder_set_replay_config
+  _rd_recorder_save_replay
+  _rd_recorder_start_recording
+  _rd_recorder_stop_recording
+  _rd_recorder_capture_screenshot
+  _rd_recorder_get_status
   _parse_config
   _run_network_instance
   _retain_network_instance

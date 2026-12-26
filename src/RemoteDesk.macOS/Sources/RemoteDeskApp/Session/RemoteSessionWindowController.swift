@@ -277,6 +277,7 @@ public final class RemoteSessionController: ObservableObject {
         clipboardTimer?.invalidate()
         heartbeatTimer?.invalidate()
         stopRecordingTimer()
+        let waitForMediaExport = isRecording || isMediaActionBusy
         isRecording = false
         recordingElapsedSeconds = 0
         isMediaActionBusy = false
@@ -311,6 +312,10 @@ public final class RemoteSessionController: ObservableObject {
 
         teardownTask = Task.detached {
             sess?.stop()
+            if waitForMediaExport {
+                let bridgeRef = sess?.bridge ?? StreamCoreBridge.shared
+                await bridgeRef.waitForPendingRecorderExports(timeoutSeconds: 8.0)
+            }
             if cancelRemote, let gClient {
                 await gClient.cancelSession(host: host)
             }
