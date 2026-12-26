@@ -46,4 +46,12 @@ object StreamCoreNative {
     external fun nativeSendKeyEvent(vkCode: Short, keyAction: Byte, modifiers: Byte): Int
     external fun nativeSendUtf8Text(text: String): Int
     external fun nativeSendHotkey(hotkeyId: Int): Int
+
+    external fun nativeRecorderSetCallback(callback: StreamRecorderCallback?)
+    external fun nativeRecorderSetReplayConfig(enabled: Boolean, durationSec: Int, maxMemoryMb: Int): Int
+    external fun nativeRecorderSaveReplay(outputPath: String): Int
+    external fun nativeRecorderStartRecording(outputPath: String): Int
+    external fun nativeRecorderStopRecording(): Int
+    external fun nativeRecorderCaptureScreenshot(outputPath: String): Int
+    external fun nativeRecorderGetStatus(outFields: LongArray): Int
 }

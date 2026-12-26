@@ -22,6 +22,7 @@ import com.remotedesk.android.models.EasyTierConfig
 import com.remotedesk.android.models.EasyTierPeerHelpers
 import com.remotedesk.android.models.EasyTierPeerInfo
 import com.remotedesk.android.models.EasyTierRouteMode
+import com.remotedesk.android.models.ReplaySettingsPolicy
 import com.remotedesk.android.models.StreamOptions
 import com.remotedesk.android.models.StreamQualityPreset
 import com.remotedesk.android.models.SyncApiException
@@ -1040,6 +1041,22 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         val updatedSettings = _uiState.value.settings.copy(
             autoMatchResolution = autoMatch,
             autoSyncClipboard = autoClipboard,
+        )
+        persistSettingsQuietly(updatedSettings)
+        _uiState.update { it.copy(settings = updatedSettings) }
+    }
+
+    fun updateReplayPreferences(
+        enabled: Boolean,
+        durationSeconds: Int = _uiState.value.settings.replayDurationSeconds,
+        maxMemoryMb: Int = _uiState.value.settings.replayMaxMemoryMb,
+    ) {
+        val normalizedDuration = ReplaySettingsPolicy.normalizeDurationSeconds(durationSeconds)
+        val normalizedMem = ReplaySettingsPolicy.normalizeMaxMemoryMb(maxMemoryMb)
+        val updatedSettings = _uiState.value.settings.copy(
+            replayBufferEnabled = enabled,
+            replayDurationSeconds = normalizedDuration,
+            replayMaxMemoryMb = normalizedMem,
         )
         persistSettingsQuietly(updatedSettings)
         _uiState.update { it.copy(settings = updatedSettings) }

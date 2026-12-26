@@ -339,6 +339,61 @@ void OnStatsBridge(const RdStreamStats* stats) {
 }
 
 // ---------------------------------------------------------------------------
+// Recorder / Replay / Screenshot Callback Bridge State
+// ---------------------------------------------------------------------------
+
+struct RecorderBridgeState {
+    std::mutex mutex;
+    jobject callbackRef = nullptr;
+    jmethodID onRecorderEventMethod = nullptr;
+};
+
+RecorderBridgeState g_recorderBridge;
+
+constexpr jsize kRecorderStatusFieldCount = 9;
+
+void OnRecorderEventBridge(const RdRecorderEvent* event) {
+    if (!event) {
+        return;
+    }
+    ScopedJniEnv scoped;
+    JNIEnv* env = scoped.get();
+    if (!env) {
+        return;
+    }
+
+    jobject localCb = nullptr;
+    jmethodID method = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_recorderBridge.mutex);
+        if (g_recorderBridge.callbackRef && g_recorderBridge.onRecorderEventMethod) {
+            localCb = env->NewLocalRef(g_recorderBridge.callbackRef);
+            method = g_recorderBridge.onRecorderEventMethod;
+        }
+    }
+    if (!localCb || !method) {
+        if (localCb) env->DeleteLocalRef(localCb);
+        return;
+    }
+
+    jstring jPath = Utf8ToJstring(env, event->output_path ? event->output_path : "");
+    jstring jMsg = Utf8ToJstring(env, event->message ? event->message : "");
+    env->CallVoidMethod(
+        localCb,
+        method,
+        static_cast<jint>(event->event_type),
+        static_cast<jint>(event->error_code),
+        jPath,
+        jMsg,
+        static_cast<jlong>(event->duration_ms),
+        static_cast<jlong>(event->file_size_bytes));
+    ClearPendingJniException(env);
+    if (jMsg) env->DeleteLocalRef(jMsg);
+    if (jPath) env->DeleteLocalRef(jPath);
+    env->DeleteLocalRef(localCb);
+}
+
+// ---------------------------------------------------------------------------
 // EasyTier FFI Dynamic Loader
 // ---------------------------------------------------------------------------
 
@@ -701,6 +756,181 @@ Java_com_remotedesk_android_streaming_StreamCoreNative_nativeSendHotkey(
     jint hotkeyId)
 {
     return static_cast<jint>(rd_input_send_hotkey(hotkeyId));
+}
+
+JNIEXPORT void JNICALL
+Java_com_remotedesk_android_streaming_StreamCoreNative_nativeRecorderSetCallback(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jobject callback)
+{
+    if (!env) {
+        return;
+    }
+    if (!g_jvm) {
+        env->GetJavaVM(&g_jvm);
+    }
+
+    if (!callback) {
+        rd_recorder_set_callback(nullptr);
+        jobject oldRef = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_recorderBridge.mutex);
+            oldRef = g_recorderBridge.callbackRef;
+            g_recorderBridge.callbackRef = nullptr;
+            g_recorderBridge.onRecorderEventMethod = nullptr;
+        }
+        if (oldRef) {
+            env->DeleteGlobalRef(oldRef);
+        }
+        return;
+    }
+
+    jobject newGlobalRef = env->NewGlobalRef(callback);
+    if (!newGlobalRef) {
+        ClearPendingJniException(env);
+        return;
+    }
+
+    jclass cbClass = env->GetObjectClass(callback);
+    if (!cbClass) {
+        env->DeleteGlobalRef(newGlobalRef);
+        ClearPendingJniException(env);
+        return;
+    }
+
+    jmethodID mEvent = env->GetMethodID(
+        cbClass,
+        "onRecorderEvent",
+        "(IILjava/lang/String;Ljava/lang/String;JJ)V");
+    env->DeleteLocalRef(cbClass);
+    ClearPendingJniException(env);
+
+    if (!mEvent) {
+        __android_log_print(
+            ANDROID_LOG_ERROR,
+            kLogTag,
+            "Failed to resolve StreamRecorderCallback.onRecorderEvent JNI method");
+        env->DeleteGlobalRef(newGlobalRef);
+        return;
+    }
+
+    jobject oldRef = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_recorderBridge.mutex);
+        oldRef = g_recorderBridge.callbackRef;
+        g_recorderBridge.callbackRef = newGlobalRef;
+        g_recorderBridge.onRecorderEventMethod = mEvent;
+    }
+
+    rd_recorder_set_callback(OnRecorderEventBridge);
+
+    if (oldRef) {
+        env->DeleteGlobalRef(oldRef);
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_remotedesk_android_streaming_StreamCoreNative_nativeRecorderSetReplayConfig(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jboolean enabled,
+    jint durationSec,
+    jint maxMemoryMb)
+{
+    return static_cast<jint>(
+        rd_recorder_set_replay_config(
+            enabled == JNI_TRUE ? 1 : 0,
+            static_cast<int>(durationSec),
+            static_cast<int>(maxMemoryMb)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_remotedesk_android_streaming_StreamCoreNative_nativeRecorderSaveReplay(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jstring outputPath)
+{
+    if (!env || !outputPath) {
+        return static_cast<jint>(RD_RECORDER_ERR_INVALID_ARG);
+    }
+    const std::string path = JstringToUtf8(env, outputPath);
+    if (path.empty()) {
+        return static_cast<jint>(RD_RECORDER_ERR_INVALID_ARG);
+    }
+    return static_cast<jint>(rd_recorder_save_replay(path.c_str()));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_remotedesk_android_streaming_StreamCoreNative_nativeRecorderStartRecording(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jstring outputPath)
+{
+    if (!env || !outputPath) {
+        return static_cast<jint>(RD_RECORDER_ERR_INVALID_ARG);
+    }
+    const std::string path = JstringToUtf8(env, outputPath);
+    if (path.empty()) {
+        return static_cast<jint>(RD_RECORDER_ERR_INVALID_ARG);
+    }
+    return static_cast<jint>(rd_recorder_start_recording(path.c_str()));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_remotedesk_android_streaming_StreamCoreNative_nativeRecorderStopRecording(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/)
+{
+    return static_cast<jint>(rd_recorder_stop_recording());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_remotedesk_android_streaming_StreamCoreNative_nativeRecorderCaptureScreenshot(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jstring outputPath)
+{
+    if (!env || !outputPath) {
+        return static_cast<jint>(RD_RECORDER_ERR_INVALID_ARG);
+    }
+    const std::string path = JstringToUtf8(env, outputPath);
+    if (path.empty()) {
+        return static_cast<jint>(RD_RECORDER_ERR_INVALID_ARG);
+    }
+    return static_cast<jint>(rd_recorder_capture_screenshot(path.c_str()));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_remotedesk_android_streaming_StreamCoreNative_nativeRecorderGetStatus(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlongArray outFields)
+{
+    if (!env || !outFields || env->GetArrayLength(outFields) < kRecorderStatusFieldCount) {
+        return static_cast<jint>(RD_RECORDER_ERR_INVALID_ARG);
+    }
+
+    RdRecorderStatus status{};
+    const int rc = rd_recorder_get_status(&status);
+    if (rc != RD_RECORDER_OK) {
+        return static_cast<jint>(rc);
+    }
+
+    const jlong fields[kRecorderStatusFieldCount] = {
+        static_cast<jlong>(status.replay_enabled),
+        static_cast<jlong>(status.replay_duration_sec),
+        static_cast<jlong>(status.replay_max_memory_mb),
+        static_cast<jlong>(status.is_recording),
+        static_cast<jlong>(status.is_exporting),
+        static_cast<jlong>(status.replay_buffered_ms),
+        static_cast<jlong>(status.replay_memory_bytes),
+        static_cast<jlong>(status.recording_duration_ms),
+        static_cast<jlong>(status.recording_bytes),
+    };
+    env->SetLongArrayRegion(outFields, 0, kRecorderStatusFieldCount, fields);
+    ClearPendingJniException(env);
+    return static_cast<jint>(RD_RECORDER_OK);
 }
 
 // ---------------------------------------------------------------------------

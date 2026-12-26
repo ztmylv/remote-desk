@@ -150,12 +150,18 @@ fun MainScreen(
             isPortraitSessionMode = isPortraitSessionMode,
             autoMatchResolution = uiState.settings.autoMatchResolution,
             autoSyncClipboard = uiState.settings.autoSyncClipboard,
+            initialReplayEnabled = uiState.settings.replayBufferEnabled,
+            initialReplayDurationSeconds = uiState.settings.replayDurationSeconds,
+            initialReplayMaxMemoryMb = uiState.settings.replayMaxMemoryMb,
             initialCapsuleDockState = uiState.capsuleDockState,
             onCapsuleDockStateChanged = { viewModel.setCapsuleDockState(it) },
             onTogglePortraitMode = onTogglePortraitSessionMode,
             onStreamOptionsChanged = { viewModel.updateDefaultStreamOptions(it) },
             onSessionPrefsChanged = { autoMatch, autoClip ->
                 viewModel.updateSessionPreferences(autoMatch, autoClip)
+            },
+            onReplayPrefsChanged = { enabled, durationSec, maxMemMb ->
+                viewModel.updateReplayPreferences(enabled, durationSec, maxMemMb)
             },
             onRegisterKeyForwarder = onRegisterKeyForwarder,
             onDismiss = { viewModel.clearActiveSessionLaunch() },

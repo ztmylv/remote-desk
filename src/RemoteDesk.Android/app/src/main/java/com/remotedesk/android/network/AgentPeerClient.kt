@@ -6,6 +6,7 @@ import com.remotedesk.android.models.AgentClipboardSetResponseDto
 import com.remotedesk.android.models.AgentDisplayApplyRequestDto
 import com.remotedesk.android.models.AgentDisplayApplyResultDto
 import com.remotedesk.android.models.AgentDisplayStateDto
+import com.remotedesk.android.models.AgentEventEnvelopeDto
 import com.remotedesk.android.models.AgentFileUploadResultDto
 import com.remotedesk.android.models.AgentPairRequestDto
 import com.remotedesk.android.models.AgentPairResponseDto
@@ -18,9 +19,24 @@ import com.remotedesk.android.models.AgentSessionClaimRequestDto
 import com.remotedesk.android.models.AgentSessionClaimResponseDto
 import com.remotedesk.android.models.AgentSessionReleaseRequestDto
 import com.remotedesk.android.models.DeviceProfile
+import com.remotedesk.android.models.PrivacyBackgroundConstants
+import com.remotedesk.android.models.PrivacySecurityResultDto
+import com.remotedesk.android.models.PrivacySecuritySettingsDto
+import com.remotedesk.android.models.PrivacySecurityUpdateRequestDto
+import com.remotedesk.android.models.PrivacyThemeConfigDto
+import com.remotedesk.android.models.PrivacyThemeResultDto
+import com.remotedesk.android.models.PrivacyThemeUpdateRequestDto
 import com.remotedesk.android.security.AgentHmacAuth
 import com.remotedesk.android.security.CryptoHexHelpers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -54,6 +70,80 @@ data class AgentDisplayStateResult(
     val display: AgentDisplayStateDto? = null,
     val error: String? = null,
 )
+
+data class AgentPrivacyThemeResult(
+    val ok: Boolean,
+    val theme: PrivacyThemeConfigDto? = null,
+    val error: String? = null,
+    val unsupported: Boolean = false,
+)
+
+data class AgentPrivacySecurityResult(
+    val ok: Boolean,
+    val settings: PrivacySecuritySettingsDto? = null,
+    val error: String? = null,
+    val unsupported: Boolean = false,
+)
+
+sealed class AgentEventStreamItem {
+    data object Connected : AgentEventStreamItem()
+    data class Heartbeat(val comment: String) : AgentEventStreamItem()
+    data class Event(val envelope: AgentEventEnvelopeDto) : AgentEventStreamItem()
+    data class Unsupported(val statusCode: Int, val message: String) : AgentEventStreamItem()
+    data class Disconnected(val statusCode: Int, val error: String?) : AgentEventStreamItem()
+}
+
+sealed class AgentSseParsedLine {
+    data class Heartbeat(val comment: String) : AgentSseParsedLine()
+    data class Event(val envelope: AgentEventEnvelopeDto) : AgentSseParsedLine()
+}
+
+class AgentSseFrameParser(
+    private val json: Json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    },
+) {
+    private val dataBuilder = StringBuilder()
+
+    fun feedLine(rawLine: String): AgentSseParsedLine? {
+        val line = rawLine.trimEnd('\r')
+        if (line.isEmpty()) {
+            return flushEvent()
+        }
+        if (line[0] == ':') {
+            val comment = if (line.length > 1) line.substring(1).trim() else ""
+            if (comment.startsWith("heartbeat", ignoreCase = true)) {
+                return AgentSseParsedLine.Heartbeat(comment)
+            }
+            return null
+        }
+        if (line.startsWith("data:", ignoreCase = true)) {
+            val value = if (line.length > 5 && line[5] == ' ') line.substring(6) else line.substring(5)
+            if (dataBuilder.isNotEmpty()) {
+                dataBuilder.append('\n')
+            }
+            dataBuilder.append(value)
+        }
+        return null
+    }
+
+    fun flushEvent(): AgentSseParsedLine.Event? {
+        if (dataBuilder.isEmpty()) return null
+        val payload = dataBuilder.toString()
+        dataBuilder.setLength(0)
+        val envelope = try {
+            json.decodeFromString<AgentEventEnvelopeDto>(payload)
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        return AgentSseParsedLine.Event(envelope)
+    }
+
+    fun reset() {
+        dataBuilder.setLength(0)
+    }
+}
 
 class AgentPeerClient(
     customClient: OkHttpClient? = null,
@@ -444,6 +534,348 @@ class AgentPeerClient(
         )
     }
 
+    suspend fun getPrivacyTheme(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+    ): AgentPrivacyThemeResult {
+        return try {
+            val baseUrl = buildBaseUrl(targetHost, agentPort)
+            val path = "/agent/v1/privacy/theme"
+            val req = buildSignedRequest(
+                method = "GET",
+                baseUrl = baseUrl,
+                path = path,
+                bodyBytes = ByteArray(0),
+                authKey = agentAuthKey,
+            )
+            clientWithTimeout(DEFAULT_REQUEST_TIMEOUT_SECONDS).newCall(req).awaitResponse().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                val parsed = try {
+                    json.decodeFromString<PrivacyThemeConfigDto>(bodyStr)
+                } catch (_: Exception) {
+                    null
+                }
+                if (resp.code == 404 || resp.code == 501) {
+                    val msg = parsed?.message ?: "目标节点版本较旧，不支持动态防窥主题配置。"
+                    return AgentPrivacyThemeResult(
+                        ok = false,
+                        theme = (parsed ?: PrivacyThemeConfigDto()).copy(
+                            supported = false,
+                            error = parsed?.error ?: PrivacyBackgroundConstants.ERROR_UNSUPPORTED_HOST,
+                            message = msg,
+                        ),
+                        error = msg,
+                        unsupported = true,
+                    )
+                }
+                if (!resp.isSuccessful) {
+                    val err = parsed?.message ?: extractErrorMessage(bodyStr, resp.code)
+                    return AgentPrivacyThemeResult(
+                        ok = false,
+                        theme = parsed ?: PrivacyThemeConfigDto(
+                            supported = false,
+                            error = "HTTP_${resp.code}",
+                            message = err,
+                        ),
+                        error = err,
+                    )
+                }
+                if (parsed != null) {
+                    AgentPrivacyThemeResult(
+                        ok = true,
+                        theme = parsed,
+                        error = if (parsed.supported) null else parsed.message,
+                        unsupported = !parsed.supported,
+                    )
+                } else {
+                    AgentPrivacyThemeResult(ok = false, error = "目标节点返回了无效的防窥主题配置。")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AgentPrivacyThemeResult(ok = false, error = "查询目标节点防窥主题配置失败：${e.message ?: "网络错误"}")
+        }
+    }
+
+    suspend fun setPrivacyTheme(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        request: PrivacyThemeUpdateRequestDto,
+    ): PrivacyThemeResultDto {
+        return try {
+            val baseUrl = buildBaseUrl(targetHost, agentPort)
+            val path = "/agent/v1/privacy/theme"
+            val bodyBytes = json.encodeToString(request).toByteArray(Charsets.UTF_8)
+            val req = buildSignedRequest(
+                method = "PUT",
+                baseUrl = baseUrl,
+                path = path,
+                bodyBytes = bodyBytes,
+                authKey = agentAuthKey,
+            )
+            clientWithTimeout(DEFAULT_REQUEST_TIMEOUT_SECONDS).newCall(req).awaitResponse().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                val parsed = try {
+                    json.decodeFromString<PrivacyThemeResultDto>(bodyStr)
+                } catch (_: Exception) {
+                    null
+                }
+                if (resp.code == 404 || resp.code == 501) {
+                    return (parsed ?: PrivacyThemeResultDto(ok = false)).copy(
+                        ok = false,
+                        error = parsed?.error ?: PrivacyBackgroundConstants.ERROR_UNSUPPORTED_HOST,
+                        message = parsed?.message ?: "目标节点版本较旧，不支持动态防窥主题配置。",
+                    )
+                }
+                if (parsed != null) return parsed
+                if (resp.isSuccessful) {
+                    PrivacyThemeResultDto(ok = true)
+                } else {
+                    PrivacyThemeResultDto(
+                        ok = false,
+                        error = "HTTP_${resp.code}",
+                        message = extractErrorMessage(bodyStr, resp.code),
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PrivacyThemeResultDto(
+                ok = false,
+                error = "NETWORK_ERROR",
+                message = "更新防窥主题配置失败：${e.message ?: "网络错误"}",
+            )
+        }
+    }
+
+    suspend fun getPrivacySecurity(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+    ): AgentPrivacySecurityResult {
+        return try {
+            val baseUrl = buildBaseUrl(targetHost, agentPort)
+            val path = "/agent/v1/privacy/security"
+            val req = buildSignedRequest(
+                method = "GET",
+                baseUrl = baseUrl,
+                path = path,
+                bodyBytes = ByteArray(0),
+                authKey = agentAuthKey,
+            )
+            clientWithTimeout(DEFAULT_REQUEST_TIMEOUT_SECONDS).newCall(req).awaitResponse().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                val parsed = try {
+                    json.decodeFromString<PrivacySecuritySettingsDto>(bodyStr)
+                } catch (_: Exception) {
+                    null
+                }
+                if (resp.code == 404 || resp.code == 501) {
+                    val msg = parsed?.message ?: "目标节点版本较旧，不支持防窥安全联动设置。"
+                    return AgentPrivacySecurityResult(
+                        ok = false,
+                        settings = (parsed ?: PrivacySecuritySettingsDto()).copy(
+                            supported = false,
+                            error = parsed?.error ?: PrivacyBackgroundConstants.ERROR_UNSUPPORTED_HOST,
+                            message = msg,
+                        ),
+                        error = msg,
+                        unsupported = true,
+                    )
+                }
+                if (!resp.isSuccessful) {
+                    val err = parsed?.message ?: extractErrorMessage(bodyStr, resp.code)
+                    return AgentPrivacySecurityResult(
+                        ok = false,
+                        settings = parsed ?: PrivacySecuritySettingsDto(
+                            supported = false,
+                            error = "HTTP_${resp.code}",
+                            message = err,
+                        ),
+                        error = err,
+                    )
+                }
+                if (parsed != null) {
+                    AgentPrivacySecurityResult(
+                        ok = true,
+                        settings = parsed,
+                        error = if (parsed.supported) null else parsed.message,
+                        unsupported = !parsed.supported,
+                    )
+                } else {
+                    AgentPrivacySecurityResult(ok = false, error = "目标节点返回了无效的防窥安全设置。")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AgentPrivacySecurityResult(ok = false, error = "查询目标节点防窥安全设置失败：${e.message ?: "网络错误"}")
+        }
+    }
+
+    suspend fun setPrivacySecurity(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        request: PrivacySecurityUpdateRequestDto,
+    ): PrivacySecurityResultDto {
+        return try {
+            val baseUrl = buildBaseUrl(targetHost, agentPort)
+            val path = "/agent/v1/privacy/security"
+            val bodyBytes = json.encodeToString(request).toByteArray(Charsets.UTF_8)
+            val req = buildSignedRequest(
+                method = "PUT",
+                baseUrl = baseUrl,
+                path = path,
+                bodyBytes = bodyBytes,
+                authKey = agentAuthKey,
+            )
+            clientWithTimeout(DEFAULT_REQUEST_TIMEOUT_SECONDS).newCall(req).awaitResponse().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                val parsed = try {
+                    json.decodeFromString<PrivacySecurityResultDto>(bodyStr)
+                } catch (_: Exception) {
+                    null
+                }
+                if (resp.code == 404 || resp.code == 501) {
+                    return (parsed ?: PrivacySecurityResultDto(ok = false)).copy(
+                        ok = false,
+                        error = parsed?.error ?: PrivacyBackgroundConstants.ERROR_UNSUPPORTED_HOST,
+                        message = parsed?.message ?: "目标节点版本较旧，不支持防窥安全联动设置。",
+                    )
+                }
+                if (parsed != null) return parsed
+                if (resp.isSuccessful) {
+                    PrivacySecurityResultDto(ok = true)
+                } else {
+                    PrivacySecurityResultDto(
+                        ok = false,
+                        error = "HTTP_${resp.code}",
+                        message = extractErrorMessage(bodyStr, resp.code),
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PrivacySecurityResultDto(
+                ok = false,
+                error = "NETWORK_ERROR",
+                message = "更新防窥安全设置失败：${e.message ?: "网络错误"}",
+            )
+        }
+    }
+
+    /**
+     * Subscribes to the host's HMAC-authenticated SSE stream (`GET /agent/v1/events`) over
+     * the existing 47999/tcp agent peer channel (zero extra EasyTier no_tun ports).
+     * Cancelling the collecting coroutine immediately cancels the underlying OkHttp Call/socket.
+     */
+    fun subscribeEventsFlow(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        connectTimeoutSeconds: Double = DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        readTimeoutMs: Long = DEFAULT_SSE_READ_TIMEOUT_MS,
+    ): Flow<AgentEventStreamItem> = flow {
+        val baseUrl = buildBaseUrl(targetHost, agentPort)
+        val path = "/agent/v1/events"
+        val signed = buildSignedRequest(
+            method = "GET",
+            baseUrl = baseUrl,
+            path = path,
+            bodyBytes = ByteArray(0),
+            authKey = agentAuthKey,
+        )
+        val req = signed.newBuilder()
+            .header("Accept", "text/event-stream")
+            .header("Cache-Control", "no-cache")
+            .build()
+
+        val connectMs = (connectTimeoutSeconds * 1000.0).roundToLong().coerceAtLeast(500L)
+        val sseClient = client.newBuilder()
+            .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+            .writeTimeout(connectMs, TimeUnit.MILLISECONDS)
+            .build()
+
+        val call = sseClient.newCall(req)
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            try {
+                call.cancel()
+            } catch (_: Throwable) {
+            }
+        }
+
+        try {
+            call.awaitResponse().use { resp ->
+                val statusCode = resp.code
+                if (statusCode == 404 || statusCode == 501) {
+                    val rawErr = resp.body?.string().orEmpty()
+                    emit(
+                        AgentEventStreamItem.Unsupported(
+                            statusCode = statusCode,
+                            message = extractErrorMessage(rawErr, statusCode),
+                        ),
+                    )
+                    return@flow
+                }
+                if (!resp.isSuccessful) {
+                    val rawErr = resp.body?.string().orEmpty()
+                    emit(
+                        AgentEventStreamItem.Disconnected(
+                            statusCode = statusCode,
+                            error = extractErrorMessage(rawErr, statusCode),
+                        ),
+                    )
+                    return@flow
+                }
+
+                emit(AgentEventStreamItem.Connected)
+
+                val body = resp.body ?: run {
+                    emit(AgentEventStreamItem.Disconnected(statusCode, "事件流响应体为空。"))
+                    return@flow
+                }
+
+                val parser = AgentSseFrameParser(json)
+                val source = body.source()
+                while (currentCoroutineContext().isActive) {
+                    val line = source.readUtf8Line() ?: break
+                    when (val parsed = parser.feedLine(line)) {
+                        is AgentSseParsedLine.Heartbeat -> emit(AgentEventStreamItem.Heartbeat(parsed.comment))
+                        is AgentSseParsedLine.Event -> emit(AgentEventStreamItem.Event(parsed.envelope))
+                        null -> Unit
+                    }
+                }
+                if (currentCoroutineContext().isActive) {
+                    parser.flushEvent()?.let { emit(AgentEventStreamItem.Event(it.envelope)) }
+                }
+
+                if (currentCoroutineContext().isActive) {
+                    emit(AgentEventStreamItem.Disconnected(statusCode, null))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("SSE subscription cancelled", e)
+            }
+            emit(AgentEventStreamItem.Disconnected(0, "实时事件流连接中断：${e.message ?: "网络错误"}"))
+        } finally {
+            cancelHandle?.dispose()
+            try {
+                call.cancel()
+            } catch (_: Throwable) {
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
     suspend fun executePowerAction(
         targetHost: String,
         agentPort: Int,
@@ -597,6 +1029,7 @@ class AgentPeerClient(
         private const val DEFAULT_REQUEST_TIMEOUT_SECONDS = 8.0
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 8000L
         private const val DEFAULT_UPLOAD_TIMEOUT_SECONDS = 120.0
+        private const val DEFAULT_SSE_READ_TIMEOUT_MS = 45_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaType()
     }

@@ -3,6 +3,7 @@ package com.remotedesk.android.ui.session
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.Surface
 import androidx.activity.compose.BackHandler
@@ -53,6 +54,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -60,21 +62,31 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ContentPasteGo
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardCommandKey
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -83,6 +95,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -131,10 +145,19 @@ import com.remotedesk.android.gamestream.GameStreamClient
 import com.remotedesk.android.gamestream.GameStreamIdentity
 import com.remotedesk.android.gamestream.GameStreamLaunchResult
 import com.remotedesk.android.models.AgentClipboardSetRequestDto
+import com.remotedesk.android.models.PrivacyBackdropMode
+import com.remotedesk.android.models.PrivacyBackgroundConstants
+import com.remotedesk.android.models.PrivacySecurityUpdateRequestDto
+import com.remotedesk.android.models.PrivacyThemeIds
+import com.remotedesk.android.models.PrivacyThemeUpdateRequestDto
+import com.remotedesk.android.models.RecorderConstants
+import com.remotedesk.android.models.RecorderEvent
+import com.remotedesk.android.models.ReplaySettingsPolicy
 import com.remotedesk.android.models.StreamMetrics
 import com.remotedesk.android.models.StreamOptions
 import com.remotedesk.android.models.StreamQualityPreset
 import com.remotedesk.android.models.VideoCodecPreference
+import com.remotedesk.android.network.AgentEventStreamItem
 import com.remotedesk.android.network.AgentPeerClient
 import com.remotedesk.android.network.SyncApiClient
 import com.remotedesk.android.policies.AndroidKeyMapper
@@ -148,9 +171,14 @@ import com.remotedesk.android.policies.MobileCapsuleLayoutPolicy
 import com.remotedesk.android.policies.MobileKeyDescriptor
 import com.remotedesk.android.policies.MobileKeyboardPanelPolicy
 import com.remotedesk.android.policies.MobileKeyboardTab
+import com.remotedesk.android.policies.Privacy2ThemeCatalog
+import com.remotedesk.android.policies.PrivacyAlertSeverity
+import com.remotedesk.android.policies.PrivacyEventSessionGuard
+import com.remotedesk.android.policies.PrivacyIntrusionAlert
 import com.remotedesk.android.policies.RtspUrlRewriter
 import com.remotedesk.android.policies.StreamViewportMapper
 import com.remotedesk.android.security.CryptoHexHelpers
+import com.remotedesk.android.storage.MediaExportStore
 import com.remotedesk.android.streaming.StreamSessionManager
 import com.remotedesk.android.ui.theme.RDCapsuleButton
 import com.remotedesk.android.ui.theme.RDCapsuleTone
@@ -163,6 +191,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -172,6 +201,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -206,6 +236,34 @@ data class RemoteSessionUiState(
     val privacyEnabled: Boolean? = null,
     val privacyBusy: Boolean = false,
     val privacyMessage: String? = null,
+    val activeIntrusionAlert: PrivacyIntrusionAlert? = null,
+    val recentIntrusionAlerts: List<PrivacyIntrusionAlert> = emptyList(),
+    val sseConnected: Boolean = false,
+    val sseSupported: Boolean = true,
+    val privacyThemeSupported: Boolean = true,
+    val privacyThemeLoading: Boolean = false,
+    val privacyThemeSaving: Boolean = false,
+    val privacyThemeStatusMessage: String? = null,
+    val privacyBackdropMode: PrivacyBackdropMode = PrivacyBackdropMode.SolidBlack,
+    val privacyHasCustomMedia: Boolean = false,
+    val privacyThemeId: String = PrivacyThemeIds.CLOCK_BADGE,
+    val privacyThemeTitleDraft: String = "",
+    val privacyThemeSubtitleDraft: String = "",
+    val privacyThemeSubModeDraft: String = "",
+    val privacyCountdownMinutesDraft: Int = PrivacyBackgroundConstants.DEFAULT_COUNTDOWN_MINUTES,
+    val privacySecuritySupported: Boolean = true,
+    val privacySecuritySaving: Boolean = false,
+    val privacyAutoLockOnForceDismiss: Boolean = false,
+    val privacyIntrusionAlertEnabled: Boolean = true,
+    val replayBufferEnabled: Boolean = ReplaySettingsPolicy.DEFAULT_ENABLED,
+    val replayDurationSeconds: Int = ReplaySettingsPolicy.DEFAULT_DURATION_SECONDS,
+    val replayMaxMemoryMb: Int = ReplaySettingsPolicy.DEFAULT_MAX_MEMORY_MB,
+    val replayBufferedMs: Long = 0L,
+    val isRecording: Boolean = false,
+    val recordingDurationMs: Long = 0L,
+    val isRecordingStopping: Boolean = false,
+    val isReplayExporting: Boolean = false,
+    val isScreenshotExporting: Boolean = false,
     val activeSheet: SessionSheetKind? = null,
     val pendingPowerAction: PendingPowerAction? = null,
     val statusDotColor: Color = Color(0xFFFF9F0A),
@@ -239,13 +297,20 @@ class RemoteSessionController(
     initialHudVisible: Boolean,
     autoMatchResolution: Boolean,
     autoSyncClipboard: Boolean,
+    initialReplayEnabled: Boolean = ReplaySettingsPolicy.DEFAULT_ENABLED,
+    initialReplayDurationSeconds: Int = ReplaySettingsPolicy.DEFAULT_DURATION_SECONDS,
+    initialReplayMaxMemoryMb: Int = ReplaySettingsPolicy.DEFAULT_MAX_MEMORY_MB,
     private val onStreamOptionsChanged: (StreamOptions) -> Unit,
     private val onSessionPrefsChanged: (Boolean, Boolean) -> Unit,
+    private val onReplayPrefsChanged: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
     private val onRequestDismiss: () -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val clipboardManager = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     private val sessionId = UUID.randomUUID().toString().replace("-", "").lowercase()
+    private val privacyEventGuard = PrivacyEventSessionGuard(
+        expectedDeviceKey = launch.lockContext?.targetDeviceKey,
+    )
 
     private val peerClient: AgentPeerClient? = if (launch.peerContext != null) AgentPeerClient() else null
     private val syncApiClient: SyncApiClient? = if (
@@ -275,6 +340,9 @@ class RemoteSessionController(
             isHudVisible = initialHudVisible,
             autoMatchResolution = autoMatchResolution,
             clipboardSyncEnabled = autoSyncClipboard,
+            replayBufferEnabled = initialReplayEnabled,
+            replayDurationSeconds = ReplaySettingsPolicy.normalizeDurationSeconds(initialReplayDurationSeconds),
+            replayMaxMemoryMb = ReplaySettingsPolicy.normalizeMaxMemoryMb(initialReplayMaxMemoryMb),
         ),
     )
     val uiState: StateFlow<RemoteSessionUiState> = _uiState.asStateFlow()
@@ -292,9 +360,17 @@ class RemoteSessionController(
     private var firstFrameWatchdogJob: Job? = null
     private var heartbeatJob: Job? = null
     private var clipboardJob: Job? = null
+    private var sseEventsJob: Job? = null
+    private var alertDismissJob: Job? = null
+    private var recordingTimerJob: Job? = null
     private var privacyWrite: Job? = null
     private var needsPrivacyCleanup = false
     private var toastJob: Job? = null
+
+    private var pendingReplayPath: String? = null
+    private var pendingRecordingPath: String? = null
+    private var pendingScreenshotPath: String? = null
+    private var recordingStartedElapsedMs: Long = 0L
 
     private var isClosing = false
     private var displayOverrideApplied = false
@@ -331,6 +407,9 @@ class RemoteSessionController(
 
     fun start() {
         lastLocalClipboardText = readLocalClipboardText()
+        scope.launch(Dispatchers.IO) {
+            MediaExportStore.cleanupStaleTempCaptures(appContext)
+        }
         if (hasPeerChannel && _uiState.value.clipboardSyncEnabled) {
             startClipboardPolling()
         }
@@ -340,7 +419,28 @@ class RemoteSessionController(
     fun startOrReconnect(cancelExisting: Boolean) {
         connectionGeneration += 1
         val gen = connectionGeneration
-        _uiState.update { it.copy(privacyEnabled = null, privacyBusy = false, privacyMessage = null) }
+        privacyEventGuard.onSessionGenerationStarted(gen)
+        sseEventsJob?.cancel()
+        sseEventsJob = null
+        alertDismissJob?.cancel()
+        alertDismissJob = null
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
+        _uiState.update {
+            it.copy(
+                privacyEnabled = null,
+                privacyBusy = false,
+                privacyMessage = null,
+                activeIntrusionAlert = null,
+                sseConnected = false,
+                isRecording = false,
+                recordingDurationMs = 0L,
+                isRecordingStopping = false,
+                isReplayExporting = false,
+                isScreenshotExporting = false,
+                replayBufferedMs = 0L,
+            )
+        }
         connectJob?.cancel()
         cancelWatchdogs()
         firstFrameReceived = false
@@ -374,12 +474,19 @@ class RemoteSessionController(
         cancelWatchdogs()
         clipboardJob?.cancel()
         heartbeatJob?.cancel()
+        sseEventsJob?.cancel()
+        sseEventsJob = null
+        alertDismissJob?.cancel()
+        alertDismissJob = null
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
         toastJob?.cancel()
 
         hostView?.cancelActiveInteraction()
         resetStickyModifiers()
+        val wasRecording = _uiState.value.isRecording || _uiState.value.isRecordingStopping
         val sess = _uiState.value.activeSession
-        _uiState.update { it.copy(activeSession = null) }
+        _uiState.update { it.copy(activeSession = null, sseConnected = false, isRecording = false) }
         hostView?.session = null
 
         val pCtx = launch.peerContext
@@ -404,6 +511,9 @@ class RemoteSessionController(
 
         CoroutineScope(Dispatchers.IO).launch {
             sess?.stop()
+            if (!wasRecording) {
+                sess?.clearRecorderCallback()
+            }
             if (cancelRemote && gClient != null) {
                 gClient.cancelSession(host)
             }
@@ -653,6 +763,17 @@ class RemoteSessionController(
                     _uiState.update {
                         it.copy(statusDotColor = Color(0xFF30D158), showStatusCard = false)
                     }
+                    val currentReplayState = _uiState.value
+                    scope.launch(Dispatchers.IO) {
+                        session.configureReplay(
+                            enabled = currentReplayState.replayBufferEnabled,
+                            durationSec = currentReplayState.replayDurationSeconds,
+                            maxMemoryMb = currentReplayState.replayMaxMemoryMb,
+                        )
+                    }
+                    if (hasPeerChannel) {
+                        startPrivacyEventStream(generation)
+                    }
                     if (needsPrivacyCleanup || _uiState.value.activeSheet == SessionSheetKind.PRIVACY) {
                         refreshPrivacy()
                     }
@@ -660,6 +781,9 @@ class RemoteSessionController(
                     showToast("已连接 · ${_uiState.value.touchMode.displayName}模式 · 拖动悬浮胶囊可切换控制")
                 }
             }
+        }
+        session.onRecorderEvent = { event ->
+            handleRecorderEvent(session, event, generation)
         }
         session.onDisconnected = { code, message ->
             scope.launch {
@@ -760,10 +884,27 @@ class RemoteSessionController(
     private suspend fun cleanupAfterConnectFailure(cancelRemoteStream: Boolean) {
         cancelWatchdogs()
         heartbeatJob?.cancel()
+        sseEventsJob?.cancel()
+        sseEventsJob = null
+        alertDismissJob?.cancel()
+        alertDismissJob = null
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
         resetStickyModifiers()
         val old = _uiState.value.activeSession
         _uiState.update {
-            it.copy(activeSession = null, privacyEnabled = null, privacyBusy = false, privacyMessage = null)
+            it.copy(
+                activeSession = null,
+                privacyEnabled = null,
+                privacyBusy = false,
+                privacyMessage = null,
+                sseConnected = false,
+                isRecording = false,
+                recordingDurationMs = 0L,
+                isRecordingStopping = false,
+                isReplayExporting = false,
+                isScreenshotExporting = false,
+            )
         }
         hostView?.session = null
         if (old != null) {
@@ -956,7 +1097,10 @@ class RemoteSessionController(
             _uiState.update { it.copy(draftOptions = it.currentOptions, activeSheet = kind) }
         } else {
             _uiState.update { it.copy(activeSheet = kind) }
-            if (kind == SessionSheetKind.PRIVACY) refreshPrivacy()
+            if (kind == SessionSheetKind.PRIVACY) {
+                refreshPrivacy()
+                loadPrivacy2Config()
+            }
         }
     }
 
@@ -1063,6 +1207,721 @@ class RemoteSessionController(
             _uiState.update { it.copy(privacyEnabled = enabled, privacyBusy = false, privacyMessage = message) }
         }
         if (target != null) privacyWrite = job
+    }
+
+    // MARK: - Privacy 2.0 SSE Intrusion Alerts & Remote Theme / Security Controls
+
+    private fun startPrivacyEventStream(generation: Int) {
+        val pCtx = launch.peerContext ?: return
+        val pClient = peerClient ?: return
+        sseEventsJob?.cancel()
+        sseEventsJob = scope.launch {
+            var backoffMs = 2_000L
+            while (isActive && !isStale(generation)) {
+                var stopReconnecting = false
+                try {
+                    pClient.subscribeEventsFlow(
+                        targetHost = launch.targetHost,
+                        agentPort = pCtx.agentPort,
+                        agentAuthKey = pCtx.agentAuthKey,
+                    ).collect { item ->
+                        if (isStale(generation)) {
+                            stopReconnecting = true
+                            return@collect
+                        }
+                        when (item) {
+                            AgentEventStreamItem.Connected -> {
+                                backoffMs = 2_000L
+                                _uiState.update { it.copy(sseConnected = true, sseSupported = true) }
+                            }
+                            is AgentEventStreamItem.Heartbeat -> Unit
+                            is AgentEventStreamItem.Event -> {
+                                val evaluation = privacyEventGuard.evaluate(
+                                    eventGeneration = generation,
+                                    isSessionClosing = isClosing,
+                                    hasActiveSession = _uiState.value.activeSession != null,
+                                    envelope = item.envelope,
+                                )
+                                if (!evaluation.accepted) return@collect
+                                if (evaluation.syncedPrivacyEnabled == false) {
+                                    needsPrivacyCleanup = false
+                                } else if (evaluation.syncedPrivacyEnabled == true) {
+                                    needsPrivacyCleanup = true
+                                }
+                                val alert = evaluation.alert
+                                _uiState.update { cur ->
+                                    val updatedHistory = if (alert != null) {
+                                        (listOf(alert) + cur.recentIntrusionAlerts).take(MAX_INTRUSION_HISTORY)
+                                    } else {
+                                        cur.recentIntrusionAlerts
+                                    }
+                                    cur.copy(
+                                        privacyEnabled = evaluation.syncedPrivacyEnabled ?: cur.privacyEnabled,
+                                        privacyMessage = if (alert?.severity == PrivacyAlertSeverity.CRITICAL) {
+                                            alert.title
+                                        } else {
+                                            cur.privacyMessage
+                                        },
+                                        activeIntrusionAlert = alert ?: cur.activeIntrusionAlert,
+                                        recentIntrusionAlerts = updatedHistory,
+                                    )
+                                }
+                                if (alert != null) {
+                                    scheduleIntrusionBannerAutoDismiss(alert)
+                                }
+                            }
+                            is AgentEventStreamItem.Unsupported -> {
+                                stopReconnecting = true
+                                _uiState.update { it.copy(sseConnected = false, sseSupported = false) }
+                            }
+                            is AgentEventStreamItem.Disconnected -> {
+                                _uiState.update { it.copy(sseConnected = false) }
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _uiState.update { it.copy(sseConnected = false) }
+                }
+                if (stopReconnecting || isStale(generation)) break
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2L).coerceAtMost(15_000L)
+            }
+        }
+    }
+
+    private fun scheduleIntrusionBannerAutoDismiss(alert: PrivacyIntrusionAlert) {
+        alertDismissJob?.cancel()
+        val autoHideMs = when (alert.severity) {
+            PrivacyAlertSeverity.WARNING -> 10_000L
+            PrivacyAlertSeverity.CRITICAL -> 25_000L
+        }
+        alertDismissJob = scope.launch {
+            delay(autoHideMs)
+            _uiState.update { cur ->
+                if (cur.activeIntrusionAlert?.id == alert.id) cur.copy(activeIntrusionAlert = null) else cur
+            }
+        }
+    }
+
+    fun dismissIntrusionAlert() {
+        alertDismissJob?.cancel()
+        alertDismissJob = null
+        _uiState.update { it.copy(activeIntrusionAlert = null) }
+    }
+
+    fun loadPrivacy2Config() {
+        val pCtx = launch.peerContext ?: return
+        val pClient = peerClient ?: return
+        val generation = connectionGeneration
+        if (isClosing || _uiState.value.privacyThemeLoading) return
+
+        _uiState.update { it.copy(privacyThemeLoading = true, privacyThemeStatusMessage = null) }
+        scope.launch {
+            val themeDeferred = async(Dispatchers.IO) {
+                pClient.getPrivacyTheme(launch.targetHost, pCtx.agentPort, pCtx.agentAuthKey)
+            }
+            val securityDeferred = async(Dispatchers.IO) {
+                pClient.getPrivacySecurity(launch.targetHost, pCtx.agentPort, pCtx.agentAuthKey)
+            }
+            val themeRes = themeDeferred.await()
+            val secRes = securityDeferred.await()
+            if (isStale(generation)) return@launch
+
+            _uiState.update { cur ->
+                val theme = themeRes.theme
+                val sec = secRes.settings
+                cur.copy(
+                    privacyThemeLoading = false,
+                    privacyThemeSupported = !themeRes.unsupported && (theme?.supported != false),
+                    privacyBackdropMode = theme?.mode ?: cur.privacyBackdropMode,
+                    privacyHasCustomMedia = theme?.hasCustomMedia ?: cur.privacyHasCustomMedia,
+                    privacyThemeId = PrivacyThemeIds.normalizeThemeIdOrDefault(theme?.themeId ?: cur.privacyThemeId),
+                    privacyThemeTitleDraft = theme?.title ?: "",
+                    privacyThemeSubtitleDraft = theme?.subtitle ?: "",
+                    privacyThemeSubModeDraft = theme?.subMode.orEmpty(),
+                    privacyCountdownMinutesDraft = theme?.countdownMinutes?.let {
+                        Privacy2ThemeCatalog.clampCountdownMinutes(it)
+                    } ?: cur.privacyCountdownMinutesDraft,
+                    privacyThemeStatusMessage = when {
+                        themeRes.unsupported -> themeRes.error ?: "目标主机版本较旧，不支持动态伪装皮肤配置。"
+                        !themeRes.ok -> themeRes.error
+                        else -> null
+                    },
+                    privacySecuritySupported = !secRes.unsupported && (sec?.supported != false),
+                    privacyAutoLockOnForceDismiss = sec?.autoLockOnForceDismiss ?: cur.privacyAutoLockOnForceDismiss,
+                    privacyIntrusionAlertEnabled = sec?.intrusionAlertEnabled ?: cur.privacyIntrusionAlertEnabled,
+                )
+            }
+        }
+    }
+
+    fun selectPrivacyBackdropMode(mode: PrivacyBackdropMode) {
+        _uiState.update { it.copy(privacyBackdropMode = mode, privacyThemeStatusMessage = null) }
+    }
+
+    fun selectPrivacyThemeId(themeId: String) {
+        val normalized = PrivacyThemeIds.normalizeThemeIdOrDefault(themeId)
+        val themeOpt = Privacy2ThemeCatalog.findTheme(normalized)
+        _uiState.update { cur ->
+            val currentSub = cur.privacyThemeSubModeDraft
+            val nextSub = if (themeOpt.subModes.any { it.first == currentSub }) {
+                currentSub
+            } else {
+                themeOpt.subModes.firstOrNull()?.first.orEmpty()
+            }
+            cur.copy(
+                privacyBackdropMode = PrivacyBackdropMode.BuiltInTheme,
+                privacyThemeId = normalized,
+                privacyThemeSubModeDraft = nextSub,
+                privacyThemeStatusMessage = null,
+            )
+        }
+    }
+
+    fun setPrivacyThemeTitleDraft(value: String) {
+        _uiState.update {
+            it.copy(privacyThemeTitleDraft = value.take(PrivacyBackgroundConstants.MAX_TITLE_LENGTH))
+        }
+    }
+
+    fun setPrivacyThemeSubtitleDraft(value: String) {
+        _uiState.update {
+            it.copy(privacyThemeSubtitleDraft = value.take(PrivacyBackgroundConstants.MAX_SUBTITLE_LENGTH))
+        }
+    }
+
+    fun setPrivacyThemeSubModeDraft(value: String) {
+        _uiState.update { it.copy(privacyThemeSubModeDraft = value) }
+    }
+
+    fun setPrivacyCountdownMinutesDraft(minutes: Int) {
+        _uiState.update {
+            it.copy(privacyCountdownMinutesDraft = Privacy2ThemeCatalog.clampCountdownMinutes(minutes))
+        }
+    }
+
+    fun applyPrivacyTheme(resetCountdown: Boolean = false) {
+        val pCtx = launch.peerContext ?: return
+        val pClient = peerClient ?: return
+        val generation = connectionGeneration
+        val state = _uiState.value
+        if (isClosing || state.privacyThemeSaving) return
+
+        val isBuiltIn = state.privacyBackdropMode == PrivacyBackdropMode.BuiltInTheme
+        val req = PrivacyThemeUpdateRequestDto(
+            mode = state.privacyBackdropMode,
+            themeId = if (isBuiltIn) state.privacyThemeId else null,
+            title = if (isBuiltIn) Privacy2ThemeCatalog.sanitizeTitle(state.privacyThemeTitleDraft) else null,
+            subtitle = if (isBuiltIn) Privacy2ThemeCatalog.sanitizeSubtitle(state.privacyThemeSubtitleDraft) else null,
+            countdownMinutes = if (isBuiltIn && state.privacyThemeId == PrivacyThemeIds.POMODORO_BOARD) {
+                Privacy2ThemeCatalog.clampCountdownMinutes(state.privacyCountdownMinutesDraft)
+            } else {
+                null
+            },
+            subMode = if (isBuiltIn) state.privacyThemeSubModeDraft.trim() else null,
+            resetCountdown = resetCountdown,
+        )
+
+        _uiState.update { it.copy(privacyThemeSaving = true, privacyThemeStatusMessage = null) }
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                pClient.setPrivacyTheme(launch.targetHost, pCtx.agentPort, pCtx.agentAuthKey, req)
+            }
+            if (isStale(generation)) return@launch
+
+            val updatedTheme = res.theme
+            _uiState.update { cur ->
+                cur.copy(
+                    privacyThemeSaving = false,
+                    privacyBackdropMode = updatedTheme?.mode ?: cur.privacyBackdropMode,
+                    privacyHasCustomMedia = updatedTheme?.hasCustomMedia ?: cur.privacyHasCustomMedia,
+                    privacyThemeId = updatedTheme?.themeId?.let {
+                        PrivacyThemeIds.normalizeThemeIdOrDefault(it)
+                    } ?: cur.privacyThemeId,
+                    privacyThemeTitleDraft = updatedTheme?.title ?: cur.privacyThemeTitleDraft,
+                    privacyThemeSubtitleDraft = updatedTheme?.subtitle ?: cur.privacyThemeSubtitleDraft,
+                    privacyThemeSubModeDraft = updatedTheme?.subMode ?: cur.privacyThemeSubModeDraft,
+                    privacyCountdownMinutesDraft = updatedTheme?.countdownMinutes?.let {
+                        Privacy2ThemeCatalog.clampCountdownMinutes(it)
+                    } ?: cur.privacyCountdownMinutesDraft,
+                    privacyThemeStatusMessage = if (res.ok) {
+                        res.message ?: "已热更新远程防窥伪装配置。"
+                    } else {
+                        res.message ?: "更新防窥主题失败。"
+                    },
+                )
+            }
+            showToast(
+                if (res.ok) {
+                    if (resetCountdown) "已重置远程番茄钟倒计时" else "已更新远程防窥伪装皮肤"
+                } else {
+                    res.message ?: "更新防窥主题失败"
+                },
+            )
+        }
+    }
+
+    fun updatePrivacySecurity(
+        autoLockOnForceDismiss: Boolean? = null,
+        intrusionAlertEnabled: Boolean? = null,
+    ) {
+        val pCtx = launch.peerContext ?: return
+        val pClient = peerClient ?: return
+        val generation = connectionGeneration
+        if (isClosing || _uiState.value.privacySecuritySaving) return
+
+        val req = PrivacySecurityUpdateRequestDto(
+            autoLockOnForceDismiss = autoLockOnForceDismiss,
+            intrusionAlertEnabled = intrusionAlertEnabled,
+        )
+        _uiState.update { it.copy(privacySecuritySaving = true) }
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                pClient.setPrivacySecurity(launch.targetHost, pCtx.agentPort, pCtx.agentAuthKey, req)
+            }
+            if (isStale(generation)) return@launch
+
+            val settings = res.settings
+            _uiState.update { cur ->
+                cur.copy(
+                    privacySecuritySaving = false,
+                    privacyAutoLockOnForceDismiss = settings?.autoLockOnForceDismiss
+                        ?: autoLockOnForceDismiss
+                        ?: cur.privacyAutoLockOnForceDismiss,
+                    privacyIntrusionAlertEnabled = settings?.intrusionAlertEnabled
+                        ?: intrusionAlertEnabled
+                        ?: cur.privacyIntrusionAlertEnabled,
+                    privacyThemeStatusMessage = if (res.ok) cur.privacyThemeStatusMessage else res.message,
+                )
+            }
+            showToast(
+                if (res.ok) {
+                    "已同步远程防窥安全设置"
+                } else {
+                    res.message ?: "更新防窥安全设置失败"
+                },
+            )
+        }
+    }
+
+    // MARK: - Instant Replay, Manual Recording & Original Screenshot
+
+    fun setReplayConfig(enabled: Boolean, durationSeconds: Int = _uiState.value.replayDurationSeconds) {
+        val normDur = ReplaySettingsPolicy.normalizeDurationSeconds(durationSeconds)
+        val maxMem = ReplaySettingsPolicy.normalizeMaxMemoryMb(_uiState.value.replayMaxMemoryMb)
+        _uiState.update {
+            it.copy(
+                replayBufferEnabled = enabled,
+                replayDurationSeconds = normDur,
+                replayMaxMemoryMb = maxMem,
+            )
+        }
+        onReplayPrefsChanged(enabled, normDur, maxMem)
+
+        val session = _uiState.value.activeSession
+        if (session != null) {
+            scope.launch(Dispatchers.IO) {
+                val rc = session.configureReplay(enabled, normDur, maxMem)
+                val buffered = session.refreshRecorderStatus()?.replayBufferedMs ?: 0L
+                withContext(Dispatchers.Main.immediate) {
+                    if (!isClosing) {
+                        _uiState.update { it.copy(replayBufferedMs = buffered) }
+                        if (rc != RecorderConstants.OK) {
+                            showToast(RecorderConstants.describeError(rc))
+                        } else {
+                            showToast(
+                                if (enabled) "即时回放已开启（缓冲 ${normDur}s）" else "即时回放缓冲已关闭",
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            showToast(if (enabled) "即时回放配置已保存（${normDur}s）" else "即时回放缓冲已关闭")
+        }
+    }
+
+    fun saveInstantReplay() {
+        val state = _uiState.value
+        val session = state.activeSession
+        if (session == null || state.showStatusCard) {
+            showToast("请等待串流连接建立后再保存回放")
+            return
+        }
+        if (state.isReplayExporting) {
+            showToast("回放正在导出中，请稍候…")
+            return
+        }
+        if (!state.replayBufferEnabled) {
+            showToast("请先开启即时回放缓冲（30/60/120s）")
+            return
+        }
+
+        val tempFile = MediaExportStore.createTempCaptureFile(appContext, "RemoteDesk_Replay", "mp4")
+        pendingReplayPath = tempFile.absolutePath
+        _uiState.update { it.copy(isReplayExporting = true) }
+        val generation = connectionGeneration
+
+        scope.launch(Dispatchers.IO) {
+            val rc = session.saveReplay(tempFile.absolutePath)
+            if (rc != RecorderConstants.OK) {
+                MediaExportStore.deleteTempCaptureQuietly(tempFile.absolutePath)
+                withContext(Dispatchers.Main.immediate) {
+                    if (!isStale(generation)) {
+                        pendingReplayPath = null
+                        _uiState.update { it.copy(isReplayExporting = false) }
+                        showToast(RecorderConstants.describeError(rc))
+                    }
+                }
+            } else {
+                withContext(Dispatchers.Main.immediate) {
+                    if (!isStale(generation)) {
+                        showToast("正在封装最近 ${state.replayDurationSeconds}s 回放…", durationMs = 2000L)
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleRecording() {
+        val state = _uiState.value
+        if (state.isRecording) {
+            stopManualRecording()
+        } else {
+            startManualRecording()
+        }
+    }
+
+    fun startManualRecording() {
+        val state = _uiState.value
+        val session = state.activeSession
+        if (session == null || state.showStatusCard) {
+            showToast("请等待串流连接建立后再开始录制")
+            return
+        }
+        if (state.isRecording || state.isRecordingStopping) {
+            return
+        }
+
+        val tempFile = MediaExportStore.createTempCaptureFile(appContext, "RemoteDesk_Rec", "mp4")
+        val generation = connectionGeneration
+        scope.launch(Dispatchers.IO) {
+            val rc = session.startRecording(tempFile.absolutePath)
+            withContext(Dispatchers.Main.immediate) {
+                if (isStale(generation)) {
+                    MediaExportStore.deleteTempCaptureQuietly(tempFile.absolutePath)
+                    return@withContext
+                }
+                if (rc == RecorderConstants.OK) {
+                    pendingRecordingPath = tempFile.absolutePath
+                    recordingStartedElapsedMs = SystemClock.elapsedRealtime()
+                    _uiState.update {
+                        it.copy(
+                            isRecording = true,
+                            isRecordingStopping = false,
+                            recordingDurationMs = 0L,
+                        )
+                    }
+                    startRecordingTimer(generation)
+                    showToast("开始录制远程画面（零重编码）")
+                } else {
+                    MediaExportStore.deleteTempCaptureQuietly(tempFile.absolutePath)
+                    showToast(RecorderConstants.describeError(rc))
+                }
+            }
+        }
+    }
+
+    fun stopManualRecording() {
+        val state = _uiState.value
+        val session = state.activeSession ?: return
+        if (!state.isRecording || state.isRecordingStopping) return
+
+        val generation = connectionGeneration
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
+        _uiState.update { it.copy(isRecordingStopping = true) }
+
+        scope.launch(Dispatchers.IO) {
+            val rc = session.stopRecording()
+            if (rc != RecorderConstants.OK) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (!isStale(generation)) {
+                        _uiState.update {
+                            it.copy(
+                                isRecording = false,
+                                isRecordingStopping = false,
+                                recordingDurationMs = 0L,
+                            )
+                        }
+                        showToast(RecorderConstants.describeError(rc))
+                    }
+                }
+            } else {
+                withContext(Dispatchers.Main.immediate) {
+                    if (!isStale(generation)) {
+                        showToast("正在封装录制 MP4 并写入相册…", durationMs = 2500L)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startRecordingTimer(generation: Int) {
+        recordingTimerJob?.cancel()
+        recordingTimerJob = scope.launch {
+            while (isActive && !isStale(generation) && _uiState.value.isRecording) {
+                val nativeStatus = withContext(Dispatchers.IO) {
+                    _uiState.value.activeSession?.refreshRecorderStatus()
+                }
+                val elapsed = (SystemClock.elapsedRealtime() - recordingStartedElapsedMs).coerceAtLeast(0L)
+                val displayMs = nativeStatus?.recordingDurationMs?.takeIf { it > 0L } ?: elapsed
+                _uiState.update {
+                    it.copy(
+                        recordingDurationMs = displayMs,
+                        replayBufferedMs = nativeStatus?.replayBufferedMs ?: it.replayBufferedMs,
+                    )
+                }
+                delay(500L)
+            }
+        }
+    }
+
+    fun captureOriginalScreenshot() {
+        val state = _uiState.value
+        val session = state.activeSession
+        if (session == null || state.showStatusCard) {
+            showToast("请等待串流画面就绪后再截图")
+            return
+        }
+        if (state.isScreenshotExporting) {
+            showToast("正在保存上一张截图，请稍候…")
+            return
+        }
+
+        val tempFile = MediaExportStore.createTempCaptureFile(appContext, "RemoteDesk_Shot", "png")
+        pendingScreenshotPath = tempFile.absolutePath
+        _uiState.update { it.copy(isScreenshotExporting = true) }
+        val generation = connectionGeneration
+
+        scope.launch(Dispatchers.IO) {
+            val rc = session.captureScreenshot(tempFile.absolutePath)
+            if (rc == RecorderConstants.OK) {
+                return@launch
+            }
+            if (rc == RecorderConstants.ERR_NO_FRAME) {
+                fallbackCaptureSurfaceScreenshot(tempFile, generation)
+            } else {
+                MediaExportStore.deleteTempCaptureQuietly(tempFile.absolutePath)
+                withContext(Dispatchers.Main.immediate) {
+                    if (!isStale(generation)) {
+                        pendingScreenshotPath = null
+                        _uiState.update { it.copy(isScreenshotExporting = false) }
+                        showToast(RecorderConstants.describeError(rc))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun fallbackCaptureSurfaceScreenshot(tempFile: File, generation: Int) {
+        scope.launch {
+            val surfaceView = hostView?.surfaceView
+            if (surfaceView == null || isStale(generation)) {
+                MediaExportStore.deleteTempCaptureQuietly(tempFile.absolutePath)
+                if (!isStale(generation)) {
+                    pendingScreenshotPath = null
+                    _uiState.update { it.copy(isScreenshotExporting = false) }
+                    showToast("当前串流画面不可用，无法截图。")
+                }
+                return@launch
+            }
+            val metrics = _uiState.value.latestMetrics
+            val opts = _uiState.value.currentOptions
+            val targetW = if (metrics.videoWidth > 0) metrics.videoWidth else opts.width
+            val targetH = if (metrics.videoHeight > 0) metrics.videoHeight else opts.height
+
+            val captureRes = MediaExportStore.captureSurfaceViewToPng(
+                surfaceView = surfaceView,
+                targetWidth = targetW,
+                targetHeight = targetH,
+                outputFile = tempFile,
+            )
+            if (captureRes.isFailure) {
+                MediaExportStore.deleteTempCaptureQuietly(tempFile.absolutePath)
+                if (!isStale(generation)) {
+                    pendingScreenshotPath = null
+                    _uiState.update { it.copy(isScreenshotExporting = false) }
+                    showToast(captureRes.exceptionOrNull()?.message ?: "原画截图失败。")
+                }
+                return@launch
+            }
+
+            val exportRes = MediaExportStore.exportScreenshotPngToGallery(
+                context = appContext,
+                tempFile = tempFile,
+                deleteTempOnFinish = true,
+            )
+            if (!isStale(generation)) {
+                pendingScreenshotPath = null
+                _uiState.update { it.copy(isScreenshotExporting = false) }
+                if (exportRes.ok) {
+                    val sizeText = MediaExportStore.formatByteSize(exportRes.sizeBytes)
+                    showToast("原画截图已保存至 ${exportRes.relativePath}（$sizeText）", durationMs = 4000L)
+                } else {
+                    showToast(exportRes.error ?: "导出原画截图失败。")
+                }
+            }
+        }
+    }
+
+    private fun handleRecorderEvent(session: StreamSessionManager, event: RecorderEvent, generation: Int) {
+        // Finalized recordings emitted during teardown should still be persisted to MediaStore.
+        if (isClosing) {
+            if (event.eventType == RecorderConstants.EVENT_RECORDING_STOPPED &&
+                event.isSuccess &&
+                event.outputPath.isNotBlank()
+            ) {
+                val outFile = File(event.outputPath)
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        MediaExportStore.exportVideoMp4ToGallery(
+                            context = appContext,
+                            tempFile = outFile,
+                            deleteTempOnFinish = true,
+                        )
+                    } finally {
+                        session.clearRecorderCallback()
+                    }
+                }
+            } else {
+                if (event.outputPath.isNotBlank()) {
+                    MediaExportStore.deleteTempCaptureQuietly(event.outputPath)
+                }
+                CoroutineScope(Dispatchers.IO).launch {
+                    session.clearRecorderCallback()
+                }
+            }
+            return
+        }
+
+        scope.launch {
+            if (isStale(generation)) {
+                if (event.outputPath.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        MediaExportStore.deleteTempCaptureQuietly(event.outputPath)
+                    }
+                }
+                return@launch
+            }
+
+            when (event.eventType) {
+                RecorderConstants.EVENT_REPLAY_SAVED -> {
+                    val exportRes = MediaExportStore.exportVideoMp4ToGallery(
+                        context = appContext,
+                        tempFile = File(event.outputPath),
+                        deleteTempOnFinish = true,
+                    )
+                    if (pendingReplayPath == event.outputPath) pendingReplayPath = null
+                    _uiState.update { it.copy(isReplayExporting = false) }
+                    if (exportRes.ok) {
+                        val sizeText = MediaExportStore.formatByteSize(exportRes.sizeBytes)
+                        val durText = MediaExportStore.formatDurationClock(event.durationMs)
+                        showToast("回放已保存至 ${exportRes.relativePath}（$durText · $sizeText）", durationMs = 4500L)
+                    } else {
+                        showToast(exportRes.error ?: "保存回放到相册失败。")
+                    }
+                }
+
+                RecorderConstants.EVENT_RECORDING_STOPPED -> {
+                    recordingTimerJob?.cancel()
+                    recordingTimerJob = null
+                    val exportRes = MediaExportStore.exportVideoMp4ToGallery(
+                        context = appContext,
+                        tempFile = File(event.outputPath),
+                        deleteTempOnFinish = true,
+                    )
+                    if (pendingRecordingPath == event.outputPath) pendingRecordingPath = null
+                    _uiState.update {
+                        it.copy(
+                            isRecording = false,
+                            isRecordingStopping = false,
+                            recordingDurationMs = 0L,
+                        )
+                    }
+                    if (exportRes.ok) {
+                        val sizeText = MediaExportStore.formatByteSize(exportRes.sizeBytes)
+                        val durText = MediaExportStore.formatDurationClock(event.durationMs)
+                        showToast("录制已保存至 ${exportRes.relativePath}（$durText · $sizeText）", durationMs = 4500L)
+                    } else {
+                        showToast(exportRes.error ?: "保存录制视频到相册失败。")
+                    }
+                }
+
+                RecorderConstants.EVENT_SCREENSHOT_SAVED -> {
+                    val exportRes = MediaExportStore.exportScreenshotPngToGallery(
+                        context = appContext,
+                        tempFile = File(event.outputPath),
+                        deleteTempOnFinish = true,
+                    )
+                    if (pendingScreenshotPath == event.outputPath) pendingScreenshotPath = null
+                    _uiState.update { it.copy(isScreenshotExporting = false) }
+                    if (exportRes.ok) {
+                        val sizeText = MediaExportStore.formatByteSize(exportRes.sizeBytes)
+                        showToast("原画截图已保存至 ${exportRes.relativePath}（$sizeText）", durationMs = 4000L)
+                    } else {
+                        showToast(exportRes.error ?: "保存截图到相册失败。")
+                    }
+                }
+
+                RecorderConstants.EVENT_ERROR -> {
+                    if (event.outputPath.isNotBlank() &&
+                        event.outputPath == pendingScreenshotPath &&
+                        event.errorCode == RecorderConstants.ERR_NO_FRAME
+                    ) {
+                        fallbackCaptureSurfaceScreenshot(File(event.outputPath), generation)
+                        return@launch
+                    }
+
+                    if (event.outputPath.isNotBlank()) {
+                        withContext(Dispatchers.IO) {
+                            MediaExportStore.deleteTempCaptureQuietly(event.outputPath)
+                        }
+                    }
+
+                    when (event.outputPath) {
+                        pendingReplayPath -> {
+                            pendingReplayPath = null
+                            _uiState.update { it.copy(isReplayExporting = false) }
+                        }
+                        pendingRecordingPath -> {
+                            pendingRecordingPath = null
+                            recordingTimerJob?.cancel()
+                            recordingTimerJob = null
+                            _uiState.update {
+                                it.copy(isRecording = false, isRecordingStopping = false, recordingDurationMs = 0L)
+                            }
+                        }
+                        pendingScreenshotPath -> {
+                            pendingScreenshotPath = null
+                            _uiState.update { it.copy(isScreenshotExporting = false) }
+                        }
+                        else -> {
+                            _uiState.update {
+                                it.copy(
+                                    isReplayExporting = false,
+                                    isRecordingStopping = false,
+                                    isScreenshotExporting = false,
+                                )
+                            }
+                        }
+                    }
+                    showToast(RecorderConstants.describeError(event.errorCode, event.message), durationMs = 4000L)
+                }
+            }
+        }
     }
 
     fun requestPowerAction(action: String, label: String) {
@@ -1399,11 +2258,16 @@ class RemoteSessionController(
     }
 
     fun handleHardwareKeyEvent(event: KeyEvent): Boolean {
+        val s = _uiState.value
+        if (s.activeSheet != null || s.pendingPowerAction != null) {
+            return false
+        }
         return hostView?.handleHardwareKeyEvent(event) ?: false
     }
 
     companion object {
         private const val MAX_CLIPBOARD_LENGTH = 1_000_000
+        private const val MAX_INTRUSION_HISTORY = 5
     }
 }
 
@@ -1417,11 +2281,15 @@ fun RemoteSessionScreen(
     isPortraitSessionMode: Boolean,
     autoMatchResolution: Boolean,
     autoSyncClipboard: Boolean,
+    initialReplayEnabled: Boolean = ReplaySettingsPolicy.DEFAULT_ENABLED,
+    initialReplayDurationSeconds: Int = ReplaySettingsPolicy.DEFAULT_DURATION_SECONDS,
+    initialReplayMaxMemoryMb: Int = ReplaySettingsPolicy.DEFAULT_MAX_MEMORY_MB,
     initialCapsuleDockState: CapsuleDockState = CapsuleDockState.Default,
     onCapsuleDockStateChanged: (CapsuleDockState) -> Unit = {},
     onTogglePortraitMode: () -> Unit,
     onStreamOptionsChanged: (StreamOptions) -> Unit,
     onSessionPrefsChanged: (Boolean, Boolean) -> Unit,
+    onReplayPrefsChanged: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
     onRegisterKeyForwarder: (((KeyEvent) -> Boolean)?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1435,8 +2303,12 @@ fun RemoteSessionScreen(
             initialHudVisible = initialHudVisible,
             autoMatchResolution = autoMatchResolution,
             autoSyncClipboard = autoSyncClipboard,
+            initialReplayEnabled = initialReplayEnabled,
+            initialReplayDurationSeconds = initialReplayDurationSeconds,
+            initialReplayMaxMemoryMb = initialReplayMaxMemoryMb,
             onStreamOptionsChanged = onStreamOptionsChanged,
             onSessionPrefsChanged = onSessionPrefsChanged,
+            onReplayPrefsChanged = onReplayPrefsChanged,
             onRequestDismiss = onDismiss,
         )
     }
@@ -1581,6 +2453,27 @@ fun RemoteSessionScreen(
             }
         }
 
+        AnimatedVisibility(
+            visible = state.activeIntrusionAlert != null,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .safeDrawingPadding()
+                .padding(top = 42.dp, start = 14.dp, end = 14.dp),
+        ) {
+            state.activeIntrusionAlert?.let { alert ->
+                IntrusionAlertBanner(
+                    alert = alert,
+                    onOpenPrivacy = {
+                        controller.dismissIntrusionAlert()
+                        controller.openSheet(SessionSheetKind.PRIVACY)
+                    },
+                    onDismiss = { controller.dismissIntrusionAlert() },
+                )
+            }
+        }
+
         val isLandscapeLayout = maxWidth > maxHeight
         val shortcutPanelMaxHeight = if (isLandscapeLayout) {
             (maxHeight * 0.50f).coerceIn(176.dp, 260.dp)
@@ -1711,6 +2604,7 @@ fun RemoteSessionScreen(
         SessionSheetKind.PRIVACY -> {
             ModalBottomSheet(
                 onDismissRequest = { controller.closeSheet() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 containerColor = Color(0xFF1C1C1E),
                 contentColor = Color(0xFFF5F5F7),
             ) {
@@ -1793,7 +2687,7 @@ private fun FloatingDynamicCapsule(
     val density = LocalDensity.current
     val densityPx = density.density
     val scope = rememberCoroutineScope()
-    val hasRtt = state.latestMetrics.rttMs > 0
+    val hasRtt = state.latestMetrics.rttMs > 0 || state.isRecording
     val visualState = if (isIdle && !isDragging && !isExpanded) {
         CapsuleVisualState.IDLE
     } else {
@@ -2190,8 +3084,10 @@ private fun FloatingDynamicCapsule(
                     CollapsedCapsuleContent(
                         edge = dockState.edge,
                         visualState = visualState,
-                        statusDotColor = state.statusDotColor,
+                        statusDotColor = if (state.isRecording) Color(0xFFFF453A) else state.statusDotColor,
                         rttMs = state.latestMetrics.rttMs,
+                        isRecording = state.isRecording,
+                        recordingDurationMs = state.recordingDurationMs,
                     )
                 }
             }
@@ -2205,6 +3101,8 @@ private fun CollapsedCapsuleContent(
     visualState: CapsuleVisualState,
     statusDotColor: Color,
     rttMs: Int,
+    isRecording: Boolean = false,
+    recordingDurationMs: Long = 0L,
 ) {
     Crossfade(
         targetState = visualState,
@@ -2223,7 +3121,7 @@ private fun CollapsedCapsuleContent(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(5.dp)
+                                .size(if (isRecording) 6.dp else 5.dp)
                                 .clip(CircleShape)
                                 .background(statusDotColor),
                         )
@@ -2232,7 +3130,10 @@ private fun CollapsedCapsuleContent(
                                 .width(20.dp)
                                 .height(2.5.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.65f)),
+                                .background(
+                                    if (isRecording) Color(0xFFFF453A).copy(alpha = 0.85f)
+                                    else Color.White.copy(alpha = 0.65f),
+                                ),
                         )
                     }
                 } else {
@@ -2242,7 +3143,7 @@ private fun CollapsedCapsuleContent(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(5.dp)
+                                .size(if (isRecording) 6.dp else 5.dp)
                                 .clip(CircleShape)
                                 .background(statusDotColor),
                         )
@@ -2251,7 +3152,10 @@ private fun CollapsedCapsuleContent(
                                 .width(2.5.dp)
                                 .height(20.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.65f)),
+                                .background(
+                                    if (isRecording) Color(0xFFFF453A).copy(alpha = 0.85f)
+                                    else Color.White.copy(alpha = 0.65f),
+                                ),
                         )
                     }
                 }
@@ -2268,7 +3172,17 @@ private fun CollapsedCapsuleContent(
                                 .clip(CircleShape)
                                 .background(statusDotColor),
                         )
-                        if (rttMs > 0) {
+                        if (isRecording) {
+                            Text(
+                                text = MediaExportStore.formatDurationClock(recordingDurationMs),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFFFF6961),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        } else if (rttMs > 0) {
                             Text(
                                 text = "${rttMs}ms",
                                 fontSize = 11.sp,
@@ -2300,7 +3214,18 @@ private fun CollapsedCapsuleContent(
                                 .clip(CircleShape)
                                 .background(statusDotColor),
                         )
-                        if (rttMs > 0) {
+                        if (isRecording) {
+                            Text(
+                                text = "REC",
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFFFF6961),
+                                lineHeight = 10.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        } else if (rttMs > 0) {
                             Text(
                                 text = "$rttMs",
                                 fontSize = 10.sp,
@@ -2350,6 +3275,7 @@ private fun ExpandedCapsulePanel(
     modifier: Modifier = Modifier,
 ) {
     var powerMenuExpanded by remember { mutableStateOf(false) }
+    var replayMenuExpanded by remember { mutableStateOf(false) }
 
     val collapseIcon = when (mode) {
         ExpandedPanelLayoutMode.HORIZONTAL_TOP -> Icons.Rounded.ExpandLess
@@ -2451,6 +3377,8 @@ private fun ExpandedCapsulePanel(
                     isPortraitSessionMode = isPortraitSessionMode,
                     powerMenuExpanded = powerMenuExpanded,
                     onPowerMenuExpandedChange = { powerMenuExpanded = it },
+                    replayMenuExpanded = replayMenuExpanded,
+                    onReplayMenuExpandedChange = { replayMenuExpanded = it },
                     onTogglePortraitMode = onTogglePortraitMode,
                     onCollapse = onCollapse,
                 )
@@ -2461,6 +3389,8 @@ private fun ExpandedCapsulePanel(
                     isPortraitSessionMode = isPortraitSessionMode,
                     powerMenuExpanded = powerMenuExpanded,
                     onPowerMenuExpandedChange = { powerMenuExpanded = it },
+                    replayMenuExpanded = replayMenuExpanded,
+                    onReplayMenuExpandedChange = { replayMenuExpanded = it },
                     onTogglePortraitMode = onTogglePortraitMode,
                     onCollapse = onCollapse,
                 )
@@ -2476,6 +3406,8 @@ private fun ExpandedHorizontalActionRows(
     isPortraitSessionMode: Boolean,
     powerMenuExpanded: Boolean,
     onPowerMenuExpandedChange: (Boolean) -> Unit,
+    replayMenuExpanded: Boolean,
+    onReplayMenuExpandedChange: (Boolean) -> Unit,
     onTogglePortraitMode: () -> Unit,
     onCollapse: () -> Unit,
 ) {
@@ -2617,6 +3549,88 @@ private fun ExpandedHorizontalActionRows(
             Text("断开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
+
+    // Row 3: Original Screenshot, Instant Replay (30/60/120s), Manual MP4 Recording
+    val streamConnected = state.activeSession != null && !state.showStatusCard
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        RDCapsuleButton(
+            onClick = {
+                controller.captureOriginalScreenshot()
+                onCollapse()
+            },
+            enabled = streamConnected && !state.isScreenshotExporting,
+        ) {
+            Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text(
+                text = if (state.isScreenshotExporting) "截图中…" else "原画截图",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        Box {
+            RDCapsuleButton(
+                onClick = { onReplayMenuExpandedChange(true) },
+                enabled = streamConnected && !state.isReplayExporting,
+                tone = if (state.replayBufferEnabled) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+            ) {
+                Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(14.dp))
+                Text(
+                    text = when {
+                        state.isReplayExporting -> "保存回放中…"
+                        state.replayBufferEnabled -> "保存回放 ${state.replayDurationSeconds}s"
+                        else -> "即时回放"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            ReplayDropdownMenu(
+                expanded = replayMenuExpanded,
+                onDismissRequest = { onReplayMenuExpandedChange(false) },
+                state = state,
+                controller = controller,
+            )
+        }
+
+        RDCapsuleButton(
+            onClick = { controller.toggleRecording() },
+            enabled = streamConnected && !state.isRecordingStopping,
+            tone = if (state.isRecording) RDCapsuleTone.DANGER else RDCapsuleTone.NORMAL,
+        ) {
+            if (state.isRecording) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color.White),
+                )
+                Text(
+                    text = if (state.isRecordingStopping) {
+                        "保存中…"
+                    } else {
+                        "停止 ${MediaExportStore.formatDurationClock(state.recordingDurationMs)}"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.FiberManualRecord,
+                    contentDescription = null,
+                    tint = Color(0xFFFF453A),
+                    modifier = Modifier.size(14.dp),
+                )
+                Text("开始录制", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
 }
 
 @Composable
@@ -2626,6 +3640,8 @@ private fun ExpandedSideDrawerGrid(
     isPortraitSessionMode: Boolean,
     powerMenuExpanded: Boolean,
     onPowerMenuExpandedChange: (Boolean) -> Unit,
+    replayMenuExpanded: Boolean,
+    onReplayMenuExpandedChange: (Boolean) -> Unit,
     onTogglePortraitMode: () -> Unit,
     onCollapse: () -> Unit,
 ) {
@@ -2809,7 +3825,99 @@ private fun ExpandedSideDrawerGrid(
             }
         }
 
-        // Row 6 (+ Row 7 if Zoom Reset is shown): Zoom Reset, Help, Disconnect
+        // Row 6: Screenshot | Instant Replay (30/60/120s)
+        val streamConnected = state.activeSession != null && !state.showStatusCard
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RDCapsuleButton(
+                onClick = {
+                    controller.captureOriginalScreenshot()
+                    onCollapse()
+                },
+                enabled = streamConnected && !state.isScreenshotExporting,
+                contentPadding = drawerButtonPadding,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(14.dp))
+                Text(
+                    text = if (state.isScreenshotExporting) "截图中…" else "原画截图",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                RDCapsuleButton(
+                    onClick = { onReplayMenuExpandedChange(true) },
+                    enabled = streamConnected && !state.isReplayExporting,
+                    tone = if (state.replayBufferEnabled) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                    contentPadding = drawerButtonPadding,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = when {
+                            state.isReplayExporting -> "导出中…"
+                            state.replayBufferEnabled -> "回放 ${state.replayDurationSeconds}s"
+                            else -> "即时回放"
+                        },
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                ReplayDropdownMenu(
+                    expanded = replayMenuExpanded,
+                    onDismissRequest = { onReplayMenuExpandedChange(false) },
+                    state = state,
+                    controller = controller,
+                )
+            }
+        }
+
+        // Row 7: Manual MP4 Recording (full width with live red dot timer)
+        RDCapsuleButton(
+            onClick = { controller.toggleRecording() },
+            enabled = streamConnected && !state.isRecordingStopping,
+            tone = if (state.isRecording) RDCapsuleTone.DANGER else RDCapsuleTone.NORMAL,
+            contentPadding = drawerButtonPadding,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (state.isRecording) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color.White),
+                )
+                Text(
+                    text = if (state.isRecordingStopping) {
+                        "正在保存录制 MP4…"
+                    } else {
+                        "停止录制 · ${MediaExportStore.formatDurationClock(state.recordingDurationMs)}"
+                    },
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.FiberManualRecord,
+                    contentDescription = null,
+                    tint = Color(0xFFFF453A),
+                    modifier = Modifier.size(14.dp),
+                )
+                Text("开始录制 (MP4)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+
+        // Row 8 (+ Row 9 if Zoom Reset is shown): Zoom Reset, Help, Disconnect
         if (state.currentZoomScale > 1.03f) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2912,6 +4020,150 @@ private fun PowerDropdownMenu(
                 controller.requestPowerAction("shutdown", "关闭远程电脑")
             },
         )
+    }
+}
+
+@Composable
+private fun ReplayDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    state: RemoteSessionUiState,
+    controller: RemoteSessionController,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = Modifier.background(Color(0xFF242426)),
+    ) {
+        if (state.replayBufferEnabled) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "立即保存回放（最近 ${state.replayDurationSeconds}s）",
+                        color = Color(0xFF4DA3FF),
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Replay, contentDescription = null, tint = Color(0xFF4DA3FF))
+                },
+                onClick = {
+                    onDismissRequest()
+                    controller.saveInstantReplay()
+                },
+            )
+            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+        }
+
+        for (seconds in ReplaySettingsPolicy.SUPPORTED_DURATIONS) {
+            val selected = state.replayBufferEnabled && state.replayDurationSeconds == seconds
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = if (state.replayBufferEnabled) {
+                            "回放时长：${seconds} 秒"
+                        } else {
+                            "开启即时回放（${seconds} 秒）"
+                        },
+                        color = if (selected) Color(0xFF4DA3FF) else Color(0xFFF5F5F7),
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                },
+                trailingIcon = if (selected) {
+                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = Color(0xFF4DA3FF), modifier = Modifier.size(16.dp)) }
+                } else {
+                    null
+                },
+                onClick = {
+                    onDismissRequest()
+                    controller.setReplayConfig(enabled = true, durationSeconds = seconds)
+                },
+            )
+        }
+
+        if (state.replayBufferEnabled) {
+            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+            DropdownMenuItem(
+                text = { Text("关闭回放缓冲", color = Color(0xFFFF9F0A)) },
+                leadingIcon = {
+                    Icon(Icons.Rounded.StopCircle, contentDescription = null, tint = Color(0xFFFF9F0A))
+                },
+                onClick = {
+                    onDismissRequest()
+                    controller.setReplayConfig(enabled = false)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun IntrusionAlertBanner(
+    alert: PrivacyIntrusionAlert,
+    onOpenPrivacy: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val isCritical = alert.severity == PrivacyAlertSeverity.CRITICAL
+    val bgColor = if (isCritical) Color(0xFF3A1014).copy(alpha = 0.96f) else Color(0xFF2D1E08).copy(alpha = 0.95f)
+    val borderColor = if (isCritical) Color(0xFFFF453A) else Color(0xFFFF9F0A)
+    val accentColor = if (isCritical) Color(0xFFFF6961) else Color(0xFFFFB340)
+
+    Surface(
+        modifier = Modifier.widthIn(max = 520.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = bgColor,
+        border = BorderStroke(1.25.dp, borderColor),
+        shadowElevation = 10.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = if (isCritical) Icons.Rounded.GppBad else Icons.Rounded.Warning,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(22.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = alert.title,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF5F5F7),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = alert.detail,
+                    fontSize = 11.5.sp,
+                    color = Color(0xFFD1D1D6),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                RDCapsuleButton(
+                    onClick = onOpenPrivacy,
+                    tone = if (isCritical) RDCapsuleTone.DANGER else RDCapsuleTone.WARNING,
+                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
+                ) {
+                    Text("防窥", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+                RDCapsuleButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭告警", modifier = Modifier.size(14.dp))
+                }
+            }
+        }
     }
 }
 
@@ -3975,33 +5227,401 @@ private fun PrivacySheetContent(state: RemoteSessionUiState, controller: RemoteS
         state.privacyEnabled == false -> "已关闭"
         else -> "待确认"
     }
+    val selectedThemeOption = Privacy2ThemeCatalog.findTheme(state.privacyThemeId)
+
     Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("电脑防窥", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("防窥 2.0 与动态伪装", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF5F5F7))
+            if (controller.hasPeerChannel) {
+                val sseBadgeText = when {
+                    !state.sseSupported -> "旧版主机（轮询）"
+                    state.sseConnected -> "实时预警在线"
+                    else -> "预警通道重连中"
+                }
+                val sseBadgeColor = when {
+                    !state.sseSupported -> Color(0xFF98989D)
+                    state.sseConnected -> Color(0xFF30D158)
+                    else -> Color(0xFFFF9F0A)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(sseBadgeColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = sseBadgeText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = sseBadgeColor,
+                    )
+                }
+            }
+        }
+
         if (!controller.hasPeerChannel) {
-            Text("此连接没有设备控制通道。请从同一账号的同步设备列表发起远控。")
+            Text(
+                text = "此连接没有设备控制通道。请从同一账号的同步设备列表发起远控。",
+                fontSize = 13.5.sp,
+                color = Color(0xFFD1D1D6),
+            )
+            Spacer(Modifier.height(12.dp))
             return@Column
         }
-        Text("开启后，电脑的物理屏幕会变黑，手机仍可查看和操作桌面。", fontSize = 14.sp)
+
+        Text(
+            text = "开启后，被控电脑物理屏幕立即切换为防窥遮罩或动态伪装画面，手机仍可正常查看与操作桌面。本地可随时按 Ctrl+Alt+End 紧急解除。",
+            fontSize = 13.sp,
+            color = Color(0xFF98989D),
+        )
+
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("防窥状态 · $status", modifier = Modifier.weight(1f))
-            TextButton(onClick = controller::refreshPrivacy, enabled = ready) { Text("刷新") }
+            Text(
+                text = "防窥状态 · $status",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (state.privacyEnabled == true) Color(0xFFFFB340) else Color(0xFFF5F5F7),
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = controller::refreshPrivacy, enabled = ready) {
+                Text("刷新", color = Color(0xFF4DA3FF))
+            }
         }
-        state.privacyMessage?.let { Text(it, color = Color(0xFFFFB340), fontSize = 14.sp) }
+        state.privacyMessage?.let {
+            Text(it, color = Color(0xFFFFB340), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for (target in listOf(true, false)) {
                 RDCapsuleButton(
                     onClick = { controller.setPrivacyScreen(target) },
                     enabled = ready && state.privacyEnabled != target,
+                    tone = if (target && state.privacyEnabled == true) RDCapsuleTone.WARNING else RDCapsuleTone.NORMAL,
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 12.dp),
+                    contentPadding = PaddingValues(vertical = 11.dp),
                 ) {
-                    Text(if (target) "开启防窥" else "关闭防窥", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                    Text(
+                        text = if (target) "开启防窥" else "关闭防窥",
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+
+        // Dynamic Decoy Theme Section (Privacy 2.0)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("远程伪装皮肤热切换", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF5F5F7))
+            if (state.privacyThemeLoading) {
+                Text("同步中…", fontSize = 11.5.sp, color = Color(0xFF98989D))
+            }
+        }
+
+        if (!state.privacyThemeSupported) {
+            Text(
+                text = state.privacyThemeStatusMessage ?: "目标主机版本较旧，暂不支持动态防窥伪装皮肤。",
+                fontSize = 12.5.sp,
+                color = Color(0xFF98989D),
+            )
+        } else {
+            // Backdrop mode chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RDCapsuleButton(
+                    onClick = { controller.selectPrivacyBackdropMode(PrivacyBackdropMode.SolidBlack) },
+                    tone = if (state.privacyBackdropMode == PrivacyBackdropMode.SolidBlack) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                ) { Text("纯黑遮罩", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+
+                RDCapsuleButton(
+                    onClick = { controller.selectPrivacyBackdropMode(PrivacyBackdropMode.BuiltInTheme) },
+                    tone = if (state.privacyBackdropMode == PrivacyBackdropMode.BuiltInTheme) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                ) { Text("动态伪装皮肤", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+
+                if (state.privacyHasCustomMedia) {
+                    RDCapsuleButton(
+                        onClick = { controller.selectPrivacyBackdropMode(PrivacyBackdropMode.CustomMedia) },
+                        tone = if (state.privacyBackdropMode == PrivacyBackdropMode.CustomMedia) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                    ) { Text("自定义图/GIF", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+
+            if (state.privacyBackdropMode == PrivacyBackdropMode.BuiltInTheme) {
+                // 2x2 grid of the 4 native decoy themes
+                val themeRows = Privacy2ThemeCatalog.themes.chunked(2)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (row in themeRows) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (theme in row) {
+                                val selected = state.privacyThemeId == theme.themeId
+                                val icon = when (theme.themeId) {
+                                    PrivacyThemeIds.CLOCK_BADGE -> Icons.Rounded.Schedule
+                                    PrivacyThemeIds.SYSTEM_UPDATE -> Icons.Rounded.SystemUpdate
+                                    PrivacyThemeIds.GEEK_TERMINAL -> Icons.Rounded.Terminal
+                                    else -> Icons.Rounded.Timer
+                                }
+                                Surface(
+                                    onClick = { controller.selectPrivacyThemeId(theme.themeId) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) Color(0xFF0A84FF).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) Color(0xFF4DA3FF) else Color.White.copy(alpha = 0.14f),
+                                    ),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = null,
+                                                tint = if (selected) Color(0xFF66B2FF) else Color(0xFFD1D1D6),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = theme.displayName,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFFF5F5F7),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = theme.shortDesc,
+                                            fontSize = 10.5.sp,
+                                            color = Color(0xFF98989D),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Sub-mode selector chips
+                if (selectedThemeOption.subModes.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (state.privacyThemeId == PrivacyThemeIds.POMODORO_BOARD) "状态标签" else "显示风格",
+                            fontSize = 12.sp,
+                            color = Color(0xFF98989D),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            for ((subId, subLabel) in selectedThemeOption.subModes) {
+                                val sel = state.privacyThemeSubModeDraft.equals(subId, ignoreCase = true)
+                                RDCapsuleButton(
+                                    onClick = { controller.setPrivacyThemeSubModeDraft(subId) },
+                                    tone = if (sel) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                                ) {
+                                    Text(subLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Hot-editable Title & Subtitle fields
+                val darkFieldColors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color(0xFFF5F5F7),
+                    unfocusedTextColor = Color(0xFFF5F5F7),
+                    focusedContainerColor = Color.White.copy(alpha = 0.06f),
+                    unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                    focusedBorderColor = Color(0xFF4DA3FF),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                    focusedPlaceholderColor = Color(0xFF8E8E93),
+                    unfocusedPlaceholderColor = Color(0xFF8E8E93),
+                    cursorColor = Color(0xFF4DA3FF),
+                )
+
+                OutlinedTextField(
+                    value = state.privacyThemeTitleDraft,
+                    onValueChange = { controller.setPrivacyThemeTitleDraft(it) },
+                    label = {
+                        Text(
+                            text = if (state.privacyThemeId == PrivacyThemeIds.POMODORO_BOARD) "番茄钟标题" else "伪装主标题",
+                            color = Color(0xFF98989D),
+                            fontSize = 12.sp,
+                        )
+                    },
+                    placeholder = { Text(selectedThemeOption.defaultTitlePlaceholder, fontSize = 13.sp) },
+                    singleLine = true,
+                    colors = darkFieldColors,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = state.privacyThemeSubtitleDraft,
+                    onValueChange = { controller.setPrivacyThemeSubtitleDraft(it) },
+                    label = {
+                        Text(
+                            text = if (state.privacyThemeId == PrivacyThemeIds.POMODORO_BOARD) "番茄钟状态文案" else "副标题 / 提示文案",
+                            color = Color(0xFF98989D),
+                            fontSize = 12.sp,
+                        )
+                    },
+                    placeholder = { Text(selectedThemeOption.defaultSubtitlePlaceholder, fontSize = 13.sp) },
+                    singleLine = true,
+                    colors = darkFieldColors,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                // Pomodoro countdown controls
+                if (state.privacyThemeId == PrivacyThemeIds.POMODORO_BOARD) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("番茄钟倒计时时长", fontSize = 12.5.sp, color = Color(0xFFD1D1D6))
+                            Text(
+                                text = "${state.privacyCountdownMinutesDraft} 分钟",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF4DA3FF),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            for (mins in Privacy2ThemeCatalog.countdownPresets) {
+                                RDCapsuleButton(
+                                    onClick = { controller.setPrivacyCountdownMinutesDraft(mins) },
+                                    tone = if (state.privacyCountdownMinutesDraft == mins) RDCapsuleTone.ACTIVE else RDCapsuleTone.NORMAL,
+                                ) {
+                                    Text("${mins} 分钟", fontSize = 12.sp)
+                                }
+                            }
+                            RDCapsuleButton(
+                                onClick = { controller.applyPrivacyTheme(resetCountdown = true) },
+                                enabled = connected && !state.privacyThemeSaving,
+                                tone = RDCapsuleTone.WARNING,
+                            ) {
+                                Text("重置计时", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            RDCapsuleButton(
+                onClick = { controller.applyPrivacyTheme(resetCountdown = false) },
+                enabled = connected && !state.privacyThemeSaving,
+                tone = RDCapsuleTone.ACTIVE,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 11.dp),
+            ) {
+                Text(
+                    text = if (state.privacyThemeSaving) "正在同步到远程主机…" else "应用伪装配置（立即热更新）",
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            state.privacyThemeStatusMessage?.let { msg ->
+                Text(msg, fontSize = 12.sp, color = Color(0xFF98989D))
+            }
+        }
+
+        if (state.privacySecuritySupported) {
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+            Text("物理入侵安全联动", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF5F5F7))
+            SheetToggleRow(
+                title = "物理键鼠触碰实时预警",
+                checked = state.privacyIntrusionAlertEnabled,
+            ) { enabled ->
+                controller.updatePrivacySecurity(intrusionAlertEnabled = enabled)
+            }
+            SheetToggleRow(
+                title = "本地强行解除防窥时自动锁屏 (Win+L)",
+                checked = state.privacyAutoLockOnForceDismiss,
+            ) { enabled ->
+                controller.updatePrivacySecurity(autoLockOnForceDismiss = enabled)
+            }
+        }
+
+        if (state.recentIntrusionAlerts.isNotEmpty()) {
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+            Text("本次会话安全事件记录", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFD1D1D6))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (alert in state.recentIntrusionAlerts) {
+                    val isCrit = alert.severity == PrivacyAlertSeverity.CRITICAL
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isCrit) Color(0xFFFF453A).copy(alpha = 0.14f) else Color(0xFFFF9F0A).copy(alpha = 0.12f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCrit) Color(0xFFFF453A).copy(alpha = 0.35f) else Color(0xFFFF9F0A).copy(alpha = 0.30f),
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = alert.title,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isCrit) Color(0xFFFF6961) else Color(0xFFFFB340),
+                            )
+                            Text(
+                                text = alert.detail,
+                                fontSize = 11.5.sp,
+                                color = Color(0xFFD1D1D6),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
     }
 }
 

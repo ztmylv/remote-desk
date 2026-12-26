@@ -8,6 +8,12 @@
 -keep class * implements com.remotedesk.android.streaming.StreamCoreCallback {
     *;
 }
+-keep interface com.remotedesk.android.streaming.StreamRecorderCallback {
+    *;
+}
+-keep class * implements com.remotedesk.android.streaming.StreamRecorderCallback {
+    *;
+}
 -keep class com.remotedesk.android.network.EasyTierNative {
     *;
 }

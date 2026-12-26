@@ -5,6 +5,7 @@ import com.remotedesk.android.models.AccountSettings
 import com.remotedesk.android.models.DeviceProfile
 import com.remotedesk.android.models.EasyTierConfig
 import com.remotedesk.android.models.RemoteDeskException
+import com.remotedesk.android.models.ReplaySettingsPolicy
 import com.remotedesk.android.models.StreamOptions
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -35,6 +36,9 @@ data class AppSettings(
     val securityPinHash: String? = null,
     @SerialName("autoMatchResolutionOptIn") val autoMatchResolution: Boolean = false,
     val autoSyncClipboard: Boolean = true,
+    val replayBufferEnabled: Boolean = ReplaySettingsPolicy.DEFAULT_ENABLED,
+    val replayDurationSeconds: Int = ReplaySettingsPolicy.DEFAULT_DURATION_SECONDS,
+    val replayMaxMemoryMb: Int = ReplaySettingsPolicy.DEFAULT_MAX_MEMORY_MB,
 )
 
 class SettingsStore(
@@ -77,6 +81,9 @@ class SettingsStore(
         val securityPinHash: String? = null,
         val autoMatchResolutionOptIn: Boolean? = null,
         val autoSyncClipboard: Boolean? = null,
+        val replayBufferEnabled: Boolean? = null,
+        val replayDurationSeconds: Int? = null,
+        val replayMaxMemoryMb: Int? = null,
         val device: StoredDeviceEntry? = null,
     )
 
@@ -166,6 +173,9 @@ class SettingsStore(
             securityPinHash = stored.securityPinHash,
             autoMatchResolution = stored.autoMatchResolutionOptIn ?: false,
             autoSyncClipboard = stored.autoSyncClipboard ?: true,
+            replayBufferEnabled = stored.replayBufferEnabled ?: ReplaySettingsPolicy.DEFAULT_ENABLED,
+            replayDurationSeconds = ReplaySettingsPolicy.normalizeDurationSeconds(stored.replayDurationSeconds),
+            replayMaxMemoryMb = ReplaySettingsPolicy.normalizeMaxMemoryMb(stored.replayMaxMemoryMb),
         )
     }
 
@@ -175,10 +185,15 @@ class SettingsStore(
             EasyTierConfig.validate(settings.easyTier)
         }
 
+        val normalized = settings.copy(
+            replayDurationSeconds = ReplaySettingsPolicy.normalizeDurationSeconds(settings.replayDurationSeconds),
+            replayMaxMemoryMb = ReplaySettingsPolicy.normalizeMaxMemoryMb(settings.replayMaxMemoryMb),
+        )
+
         val dir = settingsFile.parentFile
         dir?.mkdirs()
 
-        val encoded = json.encodeToString(settings)
+        val encoded = json.encodeToString(normalized)
         val tempFile = File(dir, ".${settingsFile.name}.${UUID.randomUUID()}.tmp")
         try {
             tempFile.writeText(encoded, Charsets.UTF_8)

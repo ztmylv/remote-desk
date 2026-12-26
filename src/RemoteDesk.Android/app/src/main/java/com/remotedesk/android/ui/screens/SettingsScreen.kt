@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.remotedesk.android.BuildConfig
+import com.remotedesk.android.models.ReplaySettingsPolicy
 import com.remotedesk.android.update.AppUpdates
 import com.remotedesk.android.update.UpdateState
 import com.remotedesk.android.models.StreamOptions
@@ -113,6 +114,7 @@ fun SettingsScreen(
             AppearanceCard(uiState = uiState, viewModel = viewModel, isTablet = isTablet)
             DefaultStreamQualityCard(uiState = uiState, viewModel = viewModel, isTablet = isTablet)
             TouchAndSessionCard(uiState = uiState, viewModel = viewModel, isTablet = isTablet)
+            ReplayAndCaptureCard(uiState = uiState, viewModel = viewModel, isTablet = isTablet)
             DeviceIdentityCard(uiState = uiState, viewModel = viewModel, isTablet = isTablet)
             AboutCard(uiState = uiState, isTablet = isTablet, updates = viewModel.updates)
             Spacer(Modifier.height(8.dp))
@@ -473,6 +475,118 @@ private fun TouchAndSessionCard(
             }
             ToggleSettingRow("开启双向剪贴板同步", uiState.settings.autoSyncClipboard) {
                 viewModel.updateSessionPreferences(uiState.settings.autoMatchResolution, it)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReplayAndCaptureCard(
+    uiState: MobileAppUiState,
+    viewModel: MobileAppViewModel,
+    isTablet: Boolean,
+) {
+    val palette = LocalMobilePalette.current
+    val sectionSize = if (isTablet) 16.5.sp else 15.5.sp
+    val settings = uiState.settings
+    val normalizedDuration = ReplaySettingsPolicy.normalizeDurationSeconds(settings.replayDurationSeconds)
+    val normalizedMemMb = ReplaySettingsPolicy.normalizeMaxMemoryMb(settings.replayMaxMemoryMb)
+
+    RDCard(padding = if (isTablet) 18.dp else 14.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "即时回放与录制",
+                    fontSize = sectionSize,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.ink,
+                )
+                Text(
+                    text = "零重编码环形缓冲，导出时自动将音频转码为 AAC 封装为标准 MP4，保存至 Movies/RemoteDesk 与 Pictures/RemoteDesk。",
+                    fontSize = 12.sp,
+                    color = palette.muted,
+                )
+            }
+
+            ToggleSettingRow(
+                title = "进入远控默认开启即时回放缓冲",
+                checked = settings.replayBufferEnabled,
+            ) { enabled ->
+                viewModel.updateReplayPreferences(
+                    enabled = enabled,
+                    durationSeconds = normalizedDuration,
+                    maxMemoryMb = normalizedMemMb,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("默认回放缓冲时长", fontSize = 13.sp, color = palette.muted)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    val durations = ReplaySettingsPolicy.SUPPORTED_DURATIONS
+                    durations.forEachIndexed { idx, seconds ->
+                        SegmentedButton(
+                            selected = normalizedDuration == seconds,
+                            onClick = {
+                                viewModel.updateReplayPreferences(
+                                    enabled = settings.replayBufferEnabled,
+                                    durationSeconds = seconds,
+                                    maxMemoryMb = normalizedMemMb,
+                                )
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = durations.size),
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = palette.accentSoft,
+                                activeContentColor = palette.accent,
+                                inactiveContainerColor = palette.quiet,
+                                inactiveContentColor = palette.muted,
+                            ),
+                        ) {
+                            Text("${seconds} 秒", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("回放缓冲内存上限", fontSize = 13.sp, color = palette.ink)
+                    Text(
+                        text = "$normalizedMemMb MB",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.accent,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (memMb in ReplaySettingsPolicy.MEMORY_LIMIT_CHOICES_MB) {
+                        PresetChip(
+                            title = "$memMb MB",
+                            isSelected = normalizedMemMb == memMb,
+                        ) {
+                            viewModel.updateReplayPreferences(
+                                enabled = settings.replayBufferEnabled,
+                                durationSeconds = normalizedDuration,
+                                maxMemoryMb = memMb,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "高码率串流下若超出内存上限，将自动按关键帧边界裁切最早片段，确保内存占用稳定。",
+                    fontSize = 11.5.sp,
+                    color = palette.muted,
+                )
             }
         }
     }

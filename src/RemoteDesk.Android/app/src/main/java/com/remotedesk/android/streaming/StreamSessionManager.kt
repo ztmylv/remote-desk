@@ -3,7 +3,11 @@ package com.remotedesk.android.streaming
 import android.view.Surface
 import com.remotedesk.android.gamestream.GameStreamLaunchResult
 import com.remotedesk.android.gamestream.GameStreamServerInfo
+import com.remotedesk.android.models.RecorderConstants
+import com.remotedesk.android.models.RecorderEvent
+import com.remotedesk.android.models.RecorderStatus
 import com.remotedesk.android.models.RemoteSessionState
+import com.remotedesk.android.models.ReplaySettingsPolicy
 import com.remotedesk.android.models.StreamCoreException
 import com.remotedesk.android.models.StreamMetrics
 import com.remotedesk.android.models.StreamOptions
@@ -24,11 +28,37 @@ class StreamSessionManager {
     private val _metrics = MutableStateFlow(StreamMetrics())
     val metrics: StateFlow<StreamMetrics> = _metrics.asStateFlow()
 
+    private val _recorderStatus = MutableStateFlow(RecorderStatus())
+    val recorderStatus: StateFlow<RecorderStatus> = _recorderStatus.asStateFlow()
+
     var onStageChanged: ((Int, String) -> Unit)? = null
     var onConnected: (() -> Unit)? = null
     var onDisconnected: ((Int, String) -> Unit)? = null
     var onConnectionQualityChanged: ((Boolean) -> Unit)? = null
     var onStatsUpdated: ((StreamMetrics) -> Unit)? = null
+    var onRecorderEvent: ((RecorderEvent) -> Unit)? = null
+
+    private val nativeRecorderCallback = object : StreamRecorderCallback {
+        override fun onRecorderEvent(
+            eventType: Int,
+            errorCode: Int,
+            outputPath: String,
+            message: String,
+            durationMs: Long,
+            fileSizeBytes: Long,
+        ) {
+            val event = RecorderEvent(
+                eventType = eventType,
+                errorCode = errorCode,
+                outputPath = outputPath,
+                message = message,
+                durationMs = durationMs,
+                fileSizeBytes = fileSizeBytes,
+            )
+            refreshRecorderStatus()
+            onRecorderEvent?.invoke(event)
+        }
+    }
 
     val isStarted: Boolean
         get() = synchronized(stateLock) { started }
@@ -142,6 +172,10 @@ class StreamSessionManager {
         )
 
         val rc = try {
+            try {
+                StreamCoreNative.nativeRecorderSetCallback(nativeRecorderCallback)
+            } catch (_: Throwable) {
+            }
             StreamCoreNative.nativeStart(
                 surface = surface,
                 viewportWidth = viewportWidth.coerceAtLeast(1),
@@ -247,6 +281,104 @@ class StreamSessionManager {
     fun sendHotkey(hotkeyId: Int): Int {
         if (!isStarted) return -1
         return StreamCoreNative.nativeSendHotkey(hotkeyId)
+    }
+
+    fun registerRecorderCallback() {
+        try {
+            StreamCoreNative.nativeRecorderSetCallback(nativeRecorderCallback)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun clearRecorderCallback() {
+        try {
+            StreamCoreNative.nativeRecorderSetCallback(null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun configureReplay(
+        enabled: Boolean,
+        durationSec: Int,
+        maxMemoryMb: Int,
+    ): Int {
+        val normDur = ReplaySettingsPolicy.normalizeDurationSeconds(durationSec)
+        val normMem = ReplaySettingsPolicy.normalizeMaxMemoryMb(maxMemoryMb)
+        return try {
+            val rc = StreamCoreNative.nativeRecorderSetReplayConfig(enabled, normDur, normMem)
+            if (rc == RecorderConstants.OK) {
+                refreshRecorderStatus()
+            }
+            rc
+        } catch (_: Throwable) {
+            RecorderConstants.ERR_NOT_STREAMING
+        }
+    }
+
+    fun saveReplay(outputPath: String): Int {
+        if (outputPath.isBlank()) return RecorderConstants.ERR_INVALID_ARG
+        return try {
+            val rc = StreamCoreNative.nativeRecorderSaveReplay(outputPath)
+            if (rc == RecorderConstants.OK) {
+                refreshRecorderStatus()
+            }
+            rc
+        } catch (_: Throwable) {
+            RecorderConstants.ERR_NOT_STREAMING
+        }
+    }
+
+    fun startRecording(outputPath: String): Int {
+        if (!isStarted) return RecorderConstants.ERR_NOT_STREAMING
+        if (outputPath.isBlank()) return RecorderConstants.ERR_INVALID_ARG
+        return try {
+            val rc = StreamCoreNative.nativeRecorderStartRecording(outputPath)
+            if (rc == RecorderConstants.OK) {
+                refreshRecorderStatus()
+            }
+            rc
+        } catch (_: Throwable) {
+            RecorderConstants.ERR_NOT_STREAMING
+        }
+    }
+
+    fun stopRecording(): Int {
+        return try {
+            val rc = StreamCoreNative.nativeRecorderStopRecording()
+            if (rc == RecorderConstants.OK) {
+                refreshRecorderStatus()
+            }
+            rc
+        } catch (_: Throwable) {
+            RecorderConstants.ERR_NOT_RECORDING
+        }
+    }
+
+    fun captureScreenshot(outputPath: String): Int {
+        if (!isStarted) return RecorderConstants.ERR_NOT_STREAMING
+        if (outputPath.isBlank()) return RecorderConstants.ERR_INVALID_ARG
+        return try {
+            val rc = StreamCoreNative.nativeRecorderCaptureScreenshot(outputPath)
+            if (rc == RecorderConstants.OK) {
+                refreshRecorderStatus()
+            }
+            rc
+        } catch (_: Throwable) {
+            RecorderConstants.ERR_NO_FRAME
+        }
+    }
+
+    fun refreshRecorderStatus(): RecorderStatus? {
+        return try {
+            val fields = LongArray(RecorderConstants.STATUS_FIELD_COUNT)
+            val rc = StreamCoreNative.nativeRecorderGetStatus(fields)
+            if (rc != RecorderConstants.OK) return null
+            val status = RecorderStatus.fromNativeFields(fields) ?: return null
+            _recorderStatus.value = status
+            status
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     companion object {

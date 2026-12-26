@@ -1,5 +1,7 @@
 package com.remotedesk.android.streaming
 
+import androidx.annotation.Keep
+
 interface StreamCoreCallback {
     fun onStage(stage: Int, stageName: String)
     fun onConnected()
@@ -21,5 +23,18 @@ interface StreamCoreCallback {
         activeChroma444: Boolean,
         activeFullRange: Boolean,
         activeHdr: Boolean,
+    )
+}
+
+@Keep
+interface StreamRecorderCallback {
+    @Keep
+    fun onRecorderEvent(
+        eventType: Int,
+        errorCode: Int,
+        outputPath: String,
+        message: String,
+        durationMs: Long,
+        fileSizeBytes: Long,
     )
 }
