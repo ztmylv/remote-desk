@@ -62,7 +62,7 @@
                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
                         <Border Background="{DynamicResource SurfaceSubtle}"
                                 CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
-                            <TextBlock x:Name="CurrentVersionText" Text="v2.2.10"
+                            <TextBlock x:Name="CurrentVersionText" Text="v2.3.0"
                                        FontSize="12.5" FontWeight="Medium" Classes="muted" />
                         </Border>
                         <TextBlock Text="→" FontSize="14" FontWeight="SemiBold"
@@ -71,7 +71,7 @@
                                 BorderBrush="{DynamicResource AccentBorder}"
                                 BorderThickness="1"
                                 CornerRadius="6" Padding="9,3" VerticalAlignment="Center">
-                            <TextBlock x:Name="LatestVersionText" Text="v2.3.0"
+                            <TextBlock x:Name="LatestVersionText" Text="v2.3.1"
                                        FontSize="12.5" FontWeight="Bold"
                                        Foreground="{DynamicResource Accent}" />
                         </Border>

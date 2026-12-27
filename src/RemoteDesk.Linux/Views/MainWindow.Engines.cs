@@ -216,7 +216,7 @@ public partial class MainWindow
     private bool isSyncingAutoUpdateToggle = true;
 
     private string CurrentAppVersion =>
-        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.2.10";
+        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.3.0";
 
     private void InitializeEngineHub()
     {
