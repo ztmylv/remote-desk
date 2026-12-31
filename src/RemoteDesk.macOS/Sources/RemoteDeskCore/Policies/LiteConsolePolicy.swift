@@ -26,6 +26,24 @@ public struct ThumbnailGateDecision: Equatable, Sendable {
     }
 }
 
+public enum ProcessSortOption: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case cpu
+    case gpu
+    case memory
+    case name
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .cpu: return "CPU"
+        case .gpu: return "GPU"
+        case .memory: return "内存"
+        case .name: return "名称"
+        }
+    }
+}
+
 /// Cross-platform Phase 2 Lite Console security and validation policies:
 /// protected process whitelist, toggle defaults, path/chunk/range validation,
 /// hardware metrics sanitization, and privacy-gated thumbnail checks.
@@ -404,6 +422,132 @@ public enum LiteConsolePolicy {
             || sanitized.sampledAtUtc != nil
 
         return hasAny ? sanitized : nil
+    }
+
+    /// Sorts process entries consistently across macOS and iOS Lite Console views.
+    /// For `.gpu`, sorts descending by `gpuPercent ?? -1`, tie-breaking by `gpuMemoryMb ?? -1`,
+    /// then `cpuPercent` descending, then `memoryMb` descending, then name ascending and `pid` ascending.
+    public static func sortProcesses(
+        _ processes: [AgentProcessInfoDto],
+        by option: ProcessSortOption
+    ) -> [AgentProcessInfoDto] {
+        processes.sorted { lhs, rhs in
+            compareProcesses(lhs, rhs, by: option)
+        }
+    }
+
+    public static func compareProcesses(
+        _ lhs: AgentProcessInfoDto,
+        _ rhs: AgentProcessInfoDto,
+        by option: ProcessSortOption
+    ) -> Bool {
+        func sortableOptionalMetric(_ value: Double?) -> Double {
+            guard let value, value.isFinite else { return -1.0 }
+            return value
+        }
+
+        func sortableMetric(_ value: Double) -> Double {
+            value.isFinite ? value : -1.0
+        }
+
+        switch option {
+        case .cpu:
+            let lCpu = sortableMetric(lhs.cpuPercent)
+            let rCpu = sortableMetric(rhs.cpuPercent)
+            if lCpu != rCpu {
+                return lCpu > rCpu
+            }
+            let lMem = sortableMetric(lhs.memoryMb)
+            let rMem = sortableMetric(rhs.memoryMb)
+            if lMem != rMem {
+                return lMem > rMem
+            }
+            return tieBreakProcessByNameThenPid(lhs, rhs)
+
+        case .gpu:
+            let lGpu = sortableOptionalMetric(lhs.gpuPercent)
+            let rGpu = sortableOptionalMetric(rhs.gpuPercent)
+            if lGpu != rGpu {
+                return lGpu > rGpu
+            }
+            let lGpuMem = sortableOptionalMetric(lhs.gpuMemoryMb)
+            let rGpuMem = sortableOptionalMetric(rhs.gpuMemoryMb)
+            if lGpuMem != rGpuMem {
+                return lGpuMem > rGpuMem
+            }
+            let lCpu = sortableMetric(lhs.cpuPercent)
+            let rCpu = sortableMetric(rhs.cpuPercent)
+            if lCpu != rCpu {
+                return lCpu > rCpu
+            }
+            let lMem = sortableMetric(lhs.memoryMb)
+            let rMem = sortableMetric(rhs.memoryMb)
+            if lMem != rMem {
+                return lMem > rMem
+            }
+            return tieBreakProcessByNameThenPid(lhs, rhs)
+
+        case .memory:
+            let lMem = sortableMetric(lhs.memoryMb)
+            let rMem = sortableMetric(rhs.memoryMb)
+            if lMem != rMem {
+                return lMem > rMem
+            }
+            let lCpu = sortableMetric(lhs.cpuPercent)
+            let rCpu = sortableMetric(rhs.cpuPercent)
+            if lCpu != rCpu {
+                return lCpu > rCpu
+            }
+            return tieBreakProcessByNameThenPid(lhs, rhs)
+
+        case .name:
+            return tieBreakProcessByNameThenPid(lhs, rhs)
+        }
+    }
+
+    /// Formats a per-process GPU memory value in MB (e.g. `256 MB` or `1.2 GB`).
+    public static func formatProcessGpuMemory(_ gpuMemoryMb: Double) -> String {
+        let clamped = max(0.0, gpuMemoryMb)
+        if clamped >= 1024.0 {
+            return String(format: "%.1f GB", clamped / 1024.0)
+        }
+        return String(format: "%.0f MB", clamped.rounded())
+    }
+
+    /// Formats a concise per-process GPU label (e.g. `GPU 18.5%`, `GPU 18.5% · 1.2 GB`,
+    /// `GPU 256 MB`, or `-` when both fields are absent or non-finite).
+    public static func formatProcessGpuUsage(
+        gpuPercent: Double?,
+        gpuMemoryMb: Double?,
+        includePrefix: Bool = true
+    ) -> String {
+        let validPct = gpuPercent.flatMap { $0.isFinite ? min(max($0, 0.0), 100.0) : nil }
+        let validMem = gpuMemoryMb.flatMap { $0.isFinite && $0 >= 0.0 ? $0 : nil }
+
+        var parts: [String] = []
+        if let pct = validPct {
+            parts.append(String(format: "%.1f%%", pct))
+        }
+        if let mem = validMem, mem > 0.0 || validPct == nil {
+            parts.append(formatProcessGpuMemory(mem))
+        }
+
+        guard !parts.isEmpty else {
+            return "-"
+        }
+        let body = parts.joined(separator: " · ")
+        return includePrefix ? "GPU \(body)" : body
+    }
+
+    private static func tieBreakProcessByNameThenPid(
+        _ lhs: AgentProcessInfoDto,
+        _ rhs: AgentProcessInfoDto
+    ) -> Bool {
+        let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+        if nameOrder != .orderedSame {
+            return nameOrder == .orderedAscending
+        }
+        return lhs.pid < rhs.pid
     }
 
     private static func isAsciiDigits(_ s: String) -> Bool {

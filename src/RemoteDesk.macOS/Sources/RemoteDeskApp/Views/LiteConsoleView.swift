@@ -64,12 +64,22 @@ public enum MacLiteConsoleTab: String, CaseIterable, Identifiable {
     }
 }
 
-public enum MacProcessSortMode: String, CaseIterable, Identifiable {
+public enum MacProcessSortMode: String, CaseIterable, Identifiable, Sendable {
     case cpu = "CPU"
+    case gpu = "GPU"
     case memory = "内存"
     case name = "名称"
 
     public var id: String { rawValue }
+
+    public var policyOption: ProcessSortOption {
+        switch self {
+        case .cpu: return .cpu
+        case .gpu: return .gpu
+        case .memory: return .memory
+        case .name: return .name
+        }
+    }
 }
 
 public struct LiteConsoleView: View {
@@ -167,14 +177,7 @@ public struct LiteConsoleView: View {
                     || String($0.pid).contains(q)
                     || ($0.userName?.localizedCaseInsensitiveContains(q) == true)
             }
-        switch processSort {
-        case .cpu:
-            return filtered.sorted { $0.cpuPercent > $1.cpuPercent }
-        case .memory:
-            return filtered.sorted { $0.memoryMb > $1.memoryMb }
-        case .name:
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        }
+        return LiteConsolePolicy.sortProcesses(filtered, by: processSort.policyOption)
     }
 
     public var body: some View {
@@ -682,7 +685,8 @@ public struct LiteConsoleView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 180)
+                    .frame(width: 240)
+                    .help("按 CPU、GPU、内存或名称排序")
 
                     Spacer()
 
@@ -721,52 +725,80 @@ public struct LiteConsoleView: View {
                     }
                 } else {
                     List(filteredProcesses) { proc in
-                        HStack(spacing: 10) {
-                            Text("\(proc.pid)")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(palette.muted)
-                                .frame(width: 60, alignment: .leading)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(proc.name)
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundStyle(palette.ink)
-                                        .lineLimit(1)
-                                    if proc.isProtected {
-                                        RDStatusBadge("系统保护", tone: .warning)
-                                    }
-                                }
-                                if let user = proc.userName {
-                                    Text(user)
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(palette.muted)
-                                }
-                            }
-
-                            Spacer()
-
-                            Text(String(format: "CPU %.1f%%", proc.cpuPercent))
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(proc.cpuPercent >= 50 ? palette.warning : palette.ink)
-                                .frame(width: 85, alignment: .trailing)
-
-                            Text(String(format: "%.1f MB", proc.memoryMb))
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(palette.muted)
-                                .frame(width: 85, alignment: .trailing)
-
-                            Button("终止") {
-                                pendingKillProcess = proc
-                            }
-                            .buttonStyle(RDDangerButtonStyle(horizontalPadding: 9, verticalPadding: 4))
-                            .disabled(proc.isProtected)
-                        }
+                        processRow(proc)
                     }
                     .listStyle(.inset)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func processRow(_ proc: AgentProcessInfoDto) -> some View {
+        HStack(spacing: 10) {
+            Text("\(proc.pid)")
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(palette.muted)
+                .frame(width: 60, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(proc.name)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                    if proc.isProtected {
+                        RDStatusBadge("系统保护", tone: .warning)
+                    }
+                }
+                if let user = proc.userName {
+                    Text(user)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.muted)
+                }
+            }
+
+            Spacer()
+
+            Text(String(format: "CPU %.1f%%", proc.cpuPercent))
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(proc.cpuPercent >= 50 ? palette.warning : palette.ink)
+                .frame(width: 85, alignment: .trailing)
+
+            gpuUsageCell(for: proc)
+
+            Text(String(format: "%.1f MB", proc.memoryMb))
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(palette.muted)
+                .frame(width: 85, alignment: .trailing)
+
+            Button("终止") {
+                pendingKillProcess = proc
+            }
+            .buttonStyle(RDDangerButtonStyle(horizontalPadding: 9, verticalPadding: 4))
+            .disabled(proc.isProtected)
+        }
+    }
+
+    @ViewBuilder
+    private func gpuUsageCell(for proc: AgentProcessInfoDto) -> some View {
+        let gpuText = LiteConsolePolicy.formatProcessGpuUsage(
+            gpuPercent: proc.gpuPercent,
+            gpuMemoryMb: proc.gpuMemoryMb,
+            includePrefix: true
+        )
+        let isHighGpu = (proc.gpuPercent ?? 0) >= 50.0
+        let isActiveGpu = (proc.gpuPercent ?? 0) > 0.0 || (proc.gpuMemoryMb ?? 0) > 0.0
+        Group {
+            if gpuText != "-" {
+                RDStatusBadge(gpuText, tone: isHighGpu ? .warning : (isActiveGpu ? .purple : .neutral))
+            } else {
+                Text("-")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(palette.muted)
+            }
+        }
+        .frame(minWidth: 125, alignment: .trailing)
     }
 
     // MARK: - Mini Terminal Tab

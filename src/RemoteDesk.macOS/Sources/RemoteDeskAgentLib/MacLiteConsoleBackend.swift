@@ -1036,16 +1036,13 @@ extension MacHostSystemOperations: AgentLiteConsoleBackendProtocol {
                 cpuPercent: (cpu * 10.0).rounded() / 10.0,
                 memoryMb: memMb,
                 userName: user,
-                isProtected: isProtected
+                isProtected: isProtected,
+                gpuPercent: nil,
+                gpuMemoryMb: nil
             ))
         }
 
-        processes.sort { a, b in
-            if a.cpuPercent != b.cpuPercent {
-                return a.cpuPercent > b.cpuPercent
-            }
-            return a.memoryMb > b.memoryMb
-        }
+        processes = LiteConsolePolicy.sortProcesses(processes, by: .cpu)
         return AgentProcessListResponseDto(ok: true, processes: processes)
     }
 

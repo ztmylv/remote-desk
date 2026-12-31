@@ -34,10 +34,20 @@ public enum IOSLiteConsoleTab: String, CaseIterable, Identifiable, Sendable {
 
 public enum IOSProcessSortMode: String, CaseIterable, Identifiable, Sendable {
     case cpu = "CPU"
+    case gpu = "GPU"
     case memory = "内存"
     case name = "名称"
 
     public var id: String { rawValue }
+
+    public var policyOption: ProcessSortOption {
+        switch self {
+        case .cpu: return .cpu
+        case .gpu: return .gpu
+        case .memory: return .memory
+        case .name: return .name
+        }
+    }
 }
 
 private struct PickedMediaFile: Transferable, Sendable {
@@ -174,14 +184,7 @@ public struct LiteConsoleSheetView: View {
                     || String($0.pid).contains(q)
                     || ($0.userName?.localizedCaseInsensitiveContains(q) == true)
             }
-        switch processSort {
-        case .cpu:
-            return filtered.sorted { $0.cpuPercent > $1.cpuPercent }
-        case .memory:
-            return filtered.sorted { $0.memoryMb > $1.memoryMb }
-        case .name:
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        }
+        return LiteConsolePolicy.sortProcesses(filtered, by: processSort.policyOption)
     }
 
     public var body: some View {
@@ -743,35 +746,59 @@ public struct LiteConsoleSheetView: View {
                     Spacer()
                 } else {
                     List(filteredProcesses) { proc in
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(proc.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(palette.ink)
-                                        .lineLimit(1)
-                                    if proc.isProtected {
-                                        RDStatusBadge("保护", tone: .warning)
-                                    }
-                                }
-                                Text("PID \(proc.pid) · CPU \(String(format: "%.1f%%", proc.cpuPercent)) · \(String(format: "%.1f MB", proc.memoryMb))")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(palette.muted)
-                            }
-
-                            Spacer()
-
-                            Button("终止") {
-                                pendingKillProcess = proc
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(proc.isProtected ? palette.muted : palette.danger)
-                            .disabled(proc.isProtected)
-                        }
+                        processRow(proc)
                     }
                     .listStyle(.insetGrouped)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func processRow(_ proc: AgentProcessInfoDto) -> some View {
+        let gpuText = LiteConsolePolicy.formatProcessGpuUsage(
+            gpuPercent: proc.gpuPercent,
+            gpuMemoryMb: proc.gpuMemoryMb,
+            includePrefix: true
+        )
+        let hasGpuData = gpuText != "-"
+        let isHighGpu = (proc.gpuPercent ?? 0) >= 50.0
+        let isActiveGpu = (proc.gpuPercent ?? 0) > 0.0 || (proc.gpuMemoryMb ?? 0) > 0.0
+        let metricsSubtitle = hasGpuData
+            ? "PID \(proc.pid) · CPU \(String(format: "%.1f%%", proc.cpuPercent)) · \(String(format: "%.1f MB", proc.memoryMb))"
+            : "PID \(proc.pid) · CPU \(String(format: "%.1f%%", proc.cpuPercent)) · \(String(format: "%.1f MB", proc.memoryMb)) · GPU -"
+
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(proc.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                    if proc.isProtected {
+                        RDStatusBadge("保护", tone: .warning)
+                    }
+                }
+                Text(metricsSubtitle)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(palette.muted)
+                    .lineLimit(1)
+                if hasGpuData {
+                    RDStatusBadge(
+                        gpuText,
+                        tone: isHighGpu ? .warning : (isActiveGpu ? .purple : .neutral)
+                    )
+                }
+            }
+
+            Spacer()
+
+            Button("终止") {
+                pendingKillProcess = proc
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(proc.isProtected ? palette.muted : palette.danger)
+            .disabled(proc.isProtected)
         }
     }
 

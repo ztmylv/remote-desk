@@ -553,6 +553,134 @@ final class LiteConsoleTests: XCTestCase {
         XCTAssertEqual(partData, payload.subdata(in: 100..<300))
     }
 
+    // MARK: - 7. Per-Process GPU Wire Compatibility, Sorting & Formatting
+
+    func testAgentProcessInfoDtoGpuJsonCompatibility() throws {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+
+        // Legacy payload omitting gpuPercent & gpuMemoryMb decodes with nil GPU fields.
+        let legacyJson = """
+        {
+          "pid": 1001,
+          "name": "python3",
+          "cpuPercent": 12.5,
+          "memoryMb": 420.0,
+          "userName": "alice",
+          "isProtected": false
+        }
+        """
+        let legacy = try decoder.decode(AgentProcessInfoDto.self, from: Data(legacyJson.utf8))
+        XCTAssertEqual(legacy.pid, 1001)
+        XCTAssertEqual(legacy.name, "python3")
+        XCTAssertEqual(legacy.cpuPercent, 12.5)
+        XCTAssertEqual(legacy.memoryMb, 420.0)
+        XCTAssertEqual(legacy.userName, "alice")
+        XCTAssertFalse(legacy.isProtected)
+        XCTAssertNil(legacy.gpuPercent)
+        XCTAssertNil(legacy.gpuMemoryMb)
+
+        // Encoding a DTO with nil GPU fields omits gpuPercent and gpuMemoryMb on the wire.
+        let encodedLegacy = try encoder.encode(legacy)
+        let legacyObj = try XCTUnwrap(JSONSerialization.jsonObject(with: encodedLegacy) as? [String: Any])
+        XCTAssertNil(legacyObj["gpuPercent"])
+        XCTAssertNil(legacyObj["gpuMemoryMb"])
+
+        // Modern payload with camelCase gpuPercent and gpuMemoryMb decodes & round-trips accurately.
+        let modernJson = """
+        {
+          "ok": true,
+          "processes": [
+            {
+              "pid": 2001,
+              "name": "blender",
+              "cpuPercent": 35.0,
+              "memoryMb": 2048.5,
+              "userName": "alice",
+              "isProtected": false,
+              "gpuPercent": 18.5,
+              "gpuMemoryMb": 1228.8
+            },
+            {
+              "pid": 2002,
+              "name": "cuda-worker",
+              "cpuPercent": 4.2,
+              "memoryMb": 512.0,
+              "isProtected": false,
+              "gpuMemoryMb": 256.0
+            }
+          ]
+        }
+        """
+        let listResp = try decoder.decode(AgentProcessListResponseDto.self, from: Data(modernJson.utf8))
+        XCTAssertTrue(listResp.ok)
+        let items = try XCTUnwrap(listResp.processes)
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items[0].gpuPercent, 18.5)
+        XCTAssertEqual(items[0].gpuMemoryMb, 1228.8)
+        XCTAssertNil(items[1].gpuPercent)
+        XCTAssertEqual(items[1].gpuMemoryMb, 256.0)
+
+        let roundTripped = try decoder.decode(AgentProcessListResponseDto.self, from: try encoder.encode(listResp))
+        XCTAssertEqual(roundTripped, listResp)
+    }
+
+    func testProcessSortOptionGpuOrderingAndFormatting() throws {
+        let pHighGpu = AgentProcessInfoDto(pid: 10, name: "game.exe", cpuPercent: 25.0, memoryMb: 3000, gpuPercent: 72.5, gpuMemoryMb: 4096)
+        let pMidGpuHighVram = AgentProcessInfoDto(pid: 11, name: "train-a", cpuPercent: 10.0, memoryMb: 1200, gpuPercent: 18.5, gpuMemoryMb: 2048)
+        let pMidGpuLowVram = AgentProcessInfoDto(pid: 12, name: "train-b", cpuPercent: 80.0, memoryMb: 4000, gpuPercent: 18.5, gpuMemoryMb: 512)
+        let pZeroGpu = AgentProcessInfoDto(pid: 13, name: "idle-gl", cpuPercent: 1.0, memoryMb: 100, gpuPercent: 0.0, gpuMemoryMb: nil)
+        let pVramOnly = AgentProcessInfoDto(pid: 14, name: "vram-holder", cpuPercent: 2.0, memoryMb: 200, gpuPercent: nil, gpuMemoryMb: 768)
+        let pNoGpuHighCpu = AgentProcessInfoDto(pid: 15, name: "compiler", cpuPercent: 95.0, memoryMb: 600, gpuPercent: nil, gpuMemoryMb: nil)
+        let pNoGpuHighMem = AgentProcessInfoDto(pid: 16, name: "browser", cpuPercent: 5.0, memoryMb: 8192, gpuPercent: nil, gpuMemoryMb: nil)
+        let pNoGpuLow = AgentProcessInfoDto(pid: 17, name: "daemon", cpuPercent: 5.0, memoryMb: 128, gpuPercent: nil, gpuMemoryMb: nil)
+
+        let unsorted = [
+            pNoGpuLow,
+            pVramOnly,
+            pMidGpuLowVram,
+            pNoGpuHighMem,
+            pHighGpu,
+            pNoGpuHighCpu,
+            pZeroGpu,
+            pMidGpuHighVram,
+        ]
+
+        // GPU sort: gpuPercent desc -> gpuMemoryMb desc -> cpuPercent desc -> memoryMb desc
+        let byGpu = LiteConsolePolicy.sortProcesses(unsorted, by: .gpu)
+        XCTAssertEqual(byGpu.map(\.pid), [10, 11, 12, 13, 14, 15, 16, 17])
+
+        // CPU sort
+        let byCpu = LiteConsolePolicy.sortProcesses(unsorted, by: .cpu)
+        XCTAssertEqual(byCpu.map(\.pid), [15, 12, 10, 11, 16, 17, 14, 13])
+
+        // Memory sort
+        let byMem = LiteConsolePolicy.sortProcesses(unsorted, by: .memory)
+        XCTAssertEqual(byMem.map(\.pid), [16, 12, 10, 11, 15, 14, 17, 13])
+
+        // Name sort (case-insensitive ascending)
+        let byName = LiteConsolePolicy.sortProcesses(unsorted, by: .name)
+        XCTAssertEqual(byName.map(\.name), [
+            "browser",
+            "compiler",
+            "daemon",
+            "game.exe",
+            "idle-gl",
+            "train-a",
+            "train-b",
+            "vram-holder",
+        ])
+
+        // Formatting helpers
+        XCTAssertEqual(LiteConsolePolicy.formatProcessGpuUsage(gpuPercent: nil, gpuMemoryMb: nil), "-")
+        XCTAssertEqual(LiteConsolePolicy.formatProcessGpuUsage(gpuPercent: 18.5, gpuMemoryMb: nil), "GPU 18.5%")
+        XCTAssertEqual(LiteConsolePolicy.formatProcessGpuUsage(gpuPercent: 18.5, gpuMemoryMb: 0.0), "GPU 18.5%")
+        XCTAssertEqual(LiteConsolePolicy.formatProcessGpuUsage(gpuPercent: 18.5, gpuMemoryMb: 1228.8), "GPU 18.5% · 1.2 GB")
+        XCTAssertEqual(LiteConsolePolicy.formatProcessGpuUsage(gpuPercent: 18.5, gpuMemoryMb: 256.0), "GPU 18.5% · 256 MB")
+        XCTAssertEqual(LiteConsolePolicy.formatProcessGpuUsage(gpuPercent: nil, gpuMemoryMb: 256.0), "GPU 256 MB")
+        XCTAssertEqual(LiteConsolePolicy.formatProcessGpuUsage(gpuPercent: 18.5, gpuMemoryMb: 1228.8, includePrefix: false), "18.5% · 1.2 GB")
+    }
+
     #if os(macOS)
     func testMacHardwareMetricsSamplerCacheAndAsync() async {
         let sampler = MacHardwareMetricsSampler(defaultCacheTtlSeconds: 2.0)

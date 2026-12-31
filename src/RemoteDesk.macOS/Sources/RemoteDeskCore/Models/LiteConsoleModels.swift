@@ -629,6 +629,8 @@ public struct AgentProcessInfoDto: Codable, Equatable, Sendable, Identifiable {
     public var memoryMb: Double
     public var userName: String?
     public var isProtected: Bool
+    public var gpuPercent: Double?
+    public var gpuMemoryMb: Double?
 
     public var id: Int { pid }
 
@@ -638,7 +640,9 @@ public struct AgentProcessInfoDto: Codable, Equatable, Sendable, Identifiable {
         cpuPercent: Double = 0,
         memoryMb: Double = 0,
         userName: String? = nil,
-        isProtected: Bool = false
+        isProtected: Bool = false,
+        gpuPercent: Double? = nil,
+        gpuMemoryMb: Double? = nil
     ) {
         self.pid = pid
         self.name = name
@@ -646,10 +650,12 @@ public struct AgentProcessInfoDto: Codable, Equatable, Sendable, Identifiable {
         self.memoryMb = memoryMb
         self.userName = userName
         self.isProtected = isProtected
+        self.gpuPercent = gpuPercent
+        self.gpuMemoryMb = gpuMemoryMb
     }
 
     enum CodingKeys: String, CodingKey {
-        case pid, name, cpuPercent, memoryMb, userName, isProtected
+        case pid, name, cpuPercent, memoryMb, userName, isProtected, gpuPercent, gpuMemoryMb
     }
 
     public init(from decoder: Decoder) throws {
@@ -660,6 +666,8 @@ public struct AgentProcessInfoDto: Codable, Equatable, Sendable, Identifiable {
         self.memoryMb = try c.decodeIfPresent(Double.self, forKey: .memoryMb) ?? 0
         self.userName = try c.decodeIfPresent(String.self, forKey: .userName)
         self.isProtected = try c.decodeIfPresent(Bool.self, forKey: .isProtected) ?? false
+        self.gpuPercent = try c.decodeIfPresent(Double.self, forKey: .gpuPercent)
+        self.gpuMemoryMb = try c.decodeIfPresent(Double.self, forKey: .gpuMemoryMb)
     }
 }
 
