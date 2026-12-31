@@ -25,6 +25,8 @@ internal sealed class HostSystemOperations : IDisposable
     private readonly object _eventRelayLock = new();
     private readonly object _sunshineJobLock = new();
     private readonly Action<string>? _logger;
+    private readonly WindowsHardwareMetricsSampler _metricsSampler;
+    private readonly WindowsLiteConsoleBackend _liteConsoleBackend;
     private CancellationTokenSource? _eventRelayCts;
     private Task? _eventRelayTask;
     private IntPtr _sunshineJobHandle = IntPtr.Zero;
@@ -33,7 +35,19 @@ internal sealed class HostSystemOperations : IDisposable
     {
         _isSystemService = isSystemService;
         _logger = logger;
+        _metricsSampler = new WindowsHardwareMetricsSampler(logger);
+        _liteConsoleBackend = new WindowsLiteConsoleBackend(
+            isSystemService: _isSystemService,
+            metricsSampler: _metricsSampler,
+            sendToBridgeAsync: (req, timeout, ct) => SendToSessionBridgeAsync(req, ct, timeout),
+            sendBridgeOnceAsync: (req, timeout, ct) => SendBridgeDirectOnceAsync(req, ct, timeout),
+            ensureBridgeAsync: EnsureInteractiveSessionBridgeAsync,
+            getActiveInteractiveUserSid: TryGetActiveInteractiveUserSid,
+            logger: _logger);
     }
+
+    public HardwareMetricsSnapshot? GetCachedHardwareMetrics() =>
+        _metricsSampler.GetCachedOrFastSnapshot();
 
     public AgentPeerFeatureHandlers CreatePeerFeatureHandlers(
         Func<string, CancellationToken, Task>? onSessionEndedAsync = null) => new(
@@ -52,7 +66,8 @@ internal sealed class HostSystemOperations : IDisposable
         GetPrivacyThemeAsync: GetPrivacyThemeAsync,
         SetPrivacyThemeAsync: SetPrivacyThemeAsync,
         GetPrivacySecurityAsync: GetPrivacySecurityAsync,
-        SetPrivacySecurityAsync: SetPrivacySecurityAsync);
+        SetPrivacySecurityAsync: SetPrivacySecurityAsync,
+        LiteConsole: _liteConsoleBackend);
 
     public void StartPrivacyEventRelay(Action<PrivacyIntrusionEventDto> onIntrusionEvent)
     {
@@ -319,6 +334,7 @@ internal sealed class HostSystemOperations : IDisposable
     {
         StopPrivacyEventRelay();
         CloseTrackedSunshineJobObject();
+        _metricsSampler.Dispose();
         _bridgeLaunchLock.Dispose();
         _sessionCleanupLock.Dispose();
         _eventRelayWakeup.Dispose();
@@ -654,9 +670,12 @@ internal sealed class HostSystemOperations : IDisposable
         }
     }
 
-    private async Task<SessionBridgeResponse> SendToSessionBridgeAsync(SessionBridgeRequest request, CancellationToken ct)
+    private async Task<SessionBridgeResponse> SendToSessionBridgeAsync(
+        SessionBridgeRequest request,
+        CancellationToken ct,
+        TimeSpan? ioTimeout = null)
     {
-        var first = await SendBridgeDirectOnceAsync(request, ct).ConfigureAwait(false);
+        var first = await SendBridgeDirectOnceAsync(request, ct, ioTimeout).ConfigureAwait(false);
         if (first is not null)
             return first;
 
@@ -665,7 +684,7 @@ internal sealed class HostSystemOperations : IDisposable
             var spawned = await EnsureInteractiveSessionBridgeAsync(ct).ConfigureAwait(false);
             if (spawned)
             {
-                var retry = await SendBridgeDirectOnceAsync(request, ct).ConfigureAwait(false);
+                var retry = await SendBridgeDirectOnceAsync(request, ct, ioTimeout).ConfigureAwait(false);
                 if (retry is not null)
                     return retry;
             }
@@ -674,8 +693,49 @@ internal sealed class HostSystemOperations : IDisposable
         return new SessionBridgeResponse(false, Error: "暂时无法连接被控端桌面，请稍后重试。");
     }
 
-    private static Task<SessionBridgeResponse?> SendBridgeDirectOnceAsync(SessionBridgeRequest request, CancellationToken ct) =>
-        SessionBridgePipe.TrySendAsync(AgentIpcConstants.SessionBridgePipeName, request, ct);
+    private static Task<SessionBridgeResponse?> SendBridgeDirectOnceAsync(
+        SessionBridgeRequest request,
+        CancellationToken ct,
+        TimeSpan? ioTimeout = null) =>
+        SessionBridgePipe.TrySendAsync(AgentIpcConstants.SessionBridgePipeName, request, ct, ioTimeout);
+
+    private static SecurityIdentifier? TryGetActiveInteractiveUserSid()
+    {
+        var sessionId = WtsGetActiveConsoleSessionId();
+        if (!SunshinePrivilegePolicy.IsInteractiveConsoleSession(sessionId))
+            return null;
+
+        if (!WTSQueryUserToken(sessionId, out var userToken))
+            return null;
+
+        var buffer = IntPtr.Zero;
+        try
+        {
+            if (GetTokenInformation(userToken, TokenUser, IntPtr.Zero, 0, out var neededBytes) ||
+                Marshal.GetLastWin32Error() != ErrorInsufficientBuffer ||
+                neededBytes == 0)
+            {
+                return null;
+            }
+
+            buffer = Marshal.AllocHGlobal((int)neededBytes);
+            if (!GetTokenInformation(userToken, TokenUser, buffer, neededBytes, out _))
+                return null;
+
+            var sidPtr = Marshal.ReadIntPtr(buffer);
+            return sidPtr == IntPtr.Zero ? null : new SecurityIdentifier(sidPtr);
+        }
+        catch (Exception ex) when (ex is ArgumentException or Win32Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(buffer);
+            CloseHandle(userToken);
+        }
+    }
 
     private async Task<bool> EnsureInteractiveSessionBridgeAsync(CancellationToken ct)
     {

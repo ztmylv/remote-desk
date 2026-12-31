@@ -31,7 +31,11 @@ internal static class SessionBridgePipe
     private static readonly TimeSpan BridgeIoTimeout = TimeSpan.FromSeconds(5);
 
     // Only a failure before connecting is safe to retry by launching another bridge.
-    internal static async Task<SessionBridgeResponse?> TrySendAsync(string pipeName, SessionBridgeRequest request, CancellationToken ct)
+    internal static async Task<SessionBridgeResponse?> TrySendAsync(
+        string pipeName,
+        SessionBridgeRequest request,
+        CancellationToken ct,
+        TimeSpan? ioTimeout = null)
     {
         bool connected = false;
         try
@@ -42,7 +46,7 @@ internal static class SessionBridgePipe
             connected = true;
 
             using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            ioCts.CancelAfter(BridgeIoTimeout);
+            ioCts.CancelAfter(ioTimeout ?? BridgeIoTimeout);
 
             var raw = await JsonLinePipe.ExchangeAsync(pipe, JsonSerializer.Serialize(request, JsonOptions), ioCts.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(raw))

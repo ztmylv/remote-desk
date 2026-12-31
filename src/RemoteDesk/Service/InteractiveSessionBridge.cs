@@ -1361,6 +1361,8 @@ internal sealed class SessionBridgeServer : IDisposable
     private readonly DisplayModeController _display = new();
     private readonly PrivacyCurtainController _privacy;
     private readonly InteractiveClipboardController _clipboard;
+    private readonly WindowsUserContextLiteConsoleExecutor _liteConsole = new();
+    private readonly WindowsHardwareMetricsSampler _metricsSampler = new();
     private readonly ConcurrentDictionary<Guid, Channel<SessionBridgeEventMessage>> _eventSubscribers = new();
     private readonly object _recentEventsLock = new();
     private readonly List<SessionBridgeEventMessage> _recentEvents = [];
@@ -1413,6 +1415,7 @@ internal sealed class SessionBridgeServer : IDisposable
         _eventSubscribers.Clear();
 
         _privacy.Dispose();
+        _metricsSampler.Dispose();
         try { _display.RestoreMode(); } catch { }
 
         if (_instanceMutex is not null)
@@ -1497,6 +1500,12 @@ internal sealed class SessionBridgeServer : IDisposable
                 if (req is not null && string.Equals(req.Command, SessionBridgePipe.CommandEventsSubscribe, StringComparison.Ordinal))
                 {
                     await HandleEventSubscriberPipeAsync(pipe, writer, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                if (req is not null && string.Equals(req.Command, AgentIpcConstants.CommandTerminalOpen, StringComparison.Ordinal))
+                {
+                    await HandleTerminalPipeSessionAsync(pipe, reader, req, ct).ConfigureAwait(false);
                     return;
                 }
 
@@ -1791,8 +1800,250 @@ internal sealed class SessionBridgeServer : IDisposable
                 var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "RemoteDesk");
                 return new SessionBridgeResponse(true, JsonSerializer.Serialize(downloads, JsonOptions));
             }
+            case AgentIpcConstants.CommandMetricsGet:
+            {
+                var snapshot = _metricsSampler.GetCachedOrFastSnapshot();
+                return new SessionBridgeResponse(true, JsonSerializer.Serialize(snapshot, JsonOptions));
+            }
+            case AgentIpcConstants.CommandThumbnailCapture:
+            {
+                var payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                    ? new ThumbnailCaptureIpcRequest(LiteConsolePolicy.DefaultThumbnailMaxWidth, LiteConsolePolicy.DefaultThumbnailQuality)
+                    : JsonSerializer.Deserialize<ThumbnailCaptureIpcRequest>(req.PayloadJson, JsonOptions)
+                      ?? new ThumbnailCaptureIpcRequest(LiteConsolePolicy.DefaultThumbnailMaxWidth, LiteConsolePolicy.DefaultThumbnailQuality);
+
+                var capture = _liteConsole.CaptureThumbnail(payload.MaxWidth, payload.Quality, privacyScreenActive: _privacy.IsEnabled);
+                var ipcResp = new ThumbnailCaptureIpcResponse(
+                    Ok: capture.Ok,
+                    JpegBase64: capture.Ok && capture.JpegBytes is { Length: > 0 } ? Convert.ToBase64String(capture.JpegBytes) : null,
+                    Width: capture.Width,
+                    Height: capture.Height,
+                    BlockedReason: capture.BlockedReason,
+                    ErrorCode: capture.ErrorCode,
+                    Message: capture.Message);
+                return new SessionBridgeResponse(capture.Ok, JsonSerializer.Serialize(ipcResp, JsonOptions), capture.Message);
+            }
+            case AgentIpcConstants.CommandFilesList:
+            {
+                var payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                    ? null
+                    : JsonSerializer.Deserialize<FilesListIpcRequest>(req.PayloadJson, JsonOptions);
+                var res = _liteConsole.ListFiles(payload?.Path);
+                return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
+            }
+            case AgentIpcConstants.CommandFilesCommitUpload:
+            {
+                var payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                    ? null
+                    : JsonSerializer.Deserialize<FilesCommitUploadIpcRequest>(req.PayloadJson, JsonOptions);
+                if (payload is null)
+                    return new SessionBridgeResponse(false, Error: "缺少文件落盘参数。");
+
+                var res = _liteConsole.CommitUploadedFile(
+                    payload.StagedFilePath,
+                    payload.DestinationDir,
+                    payload.SanitizedFileName,
+                    payload.Sha256Hex,
+                    payload.SizeBytes,
+                    payload.Overwrite);
+                return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
+            }
+            case AgentIpcConstants.CommandFilesStat:
+            {
+                var payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                    ? null
+                    : JsonSerializer.Deserialize<FilesStatIpcRequest>(req.PayloadJson, JsonOptions);
+                if (payload is null || string.IsNullOrWhiteSpace(payload.Path))
+                {
+                    var err = new FilesStatIpcResponse(false, ErrorCode: LiteConsoleErrorCodes.InvalidPath, Message: "缺少文件路径。");
+                    return new SessionBridgeResponse(false, JsonSerializer.Serialize(err, JsonOptions), err.Message);
+                }
+
+                var res = _liteConsole.StatFileForDownload(payload.Path);
+                return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
+            }
+            case AgentIpcConstants.CommandFilesReadRange:
+            {
+                var payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                    ? null
+                    : JsonSerializer.Deserialize<FilesReadRangeIpcRequest>(req.PayloadJson, JsonOptions);
+                if (payload is null || string.IsNullOrWhiteSpace(payload.Path))
+                {
+                    var err = new FilesReadRangeIpcResponse(false, ErrorCode: LiteConsoleErrorCodes.InvalidRequest, Message: "缺少文件分块读取参数。");
+                    return new SessionBridgeResponse(false, JsonSerializer.Serialize(err, JsonOptions), err.Message);
+                }
+
+                var res = _liteConsole.ReadFileRange(payload.Path, payload.Offset, payload.Length);
+                return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
+            }
+            case AgentIpcConstants.CommandProcessesList:
+            {
+                var res = _liteConsole.ListProcesses();
+                return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
+            }
+            case AgentIpcConstants.CommandProcessesKill:
+            {
+                var payload = string.IsNullOrWhiteSpace(req.PayloadJson)
+                    ? null
+                    : JsonSerializer.Deserialize<ProcessesKillIpcRequest>(req.PayloadJson, JsonOptions);
+                if (payload is null || payload.Pid <= 0)
+                {
+                    var err = new AgentProcessKillResponseDto(false, payload?.Pid ?? 0, LiteConsoleErrorCodes.InvalidRequest, LiteConsoleErrorCodes.InvalidRequest, "进程 PID 无效。");
+                    return new SessionBridgeResponse(false, JsonSerializer.Serialize(err, JsonOptions), err.Message);
+                }
+
+                var res = _liteConsole.KillProcess(payload.Pid, payload.Force);
+                return new SessionBridgeResponse(res.Ok, JsonSerializer.Serialize(res, JsonOptions), res.Message);
+            }
             default:
                 return new SessionBridgeResponse(false, Error: $"未知会话桥接命令：{req.Command}");
+        }
+    }
+
+    private static async Task HandleTerminalPipeSessionAsync(
+        NamedPipeServerStream pipe,
+        StreamReader reader,
+        SessionBridgeRequest openReq,
+        CancellationToken ct)
+    {
+        TerminalOpenIpcRequest? openPayload = null;
+        if (!string.IsNullOrWhiteSpace(openReq.PayloadJson))
+        {
+            try { openPayload = JsonSerializer.Deserialize<TerminalOpenIpcRequest>(openReq.PayloadJson, JsonOptions); }
+            catch (JsonException) { }
+        }
+
+        var (cols, rows) = LiteConsolePolicy.NormalizeTerminalSize(openPayload?.Cols, openPayload?.Rows);
+        var openResult = WindowsConPtyTerminalSession.Start(cols, rows);
+        using var writeLock = new SemaphoreSlim(1, 1);
+
+        static async Task WritePipeLineAsync(NamedPipeServerStream targetPipe, SemaphoreSlim gate, string jsonLine, CancellationToken token)
+        {
+            var bytes = Encoding.UTF8.GetBytes(jsonLine + "\n");
+            await gate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                if (!targetPipe.IsConnected)
+                    return;
+                await targetPipe.WriteAsync(bytes, token).ConfigureAwait(false);
+                await targetPipe.FlushAsync(token).ConfigureAwait(false);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        if (!openResult.Ok || openResult.Session is null)
+        {
+            var failDto = new TerminalOpenIpcResponse(
+                Ok: false,
+                ErrorCode: openResult.ErrorCode ?? LiteConsoleErrorCodes.BadRequest,
+                Message: openResult.Message ?? "启动 ConPTY 终端失败。");
+            var failEnvelope = new SessionBridgeResponse(false, JsonSerializer.Serialize(failDto, JsonOptions), failDto.Message);
+            try { await WritePipeLineAsync(pipe, writeLock, JsonSerializer.Serialize(failEnvelope, JsonOptions), ct).ConfigureAwait(false); } catch { }
+            return;
+        }
+
+        await using var terminal = openResult.Session;
+        var okDto = new TerminalOpenIpcResponse(
+            Ok: true,
+            ShellName: terminal.ShellName,
+            Cols: terminal.Cols,
+            Rows: terminal.Rows);
+        var okEnvelope = new SessionBridgeResponse(true, JsonSerializer.Serialize(okDto, JsonOptions));
+        await WritePipeLineAsync(pipe, writeLock, JsonSerializer.Serialize(okEnvelope, JsonOptions), ct).ConfigureAwait(false);
+
+        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var sessionCt = sessionCts.Token;
+
+        var outputTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var msg in terminal.ReadOutputAsync(sessionCt).ConfigureAwait(false))
+                {
+                    await WritePipeLineAsync(pipe, writeLock, JsonSerializer.Serialize(msg, JsonOptions), sessionCt).ConfigureAwait(false);
+                    if (string.Equals(msg.Type, TerminalMessageTypes.Exit, StringComparison.OrdinalIgnoreCase))
+                        break;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                try { sessionCts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        }, sessionCt);
+
+        try
+        {
+            while (!sessionCt.IsCancellationRequested && pipe.IsConnected)
+            {
+                var line = await reader.ReadLineAsync(sessionCt).ConfigureAwait(false);
+                if (line is null)
+                    break;
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+
+                SessionBridgeRequest? cmd;
+                try { cmd = JsonSerializer.Deserialize<SessionBridgeRequest>(line, JsonOptions); }
+                catch (JsonException) { continue; }
+                if (cmd is null)
+                    continue;
+
+                switch (cmd.Command)
+                {
+                    case AgentIpcConstants.CommandTerminalInput:
+                    {
+                        var p = string.IsNullOrWhiteSpace(cmd.PayloadJson)
+                            ? null
+                            : JsonSerializer.Deserialize<TerminalInputIpcRequest>(cmd.PayloadJson, JsonOptions);
+                        if (p?.Data is not null)
+                            await terminal.SendInputAsync(p.Data, sessionCt).ConfigureAwait(false);
+                        break;
+                    }
+                    case AgentIpcConstants.CommandTerminalResize:
+                    {
+                        var p = string.IsNullOrWhiteSpace(cmd.PayloadJson)
+                            ? null
+                            : JsonSerializer.Deserialize<TerminalResizeIpcRequest>(cmd.PayloadJson, JsonOptions);
+                        if (p is not null)
+                            await terminal.ResizeAsync(p.Cols, p.Rows, sessionCt).ConfigureAwait(false);
+                        break;
+                    }
+                    case AgentIpcConstants.CommandTerminalSignal:
+                    {
+                        var p = string.IsNullOrWhiteSpace(cmd.PayloadJson)
+                            ? null
+                            : JsonSerializer.Deserialize<TerminalSignalIpcRequest>(cmd.PayloadJson, JsonOptions);
+                        await terminal.SendSignalAsync(p?.Signal ?? "SIGINT", sessionCt).ConfigureAwait(false);
+                        break;
+                    }
+                    case AgentIpcConstants.CommandTerminalClose:
+                    {
+                        await terminal.CloseAsync(sessionCt).ConfigureAwait(false);
+                        sessionCts.Cancel();
+                        break;
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            try { sessionCts.Cancel(); } catch (ObjectDisposedException) { }
+            try { await terminal.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            try { await outputTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); } catch { }
         }
     }
 

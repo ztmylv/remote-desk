@@ -32,8 +32,15 @@ internal sealed class LocalHostPeerHost : IDisposable
     private bool _securityPinRequired;
     private string? _securityPinSalt;
     private string? _securityPinHash;
+    private bool _liteConsoleFilesEnabled = LiteConsolePolicy.DefaultFilesEnabled;
+    private bool _liteConsoleProcessesEnabled = LiteConsolePolicy.DefaultProcessesEnabled;
+    private bool _liteConsoleTerminalEnabled = LiteConsolePolicy.DefaultTerminalEnabled;
+    private bool _liveThumbnailEnabled = LiteConsolePolicy.DefaultLiveThumbnailEnabled;
 
     public bool IsListening => _server is not null;
+
+    public HardwareMetricsSnapshot? GetCachedHardwareMetrics() =>
+        _hostOps.GetCachedHardwareMetrics();
 
     public void SetControllingState(
         bool isControlling,
@@ -86,7 +93,11 @@ internal sealed class LocalHostPeerHost : IDisposable
         string? sunshineExe,
         bool securityPinRequired,
         string? securityPinSalt,
-        string? securityPinHash)
+        string? securityPinHash,
+        bool? liteConsoleFilesEnabled = null,
+        bool? liteConsoleProcessesEnabled = null,
+        bool? liteConsoleTerminalEnabled = null,
+        bool? liveThumbnailEnabled = null)
     {
         _hostModeEnabled = shouldRun;
         _deviceKey = string.IsNullOrWhiteSpace(deviceKey) ? Environment.MachineName : deviceKey;
@@ -96,6 +107,21 @@ internal sealed class LocalHostPeerHost : IDisposable
         _securityPinRequired = securityPinRequired;
         _securityPinSalt = securityPinSalt;
         _securityPinHash = securityPinHash;
+
+        if (liteConsoleFilesEnabled.HasValue ||
+            liteConsoleProcessesEnabled.HasValue ||
+            liteConsoleTerminalEnabled.HasValue ||
+            liveThumbnailEnabled.HasValue)
+        {
+            if (liteConsoleFilesEnabled.HasValue) _liteConsoleFilesEnabled = liteConsoleFilesEnabled.Value;
+            if (liteConsoleProcessesEnabled.HasValue) _liteConsoleProcessesEnabled = liteConsoleProcessesEnabled.Value;
+            if (liteConsoleTerminalEnabled.HasValue) _liteConsoleTerminalEnabled = liteConsoleTerminalEnabled.Value;
+            if (liveThumbnailEnabled.HasValue) _liveThumbnailEnabled = liveThumbnailEnabled.Value;
+        }
+        else
+        {
+            RefreshLiteConsoleTogglesFromSettings();
+        }
 
         if (!shouldRun || string.IsNullOrEmpty(authKey))
         {
@@ -304,7 +330,26 @@ internal sealed class LocalHostPeerHost : IDisposable
             AgentAuthKey: _authKey,
             SecurityPinRequired: _securityPinRequired,
             SecurityPinSalt: _securityPinSalt,
-            SecurityPinHash: _securityPinHash);
+            SecurityPinHash: _securityPinHash,
+            LiteConsoleFilesEnabled: _liteConsoleFilesEnabled,
+            LiteConsoleProcessesEnabled: _liteConsoleProcessesEnabled,
+            LiteConsoleTerminalEnabled: _liteConsoleTerminalEnabled,
+            LiveThumbnailEnabled: _liveThumbnailEnabled);
+    }
+
+    private void RefreshLiteConsoleTogglesFromSettings()
+    {
+        try
+        {
+            var persisted = new SettingsStore().Load();
+            _liteConsoleFilesEnabled = persisted.LiteConsoleFilesEnabled;
+            _liteConsoleProcessesEnabled = persisted.LiteConsoleProcessesEnabled;
+            _liteConsoleTerminalEnabled = persisted.LiteConsoleTerminalEnabled;
+            _liveThumbnailEnabled = persisted.LiveThumbnailEnabled;
+        }
+        catch
+        {
+        }
     }
 
     private async Task<(bool Success, string Message, string? ErrorCode)> HandlePairPinAsync(

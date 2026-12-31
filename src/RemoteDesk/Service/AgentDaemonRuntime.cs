@@ -192,11 +192,20 @@ internal sealed class AgentDaemonRuntime : IDisposable
     private void StartPeerServer()
     {
         _peerServer?.Dispose();
+        ChunkedUploadManager? chunkedUploadManager = null;
+        if (_isSystemService)
+        {
+            var stagingDir = Path.Combine(AgentIpcConstants.GetProgramDataDirectory(), "chunked-uploads");
+            EnsureRestrictedStagingDirectory(stagingDir);
+            chunkedUploadManager = new ChunkedUploadManager(stagingDir);
+        }
+
         _peerServer = new AgentPeerServer(
             BuildPeerServerState,
             HandleRemotePairPinAsync,
             _hostOps.CreatePeerFeatureHandlers(onSessionEndedAsync: HandlePeerSessionEndedAsync),
-            _sessionTracker);
+            _sessionTracker,
+            chunkedUploadManager: chunkedUploadManager);
         try
         {
             var port = _config.AgentPort > 0 ? _config.AgentPort : AgentIpcConstants.DefaultAgentPort;
@@ -231,7 +240,11 @@ internal sealed class AgentDaemonRuntime : IDisposable
             AgentAuthKey: string.IsNullOrEmpty(authKey) ? null : authKey,
             SecurityPinRequired: cfg.SecurityPinRequired,
             SecurityPinSalt: cfg.SecurityPinSalt,
-            SecurityPinHash: cfg.SecurityPinHash);
+            SecurityPinHash: cfg.SecurityPinHash,
+            LiteConsoleFilesEnabled: cfg.LiteConsoleFilesEnabled,
+            LiteConsoleProcessesEnabled: cfg.LiteConsoleProcessesEnabled,
+            LiteConsoleTerminalEnabled: cfg.LiteConsoleTerminalEnabled,
+            LiveThumbnailEnabled: cfg.LiveThumbnailEnabled);
     }
 
     private async Task<(bool Success, string Message, string? ErrorCode)> HandleRemotePairPinAsync(
@@ -764,6 +777,10 @@ internal sealed class AgentDaemonRuntime : IDisposable
                 SyncServerUrl = payload.SyncServerUrl,
                 SyncServerCertThumbprint = payload.SyncServerCertThumbprint,
                 ProtectedSyncSessionToken = protectedToken,
+                LiteConsoleFilesEnabled = payload.LiteConsoleFilesEnabled,
+                LiteConsoleProcessesEnabled = payload.LiteConsoleProcessesEnabled,
+                LiteConsoleTerminalEnabled = payload.LiteConsoleTerminalEnabled,
+                LiveThumbnailEnabled = payload.LiveThumbnailEnabled,
             };
 
             if (!string.Equals(_config.SunshineExecutablePath, updated.SunshineExecutablePath, StringComparison.OrdinalIgnoreCase) ||
@@ -1178,7 +1195,7 @@ internal sealed class AgentDaemonRuntime : IDisposable
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(25), ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -1201,6 +1218,7 @@ internal sealed class AgentDaemonRuntime : IDisposable
         var net = HostServiceManager.GetLocalNetworkInfo();
         var gpus = HostServiceManager.DetectGpuEncoders();
         var hostStatus = HostServiceManager.GetHostStatus(ResolveSunshineExe(cfg));
+        var hardwareMetrics = _hostOps.GetCachedHardwareMetrics();
         var req = new SyncCheckinRequest(
             DeviceKey: cfg.DeviceKey,
             Name: cfg.DeviceName ?? net.HostName,
@@ -1212,7 +1230,8 @@ internal sealed class AgentDaemonRuntime : IDisposable
             AgentPort: cfg.AgentPort > 0 ? cfg.AgentPort : AgentIpcConstants.DefaultAgentPort,
             SecurityPinRequired: cfg.SecurityPinRequired,
             GpuEncoder: gpus.FirstOrDefault()?.EncoderName,
-            OsVersion: Environment.OSVersion.VersionString);
+            OsVersion: Environment.OSVersion.VersionString,
+            HardwareMetrics: hardwareMetrics);
 
         var result = await _syncClient.CheckinDeviceAsync(
             cfg.SyncServerUrl,
@@ -1318,6 +1337,40 @@ internal sealed class AgentDaemonRuntime : IDisposable
             return "";
         var slash = ip.IndexOf('/');
         return slash >= 0 ? ip[..slash].Trim() : ip.Trim();
+    }
+
+    private static void EnsureRestrictedStagingDirectory(string dirPath)
+    {
+        try
+        {
+            Directory.CreateDirectory(dirPath);
+            var di = new DirectoryInfo(dirPath);
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+                FileSystemRights.Traverse,
+                InheritanceFlags.ContainerInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            di.SetAccessControl(security);
+        }
+        catch (Exception ex)
+        {
+            Log($"EnsureRestrictedStagingDirectory warning: {ex.Message}");
+        }
     }
 
     private static PipeSecurity CreatePipeSecurity()
