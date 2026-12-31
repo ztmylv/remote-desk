@@ -17,6 +17,7 @@ namespace RemoteDesk;
 public partial class MainWindow
 {
     private bool isSyncingSecurityPinToggle;
+    private bool isSyncingLiteConsoleToggles;
     private bool isSyncingHostPrivacyBgUi;
     private bool isSyncingReplaySettingsUi;
     private bool? lastDaemonSunshineRunningAsSystem;
@@ -207,6 +208,108 @@ public partial class MainWindow
         }
     }
 
+    private void RefreshLiteConsolePermissionsUi()
+    {
+        if (HostLiteConsoleFilesToggle is null)
+            return;
+
+        isSyncingLiteConsoleToggles = true;
+        try
+        {
+            HostLiteConsoleFilesToggle.IsChecked = settings.LiteConsoleFilesEnabled;
+            HostLiteConsoleFilesToggle.Content = settings.LiteConsoleFilesEnabled ? "已开启" : "已关闭";
+
+            HostLiteConsoleProcessesToggle.IsChecked = settings.LiteConsoleProcessesEnabled;
+            HostLiteConsoleProcessesToggle.Content = settings.LiteConsoleProcessesEnabled ? "已开启" : "已关闭";
+
+            HostLiteConsoleTerminalToggle.IsChecked = settings.LiteConsoleTerminalEnabled;
+            HostLiteConsoleTerminalToggle.Content = settings.LiteConsoleTerminalEnabled ? "已开启" : "已关闭";
+
+            HostLiveThumbnailToggle.IsChecked = settings.LiveThumbnailEnabled;
+            HostLiveThumbnailToggle.Content = settings.LiveThumbnailEnabled ? "已开启" : "已关闭";
+        }
+        finally
+        {
+            isSyncingLiteConsoleToggles = false;
+        }
+
+        UpdateLiteConsolePermissionBadge();
+    }
+
+    private void UpdateLiteConsolePermissionBadge()
+    {
+        if (HostLiteConsoleBadge is null || HostLiteConsoleBadgeText is null)
+            return;
+
+        var enabledCount =
+            (settings.LiteConsoleFilesEnabled ? 1 : 0) +
+            (settings.LiteConsoleProcessesEnabled ? 1 : 0) +
+            (settings.LiteConsoleTerminalEnabled ? 1 : 0) +
+            (settings.LiveThumbnailEnabled ? 1 : 0);
+
+        if (enabledCount == 0)
+        {
+            SetHostBadge(HostLiteConsoleBadge, HostLiteConsoleBadgeText, "全部关闭", "SurfaceSubtle", "Muted");
+        }
+        else if (settings.LiteConsoleTerminalEnabled)
+        {
+            SetHostBadge(HostLiteConsoleBadge, HostLiteConsoleBadgeText, $"{enabledCount}/4 项（含终端）", "WarningSoft", "Warning");
+        }
+        else
+        {
+            SetHostBadge(HostLiteConsoleBadge, HostLiteConsoleBadgeText, $"{enabledCount}/4 项已开启", "AccentSoft", "Accent");
+        }
+    }
+
+    private async void HostLiteConsolePermissionToggled(object sender, RoutedEventArgs e)
+    {
+        if (isSyncingLiteConsoleToggles)
+            return;
+
+        var filesEnabled = HostLiteConsoleFilesToggle.IsChecked == true;
+        var processesEnabled = HostLiteConsoleProcessesToggle.IsChecked == true;
+        var terminalEnabled = HostLiteConsoleTerminalToggle.IsChecked == true;
+        var thumbnailEnabled = HostLiveThumbnailToggle.IsChecked == true;
+
+        HostLiteConsoleFilesToggle.Content = filesEnabled ? "已开启" : "已关闭";
+        HostLiteConsoleProcessesToggle.Content = processesEnabled ? "已开启" : "已关闭";
+        HostLiteConsoleTerminalToggle.Content = terminalEnabled ? "已开启" : "已关闭";
+        HostLiveThumbnailToggle.Content = thumbnailEnabled ? "已开启" : "已关闭";
+
+        try
+        {
+            SaveSettings(settings with
+            {
+                LiteConsoleFilesEnabled = filesEnabled,
+                LiteConsoleProcessesEnabled = processesEnabled,
+                LiteConsoleTerminalEnabled = terminalEnabled,
+                LiveThumbnailEnabled = thumbnailEnabled,
+            });
+
+            UpdateLiteConsolePermissionBadge();
+            await PushConfigToDaemonIfRunningAsync();
+            ReconcileLocalPeerHost();
+
+            if (ReferenceEquals(sender, HostLiteConsoleTerminalToggle))
+            {
+                ShowStatus(
+                    terminalEnabled
+                        ? "已开启远程迷你终端（仅在当前登录用户权限下运行，不会提权至 SYSTEM）。"
+                        : "已关闭远程迷你终端。",
+                    warning: terminalEnabled);
+            }
+            else
+            {
+                ShowStatus("已保存并同步轻控制台权限配置。");
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus("无法保存轻控制台权限设置，请检查本机用户目录写入权限。", warning: true);
+            RefreshLiteConsolePermissionsUi();
+        }
+    }
+
     private void RefreshHostStatus()
     {
         isSyncingHostToggle = true;
@@ -233,6 +336,7 @@ public partial class MainWindow
         }
 
         RefreshDaemonServiceUi();
+        RefreshLiteConsolePermissionsUi();
         RefreshHostPrivacyBackgroundUi();
         RefreshReplaySettingsUi();
 

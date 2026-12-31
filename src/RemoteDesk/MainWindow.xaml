@@ -483,6 +483,8 @@
                                         <Grid>
                                             <Grid.ContextMenu>
                                                 <ContextMenu>
+                                                    <MenuItem Header="打开轻控制台" Click="OpenLiteConsoleFromContextMenuClicked"
+                                                              IsEnabled="{Binding CanOpenLiteConsole}" />
                                                     <MenuItem Header="重命名设备" Click="RenameDeviceFromContextMenuClicked" />
                                                 </ContextMenu>
                                             </Grid.ContextMenu>
@@ -491,7 +493,7 @@
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
                                             <Border x:Name="RowGlyph" Background="{DynamicResource Glyph}" CornerRadius="9"
-                                                    Width="32" Height="32" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                                    Width="32" Height="32" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,2,0,0">
                                                 <TextBlock x:Name="RowIcon" Text="&#xE7F4;" Style="{StaticResource Icon}"
                                                            FontSize="14" Foreground="{DynamicResource Accent}" />
                                             </Border>
@@ -514,6 +516,44 @@
                                                 <TextBlock Text="{Binding TargetSubtitle}" FontSize="11"
                                                            Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"
                                                            ToolTip="{Binding TargetSubtitle}" Margin="0,2,0,0" />
+
+                                                <!-- Compact Hardware Metrics Radar Strip -->
+                                                <Border Visibility="{Binding ShowHardwareRadarOnCard, Converter={StaticResource BoolToVis}}"
+                                                        Background="{DynamicResource SurfaceElevated}"
+                                                        BorderBrush="{DynamicResource CardBorder}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="6"
+                                                        Padding="6,3"
+                                                        Margin="0,5,0,0"
+                                                        ToolTip="{Binding HardwareRadarTooltip}">
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Left" Text="&#xE9D9;" Style="{StaticResource Icon}"
+                                                                   FontSize="10" Foreground="{DynamicResource Ready}" Margin="0,0,5,0" />
+                                                        <TextBlock Text="{Binding HardwareRadarSummary}" FontSize="10.5"
+                                                                   FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                                                   Foreground="{DynamicResource Ink}"
+                                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                </Border>
+
+                                                <!-- Quick Action: Open Lite Console directly from online controllable card -->
+                                                <Button Visibility="{Binding CanOpenLiteConsole, Converter={StaticResource BoolToVis}}"
+                                                        Click="OpenLiteConsoleFromCardClicked"
+                                                        Tag="{Binding}"
+                                                        Style="{StaticResource CompactQuietButton}"
+                                                        Background="{DynamicResource AccentSoft}"
+                                                        BorderBrush="{DynamicResource AccentBorder}"
+                                                        Foreground="{DynamicResource Accent}"
+                                                        HorizontalAlignment="Left"
+                                                        MinHeight="24" Padding="9,2" FontSize="11" FontWeight="SemiBold"
+                                                        Margin="0,5,0,0"
+                                                        ToolTip="无需开启远程画面，直接打开轻控制台查看指标、传文件、管进程或用迷你终端">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="&#xE756;" Style="{StaticResource Icon}" FontSize="10.5"
+                                                                   Foreground="{DynamicResource Accent}" Margin="0,0,5,0" />
+                                                        <TextBlock Text="轻控制台" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
                                             </StackPanel>
                                         </Grid>
                                         <DataTemplate.Triggers>
@@ -702,6 +742,19 @@
                                                         </StackPanel>
                                                     </Border>
                                                 </WrapPanel>
+
+                                                <!-- Synced Hardware Metrics Radar Pill Strip on Detail Header -->
+                                                <Border x:Name="DeviceHardwareMetricsStrip" Visibility="Collapsed"
+                                                        Style="{StaticResource SubPanelCard}" Padding="10,6" Margin="0,8,0,0">
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Left" Text="&#xE9D9;" Style="{StaticResource Icon}" FontSize="12"
+                                                                   Foreground="{DynamicResource Ready}" Margin="0,0,7,0" />
+                                                        <TextBlock x:Name="DeviceHardwareMetricsText" FontSize="11.5"
+                                                                   FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                                                   Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis"
+                                                                   VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                </Border>
                                             </StackPanel>
                                         </Grid>
                                     </DockPanel>
@@ -964,6 +1017,22 @@
                                                         <TextBlock x:Name="ConnectButtonIcon" Text="&#xE945;" Style="{StaticResource Icon}"
                                                                    FontSize="15" Margin="0,0,8,0" />
                                                         <TextBlock x:Name="ConnectButtonText" Text="发起高刷连接" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+
+                                                <Button x:Name="OpenLiteConsoleButton" Click="OpenLiteConsoleSelectedClicked"
+                                                        Style="{StaticResource QuietButton}"
+                                                        Background="{DynamicResource AccentSoft}"
+                                                        BorderBrush="{DynamicResource AccentBorder}"
+                                                        Foreground="{DynamicResource Accent}"
+                                                        MinHeight="44" Padding="16,10" Margin="10,0,0,0"
+                                                        Visibility="Collapsed"
+                                                        ToolTip="打开轻控制台：实时硬件监控、桌面微型缩略图、双向断点续传文件管理、进程管理与迷你终端"
+                                                        AutomationProperties.AutomationId="OpenLiteConsole">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="&#xE756;" Style="{StaticResource Icon}" FontSize="14"
+                                                                   Foreground="{DynamicResource Accent}" Margin="0,0,7,0" />
+                                                        <TextBlock Text="轻控制台" FontWeight="SemiBold" VerticalAlignment="Center" />
                                                     </StackPanel>
                                                 </Button>
 
@@ -1355,6 +1424,93 @@
                                         </StackPanel>
                                     </DockPanel>
                                 </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Lite Console Security Permissions Card (Least-Privilege User-Context Execution) -->
+                        <Border x:Name="HostLiteConsoleCard" Style="{StaticResource DashboardCard}" Padding="20,17" Margin="0,0,0,14">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <Border x:Name="HostLiteConsoleBadge" DockPanel.Dock="Right" CornerRadius="10" Padding="9,3"
+                                            VerticalAlignment="Center" Background="{DynamicResource AccentSoft}">
+                                        <TextBlock x:Name="HostLiteConsoleBadgeText" Text="3/4 项已开启" FontSize="11.5"
+                                                   FontWeight="SemiBold" Foreground="{DynamicResource Accent}" />
+                                    </Border>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="&#xE756;" Style="{StaticResource Icon}" FontSize="17"
+                                                   Foreground="{DynamicResource Accent}" Margin="0,0,9,0" />
+                                        <TextBlock Text="轻控制台权限（最小权限用户态执行）" FontSize="15.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <TextBlock Text="轻控制台的所有文件读写、进程终止、终端命令与桌面缩略图采集均严格在当前已登录桌面用户权限下执行，后台守护服务仅做签名校验与安全转发。若已开启上方独立安全密码，访问轻控制台还需额外通过 PIN 令牌验证。"
+                                           FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
+                                <DockPanel Margin="0,0,0,10">
+                                    <CheckBox x:Name="HostLiteConsoleFilesToggle" DockPanel.Dock="Right"
+                                              Style="{StaticResource ModernToggleSwitch}" Content="已开启"
+                                              VerticalAlignment="Center"
+                                              Checked="HostLiteConsolePermissionToggled" Unchecked="HostLiteConsolePermissionToggled"
+                                              AutomationProperties.AutomationId="HostLiteConsoleFilesToggle" />
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                                        <TextBlock Text="允许远程文件管理（双向断点续传）" FontSize="13.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="允许同账号控制端浏览本机用户目录、执行 4 MB 分片断点续传上传以及 HTTP Range 断点下载。"
+                                                   FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <Border Height="1" Background="{DynamicResource Line}" Margin="0,0,0,10" />
+
+                                <DockPanel Margin="0,0,0,10">
+                                    <CheckBox x:Name="HostLiteConsoleProcessesToggle" DockPanel.Dock="Right"
+                                              Style="{StaticResource ModernToggleSwitch}" Content="已开启"
+                                              VerticalAlignment="Center"
+                                              Checked="HostLiteConsolePermissionToggled" Unchecked="HostLiteConsolePermissionToggled"
+                                              AutomationProperties.AutomationId="HostLiteConsoleProcessesToggle" />
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                                        <TextBlock Text="允许远程进程管理" FontSize="13.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="允许远程查看运行中进程并结束普通用户进程（系统核心进程与 RemoteDesk/EasyTier/Sunshine 始终受白名单保护）。"
+                                                   FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <Border Height="1" Background="{DynamicResource Line}" Margin="0,0,0,10" />
+
+                                <Border Background="{DynamicResource WarningSoft}" BorderBrush="{DynamicResource CardBorder}"
+                                        BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
+                                    <DockPanel>
+                                        <CheckBox x:Name="HostLiteConsoleTerminalToggle" DockPanel.Dock="Right"
+                                                  Style="{StaticResource ModernToggleSwitch}" Content="已关闭"
+                                                  VerticalAlignment="Center"
+                                                  Checked="HostLiteConsolePermissionToggled" Unchecked="HostLiteConsolePermissionToggled"
+                                                  AutomationProperties.AutomationId="HostLiteConsoleTerminalToggle" />
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="&#xE7BA;" Style="{StaticResource Icon}" FontSize="12.5"
+                                                           Foreground="{DynamicResource Warning}" Margin="0,0,6,0" />
+                                                <TextBlock Text="允许远程迷你终端" FontSize="13.5" FontWeight="SemiBold" />
+                                                <Border Background="{DynamicResource Card}" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="默认关闭" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Warning}" />
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Text="安全提示：开启后同账号已鉴权设备可通过加密通道在本机运行终端命令；命令仅在当前登录用户权限下运行，绝不会提权至 SYSTEM。"
+                                                       FontSize="11.5" Foreground="{DynamicResource Warning}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+
+                                <DockPanel>
+                                    <CheckBox x:Name="HostLiveThumbnailToggle" DockPanel.Dock="Right"
+                                              Style="{StaticResource ModernToggleSwitch}" Content="已开启"
+                                              VerticalAlignment="Center"
+                                              Checked="HostLiteConsolePermissionToggled" Unchecked="HostLiteConsolePermissionToggled"
+                                              AutomationProperties.AutomationId="HostLiveThumbnailToggle" />
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                                        <TextBlock Text="允许桌面微型缩略图" FontSize="13.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="轻控制台打开时按需提供低分辨率桌面预览；防窥遮罩开启、系统锁屏或无活跃用户会话时自动屏蔽，不经云端中转。"
+                                                   FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </DockPanel>
                             </StackPanel>
                         </Border>
 

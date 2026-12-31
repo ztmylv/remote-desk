@@ -32,7 +32,8 @@ internal sealed record DeviceListItem(
     bool IsControlledByLocal = false,
     string? ControlledByName = null,
     string? ControllingTargetName = null,
-    bool IsLocalDevice = false)
+    bool IsLocalDevice = false,
+    HardwareMetricsSnapshot? HardwareMetrics = null)
 {
     public string UniqueKey => SyncedDevice is not null
         ? $"cloud:{SyncedDevice.Id}"
@@ -43,6 +44,79 @@ internal sealed record DeviceListItem(
     public bool IsBlockedByRemoteControl => (IsBeingControlled && !IsControlledByLocal) || IsControllingOther;
 
     public bool IsRemoteBusy => IsBeingControlled || IsControllingOther;
+
+    public bool CanOpenLiteConsole => !IsLocalDevice && IsCloudSynced && IsOnline && SyncedDevice is not null;
+
+    public bool HasHardwareMetrics => HardwareMetrics is { } m &&
+        (m.CpuPercent.HasValue || m.MemoryPercent.HasValue || m.MemoryTotalMb.HasValue ||
+         m.GpuPercent.HasValue || m.GpuTempC.HasValue);
+
+    public bool ShowHardwareRadarOnCard => !IsLocalDevice && IsOnline && HasHardwareMetrics;
+
+    public string CpuText => HardwareMetrics?.CpuPercent is double cpu
+        ? $"CPU {Math.Clamp(cpu, 0, 100):0}%"
+        : "";
+
+    public string MemoryText
+    {
+        get
+        {
+            if (HardwareMetrics is not { } m) return "";
+            if (m.MemoryUsedMb is long used && m.MemoryTotalMb is long total && total > 0)
+                return $"内存 {used / 1024.0:0.0}/{total / 1024.0:0.#} GB";
+            if (m.MemoryPercent is double pct)
+                return $"内存 {Math.Clamp(pct, 0, 100):0}%";
+            return "";
+        }
+    }
+
+    public string GpuTempText => HardwareMetrics?.GpuTempC is double temp
+        ? $"{temp:0}°C"
+        : "";
+
+    public string GpuText
+    {
+        get
+        {
+            if (HardwareMetrics is not { } m) return "";
+            if (m.GpuPercent is double gp && m.GpuTempC is double temp)
+                return $"GPU {Math.Clamp(gp, 0, 100):0}% {temp:0}°C";
+            if (m.GpuPercent is double gpOnly)
+                return $"GPU {Math.Clamp(gpOnly, 0, 100):0}%";
+            if (m.GpuTempC is double tempOnly)
+                return $"GPU {tempOnly:0}°C";
+            return "";
+        }
+    }
+
+    public string HardwareRadarSummary
+    {
+        get
+        {
+            var parts = new List<string>(3);
+            if (!string.IsNullOrEmpty(CpuText)) parts.Add(CpuText);
+            if (!string.IsNullOrEmpty(MemoryText)) parts.Add(MemoryText);
+            if (!string.IsNullOrEmpty(GpuText)) parts.Add(GpuText);
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public string HardwareRadarTooltip
+    {
+        get
+        {
+            if (!HasHardwareMetrics || HardwareMetrics is not { } m)
+                return "";
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(HardwareRadarSummary))
+                parts.Add(HardwareRadarSummary);
+            if (!string.IsNullOrWhiteSpace(m.GpuName))
+                parts.Add($"显卡：{m.GpuName.Trim()}");
+            if (m.GpuMemoryUsedMb is long gu && m.GpuMemoryTotalMb is long gt && gt > 0)
+                parts.Add($"显存：{gu / 1024.0:0.1}/{gt / 1024.0:0.#} GB");
+            return string.Join("\n", parts);
+        }
+    }
 
     public DeviceProfile ToProfile(string? hostOverride = null)
     {
@@ -126,7 +200,8 @@ internal sealed record DeviceListItem(
                 IsCloudSynced: true,
                 IsOnline: true,
                 SyncedDevice: synced,
-                IsLocalDevice: true);
+                IsLocalDevice: true,
+                HardwareMetrics: synced.HardwareMetrics);
         }
 
         var status = RemoteControlLockPolicy.ParseStatus(synced.RemoteControlState);
@@ -178,7 +253,8 @@ internal sealed record DeviceListItem(
             IsControlledByLocal: controlledByLocal,
             ControlledByName: controlledByLocal ? "本机" : synced.ControlledByDeviceName,
             ControllingTargetName: synced.ControllingTargetDeviceName,
-            IsLocalDevice: false);
+            IsLocalDevice: false,
+            HardwareMetrics: synced.HardwareMetrics);
     }
 }
 
@@ -263,6 +339,12 @@ public partial class MainWindow : Window
         {
             try { activeUpdatePromptWindow?.Close(); } catch { }
             activeUpdatePromptWindow = null;
+
+            foreach (var consoleWin in activeLiteConsoleWindows.Values.ToArray())
+            {
+                try { consoleWin.Close(); } catch { }
+            }
+            activeLiteConsoleWindows.Clear();
 
             var windows = activeStreamWindows.Values.ToArray();
             foreach (var win in windows)
@@ -1348,6 +1430,23 @@ public partial class MainWindow : Window
         DeviceAppText.Text = $"应用 {item.StreamAppName}";
         DeviceAppPill.Visibility = Visibility.Visible;
 
+        if (item.IsOnline && item.HasHardwareMetrics)
+        {
+            var gpuSuffix = !string.IsNullOrWhiteSpace(item.HardwareMetrics?.GpuName)
+                ? $" · {item.HardwareMetrics.GpuName.Trim()}"
+                : "";
+            DeviceHardwareMetricsText.Text = item.HardwareRadarSummary + gpuSuffix;
+            DeviceHardwareMetricsStrip.ToolTip = item.HardwareRadarTooltip;
+            DeviceHardwareMetricsStrip.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            DeviceHardwareMetricsStrip.Visibility = Visibility.Collapsed;
+        }
+
+        OpenLiteConsoleButton.Visibility = item.CanOpenLiteConsole ? Visibility.Visible : Visibility.Collapsed;
+        OpenLiteConsoleButton.IsEnabled = item.CanOpenLiteConsole;
+
         RenameDeviceButton.Visibility = Visibility.Visible;
         EditDeviceButton.Visibility = item.IsCloudSynced || (item.IsLocalDevice && item.LocalProfile is null)
             ? Visibility.Collapsed
@@ -1903,5 +2002,7 @@ public partial class MainWindow : Window
 
         WindowBackdropHelper.ApplyMainWindowBackdrop(this, dark, SidebarBorder);
         activeUpdatePromptWindow?.ApplyTheme(dark);
+        foreach (var consoleWin in activeLiteConsoleWindows.Values)
+            consoleWin.ApplyTheme(dark);
     }
 }

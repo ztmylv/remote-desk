@@ -8,6 +8,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using RemoteDesk.Streaming;
 using RemoteDesk.UI;
+using RemoteDesk.Views;
 using Path = System.IO.Path;
 
 namespace RemoteDesk;
@@ -606,7 +607,11 @@ public partial class MainWindow
             SecurityPinHash: settings.SecurityPinHash,
             SyncServerUrl: IsAccountLoggedIn() ? acc?.ServerUrl : null,
             SyncServerCertThumbprint: acc?.ServerCertThumbprint,
-            SyncSessionToken: sessionToken);
+            SyncSessionToken: sessionToken,
+            LiteConsoleFilesEnabled: settings.LiteConsoleFilesEnabled,
+            LiteConsoleProcessesEnabled: settings.LiteConsoleProcessesEnabled,
+            LiteConsoleTerminalEnabled: settings.LiteConsoleTerminalEnabled,
+            LiveThumbnailEnabled: settings.LiveThumbnailEnabled);
     }
 
     private async Task<bool> PushConfigToDaemonIfRunningAsync()
@@ -777,6 +782,7 @@ public partial class MainWindow
     }
 
     private readonly Dictionary<string, RemoteSessionWindow> activeStreamWindows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LiteConsoleWindow> activeLiteConsoleWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> activeStreamDeviceKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim localControllingStateLock = new(1, 1);
     private volatile bool desiredLocalControllingState;
@@ -903,6 +909,120 @@ public partial class MainWindow
 
         var port = synced.AgentPort > 0 ? synced.AgentPort : AgentIpcConstants.DefaultAgentPort;
         return new AgentPeerSessionContext(port, authKey);
+    }
+
+    private async void OpenLiteConsoleFromCardClicked(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is Button { Tag: DeviceListItem item })
+            await OpenLiteConsoleForItemAsync(item);
+    }
+
+    private async void OpenLiteConsoleFromContextMenuClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { DataContext: DeviceListItem item })
+            await OpenLiteConsoleForItemAsync(item);
+    }
+
+    private async void OpenLiteConsoleSelectedClicked(object sender, RoutedEventArgs e)
+    {
+        if (SelectedListItem is { } item)
+            await OpenLiteConsoleForItemAsync(item);
+    }
+
+    private async Task OpenLiteConsoleForItemAsync(DeviceListItem item)
+    {
+        if (!item.CanOpenLiteConsole || item.SyncedDevice is not { } synced)
+        {
+            ShowStatus("轻控制台仅支持同一账号下在线的可控设备。", warning: true);
+            return;
+        }
+
+        var consoleKey = !string.IsNullOrWhiteSpace(synced.DeviceKey) ? synced.DeviceKey : item.UniqueKey;
+        if (activeLiteConsoleWindows.TryGetValue(consoleKey, out var existing))
+        {
+            if (existing.WindowState == WindowState.Minimized)
+                existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
+        var peerContext = BuildPeerSessionContext(synced);
+        if (peerContext is null)
+        {
+            ShowStatus("缺少同账号安全认证密钥，请先在「网络节点」重新同步账号。", warning: true);
+            return;
+        }
+
+        var fallbackHost = !string.IsNullOrWhiteSpace(synced.VirtualIpv4)
+            ? synced.VirtualIpv4
+            : (synced.LanIpv4 ?? item.HostAddress ?? "");
+        if (string.IsNullOrWhiteSpace(fallbackHost))
+        {
+            ShowStatus("该设备尚未分配有效地址，请等待目标设备在线同步。", warning: true);
+            return;
+        }
+
+        ShowStatus($"正在探测「{item.Name}」轻控制台连接链路…");
+        var resolvedHost = fallbackHost;
+        AgentPeerInfoDto? peerInfo = null;
+
+        try
+        {
+            await EnsureEasyTierPeersFreshForConnectAsync(synced.VirtualIpv4);
+            var activeRouteMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect;
+            using var probePeerClient = new AgentPeerClient();
+            var resolution = await TargetHostResolver.ResolveAsync(
+                synced,
+                easyTierPeers.Select(p => p.Peer).ToList(),
+                peerContext.AgentPort,
+                peerContext.AgentAuthKey,
+                probePeerClient,
+                routeMode: activeRouteMode);
+
+            if (resolution.Succeeded && !string.IsNullOrWhiteSpace(resolution.ResolvedHost))
+            {
+                resolvedHost = resolution.ResolvedHost;
+                peerInfo = resolution.PeerInfo;
+            }
+            else if (activeRouteMode == EasyTierRouteMode.ForceRelay && !string.IsNullOrWhiteSpace(synced.VirtualIpv4))
+            {
+                ShowStatus(resolution.FailureMessage ?? "无法连接目标节点控制服务。", warning: true);
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException or InvalidOperationException)
+        {
+            // Fall back to primary host and let LiteConsoleWindow show live status/retry.
+            resolvedHost = fallbackHost;
+        }
+
+        if (activeLiteConsoleWindows.TryGetValue(consoleKey, out var racedExisting))
+        {
+            if (racedExisting.WindowState == WindowState.Minimized)
+                racedExisting.WindowState = WindowState.Normal;
+            racedExisting.Activate();
+            return;
+        }
+
+        var launchCtx = new LiteConsoleLaunchContext(
+            DisplayName: item.Name,
+            SyncedDevice: synced,
+            TargetHost: resolvedHost,
+            AgentPort: peerContext.AgentPort,
+            AgentAuthKey: peerContext.AgentAuthKey,
+            LocalDeviceKey: EnsureLocalDeviceKeyPersisted(),
+            LocalDeviceName: GetEffectiveLocalDeviceName(),
+            InitialPeerInfo: peerInfo,
+            InitialMetrics: item.HardwareMetrics,
+            UseDarkTheme: settings.UseDarkTheme);
+
+        var consoleWindow = new LiteConsoleWindow(launchCtx) { Owner = this };
+        activeLiteConsoleWindows[consoleKey] = consoleWindow;
+        consoleWindow.Closed += (_, _) => activeLiteConsoleWindows.Remove(consoleKey);
+        consoleWindow.Show();
+        consoleWindow.Activate();
+        ShowStatus($"已打开「{item.Name}」轻控制台 ({resolvedHost}:{peerContext.AgentPort})。");
     }
 
     private void OpenNativeSessionWindow(DeviceProfile device, string targetHost, DeviceListItem? listItem)

@@ -1,0 +1,826 @@
+<Window x:Class="RemoteDesk.Views.LiteConsoleWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="轻控制台 · RemoteDesk"
+        Icon="/Assets/remotedesk.ico"
+        Width="1060"
+        Height="760"
+        MinWidth="840"
+        MinHeight="600"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource WindowSurface}"
+        Foreground="{DynamicResource Ink}"
+        FontFamily="Segoe UI Variable, Microsoft YaHei UI, Segoe UI"
+        FontSize="13"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/LightTheme.xaml" />
+                <ResourceDictionary Source="/GlassControls.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <BooleanToVisibilityConverter x:Key="BoolToVis" />
+
+            <Style x:Key="ConsoleCompactQuietBtn" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="Padding" Value="11,4" />
+                <Setter Property="FontSize" Value="12" />
+            </Style>
+
+            <Style x:Key="ConsoleCompactPrimaryBtn" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="Padding" Value="13,4" />
+                <Setter Property="FontSize" Value="12" />
+            </Style>
+
+            <Style x:Key="ConsoleDangerBtn" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+                <Setter Property="MinHeight" Value="28" />
+                <Setter Property="Padding" Value="10,3" />
+                <Setter Property="FontSize" Value="11.5" />
+                <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+                <Setter Property="Background" Value="{DynamicResource DangerSoft}" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+            </Style>
+
+            <Style x:Key="ConsoleTabButton" TargetType="Button" BasedOn="{StaticResource ButtonBase}">
+                <Setter Property="MinHeight" Value="34" />
+                <Setter Property="Padding" Value="14,5" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter Property="Background" Value="{DynamicResource Hover}" />
+                        <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+                    </Trigger>
+                    <Trigger Property="Tag" Value="Selected">
+                        <Setter Property="Background" Value="{DynamicResource AccentSoft}" />
+                        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorder}" />
+                        <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                        <Setter Property="FontWeight" Value="SemiBold" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+
+            <Style x:Key="ConsolePasswordField" TargetType="PasswordBox">
+                <Setter Property="Background" Value="{DynamicResource Input}" />
+                <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+                <Setter Property="CaretBrush" Value="{DynamicResource Ink}" />
+                <Setter Property="SelectionBrush" Value="{DynamicResource Selection}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource Field}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="MinHeight" Value="36" />
+                <Setter Property="Padding" Value="12,0" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="SnapsToDevicePixels" Value="True" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="PasswordBox">
+                            <Border x:Name="FieldSurface" Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="9" SnapsToDevicePixels="True">
+                                <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="FieldSurface" Property="Opacity" Value="0.5" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+                <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorder}" />
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                        <Setter Property="BorderBrush" Value="{DynamicResource Focus}" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+
+            <Style x:Key="ConsoleDataList" TargetType="ListBox">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+                <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+                <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+                <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListBox">
+                            <Border Background="{TemplateBinding Background}">
+                                <ScrollViewer Focusable="False" Padding="0">
+                                    <ScrollViewer.Resources>
+                                        <Style TargetType="ScrollBar" BasedOn="{StaticResource GlassScrollBar}" />
+                                    </ScrollViewer.Resources>
+                                    <ItemsPresenter SnapsToDevicePixels="True" />
+                                </ScrollViewer>
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="ConsoleRowItem" TargetType="ListBoxItem">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="Margin" Value="0,1" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                            <Border x:Name="RowBd" CornerRadius="8" Background="Transparent"
+                                    BorderBrush="Transparent" BorderThickness="1" Padding="10,7" SnapsToDevicePixels="True">
+                                <ContentPresenter />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource Hover}" />
+                                </Trigger>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource DeviceSelected}" />
+                                    <Setter TargetName="RowBd" Property="BorderBrush" Value="{DynamicResource AccentBorder}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid Margin="16,14,16,14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 1. Top Live Dashboard Header (Metrics + Privacy-Gated Thumbnail) -->
+        <Border Grid.Row="0" Style="{StaticResource DashboardCard}" Padding="16,14" Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="14" />
+                    <ColumnDefinition Width="268" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left: Identity + Hardware Metrics Radar -->
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border x:Name="PinStateBadge" Style="{StaticResource StatusPillBorder}" Margin="0,0,6,0">
+                                <TextBlock x:Name="PinStateBadgeText" Text="检测权限中…" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Muted}" />
+                            </Border>
+                            <Border x:Name="MetricsPollingBadge" Style="{StaticResource StatusPillBorder}" Background="{DynamicResource ReadySoft}">
+                                <TextBlock x:Name="MetricsPollingBadgeText" Text="实时轮询 2s" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Ready}" />
+                            </Border>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="36" Height="36" CornerRadius="10" Background="{DynamicResource AccentSoft}"
+                                    BorderBrush="{DynamicResource AccentBorder}" BorderThickness="1" Margin="0,0,10,0">
+                                <TextBlock Text="&#xE756;" Style="{StaticResource Icon}" FontSize="16"
+                                           Foreground="{DynamicResource Accent}" />
+                            </Border>
+                            <StackPanel VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock x:Name="HeaderDeviceNameText" Text="目标设备" FontSize="16.5" FontWeight="Bold"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="260" VerticalAlignment="Center" />
+                                    <Border Style="{StaticResource StatusPillBorder}" Background="{DynamicResource AccentSoft}" Margin="8,0,0,0">
+                                        <TextBlock x:Name="HeaderHostText" Text="0.0.0.0:47999" FontSize="11"
+                                                   FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                                   Foreground="{DynamicResource Accent}" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock x:Name="HeaderSubtitleText" Text="轻控制台 · 最小权限用户态执行" FontSize="11.5"
+                                           Foreground="{DynamicResource Muted}" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <!-- Hardware Metrics Grid -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- CPU -->
+                        <Border Grid.Column="0" Style="{StaticResource SubPanelCard}" Padding="11,8">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,5">
+                                    <TextBlock x:Name="CpuPercentText" DockPanel.Dock="Right" Text="--%" FontSize="13.5"
+                                               FontWeight="Bold" Foreground="{DynamicResource Accent}" />
+                                    <TextBlock Text="CPU 占用" FontSize="11.5" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" />
+                                </DockPanel>
+                                <ProgressBar x:Name="CpuProgressBar" Style="{StaticResource ModernProgressBar}"
+                                             Minimum="0" Maximum="100" Value="0" />
+                                <TextBlock x:Name="MetricsUpdatedAtText" Text="等待采样…" FontSize="10.5"
+                                           Foreground="{DynamicResource Muted}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Memory -->
+                        <Border Grid.Column="2" Style="{StaticResource SubPanelCard}" Padding="11,8">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,5">
+                                    <TextBlock x:Name="MemoryPercentText" DockPanel.Dock="Right" Text="--%" FontSize="13.5"
+                                               FontWeight="Bold" Foreground="{DynamicResource PurpleAccent}" />
+                                    <TextBlock Text="内存使用" FontSize="11.5" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" />
+                                </DockPanel>
+                                <ProgressBar x:Name="MemoryProgressBar" Style="{StaticResource ModernProgressBar}"
+                                             Foreground="{DynamicResource PurpleAccent}" Minimum="0" Maximum="100" Value="0" />
+                                <TextBlock x:Name="MemoryDetailText" Text="-- / -- GB" FontSize="10.5"
+                                           Foreground="{DynamicResource Muted}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- GPU -->
+                        <Border Grid.Column="4" Style="{StaticResource SubPanelCard}" Padding="11,8">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,5">
+                                    <TextBlock x:Name="GpuPercentText" DockPanel.Dock="Right" Text="--" FontSize="13.5"
+                                               FontWeight="Bold" Foreground="{DynamicResource Ready}" />
+                                    <TextBlock Text="GPU / 温度" FontSize="11.5" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" />
+                                </DockPanel>
+                                <ProgressBar x:Name="GpuProgressBar" Style="{StaticResource ModernProgressBar}"
+                                             Foreground="{DynamicResource Ready}" Minimum="0" Maximum="100" Value="0" />
+                                <TextBlock x:Name="GpuDetailText" Text="暂无独立 GPU 遥测" FontSize="10.5"
+                                           Foreground="{DynamicResource Muted}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+
+                <!-- Right: Privacy-Gated Desktop Thumbnail Card -->
+                <Border Grid.Column="2" Style="{StaticResource SubPanelCard}" Padding="8,7">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="116" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <Border Grid.Row="0" CornerRadius="8" Background="{DynamicResource Input}"
+                                BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" ClipToBounds="True">
+                            <Grid>
+                                <Image x:Name="ThumbnailImage" Stretch="Uniform"
+                                       RenderOptions.BitmapScalingMode="HighQuality" Visibility="Collapsed" />
+
+                                <!-- Sanitized Shield / Placeholder Overlay -->
+                                <StackPanel x:Name="ThumbnailPlaceholder" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="10,4">
+                                    <TextBlock x:Name="ThumbnailPlaceholderIcon" Text="&#xEA18;" Style="{StaticResource Icon}"
+                                               FontSize="22" Foreground="{DynamicResource Muted}" />
+                                    <TextBlock x:Name="ThumbnailPlaceholderTitle" Text="正在获取桌面缩略图…" FontSize="12"
+                                               FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,5,0,1"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="ThumbnailPlaceholderDetail" Text="受防窥与锁屏策略严格保护" FontSize="10.5"
+                                               Foreground="{DynamicResource Muted}" HorizontalAlignment="Center"
+                                               TextAlignment="Center" TextWrapping="Wrap" MaxWidth="220" />
+                                </StackPanel>
+
+                                <Border x:Name="ThumbnailResBadge" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Right"
+                                        Margin="0,0,6,6" CornerRadius="5" Padding="5,1" Background="#AA111216">
+                                    <TextBlock x:Name="ThumbnailResText" Text="480×270" FontSize="10" Foreground="#F5F5F7" />
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <DockPanel Grid.Row="1" Margin="0,6,0,0">
+                            <Button x:Name="RefreshThumbnailButton" DockPanel.Dock="Right" Content="刷新"
+                                    Click="RefreshThumbnailClicked" Style="{StaticResource ConsoleCompactQuietBtn}"
+                                    MinHeight="24" Padding="9,2" FontSize="11" />
+                            <CheckBox x:Name="AutoRefreshThumbnailCheck" Content="自动刷新(5s)"
+                                      VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource Muted}"
+                                      Checked="AutoRefreshThumbnailToggled" Unchecked="AutoRefreshThumbnailToggled" />
+                        </DockPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- 2. Inline Security PIN Unlock Gate (or Legacy Host Warning) -->
+        <Border x:Name="ConsolePinGateBanner" Grid.Row="1" Visibility="Collapsed"
+                Style="{StaticResource DashboardCard}" BorderBrush="{DynamicResource Warning}"
+                Padding="14,11" Margin="0,0,0,10">
+            <StackPanel>
+                <DockPanel Margin="0,0,0,8">
+                    <Border DockPanel.Dock="Right" Style="{StaticResource StatusPillBorder}" Background="{DynamicResource WarningSoft}">
+                        <TextBlock Text="30 分钟会话令牌" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Warning}" />
+                    </Border>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE72E;" Style="{StaticResource Icon}" FontSize="15"
+                                   Foreground="{DynamicResource Warning}" Margin="0,0,8,0" />
+                        <TextBlock Text="目标主机已启用独立安全密码 · 需验证解锁轻控制台" FontSize="13.5" FontWeight="Bold" />
+                    </StackPanel>
+                </DockPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <PasswordBox x:Name="ConsolePinBox" Style="{StaticResource ConsolePasswordField}"
+                                 KeyDown="ConsolePinBoxKeyDown"
+                                 AutomationProperties.AutomationId="LiteConsolePinBox" />
+                    <Button x:Name="UnlockConsoleButton" Grid.Column="1" Content="验证并解锁"
+                            Click="UnlockConsoleClicked" Style="{StaticResource ConsoleCompactPrimaryBtn}"
+                            MinHeight="36" Margin="10,0,0,0" />
+                </Grid>
+                <TextBlock x:Name="ConsolePinFeedbackText" Visibility="Collapsed" FontSize="11.5"
+                           Foreground="{DynamicResource Warning}" Margin="0,6,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="LegacyHostBanner" Grid.Row="1" Visibility="Collapsed"
+                Background="{DynamicResource WarningSoft}" BorderBrush="{DynamicResource Warning}"
+                BorderThickness="1" CornerRadius="12" Padding="14,10" Margin="0,0,0,10">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="&#xE7BA;" Style="{StaticResource Icon}" FontSize="15"
+                           Foreground="{DynamicResource Warning}" Margin="0,0,9,0" />
+                <TextBlock x:Name="LegacyHostBannerText"
+                           Text="目标节点版本较旧，尚未支持 v2.4 轻控制台接口。请将目标电脑的 RemoteDesk 更新至 v2.4 及以上版本。"
+                           FontSize="12.5" Foreground="{DynamicResource Ink}" TextWrapping="Wrap" VerticalAlignment="Center" />
+            </StackPanel>
+        </Border>
+
+        <!-- 3. Navigation Tab Strip -->
+        <DockPanel Grid.Row="2" Margin="0,0,0,10">
+            <Button x:Name="RefreshHostCapabilitiesButton" DockPanel.Dock="Right"
+                    Click="RefreshHostCapabilitiesClicked" Style="{StaticResource ConsoleCompactQuietBtn}"
+                    ToolTip="重新检测目标节点轻控制台权限与在线状态">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE72C;" Style="{StaticResource Icon}" FontSize="12" Margin="0,0,6,0" />
+                    <TextBlock Text="重新检测状态" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
+            <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorder}"
+                    BorderThickness="1" CornerRadius="11" Padding="4" HorizontalAlignment="Left">
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="TabFilesButton" Tag="Selected" Click="SelectFilesTabClicked"
+                            Style="{StaticResource ConsoleTabButton}" Margin="0,0,4,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE8B7;" Style="{StaticResource Icon}" FontSize="13" Margin="0,0,6,0" />
+                            <TextBlock Text="双向文件管理" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="TabProcessesButton" Click="SelectProcessesTabClicked"
+                            Style="{StaticResource ConsoleTabButton}" Margin="0,0,4,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE9D9;" Style="{StaticResource Icon}" FontSize="13" Margin="0,0,6,0" />
+                            <TextBlock Text="进程管理" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="TabTerminalButton" Click="SelectTerminalTabClicked"
+                            Style="{StaticResource ConsoleTabButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE756;" Style="{StaticResource Icon}" FontSize="13" Margin="0,0,6,0" />
+                            <TextBlock Text="迷你终端" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Border>
+        </DockPanel>
+
+        <!-- 4. Tab Content Container -->
+        <Border Grid.Row="3" Style="{StaticResource DashboardCard}" Padding="14,12">
+            <Grid>
+                <!-- TAB 1: Bidirectional File Manager -->
+                <Grid x:Name="FilesTabPanel">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Row 0: Quick Links + Drive Selector + Upload/Download -->
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="UploadFileButton" Click="UploadFileClicked"
+                                    Style="{StaticResource ConsoleCompactPrimaryBtn}" Margin="0,0,6,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE898;" Style="{StaticResource Icon}" FontSize="12" Margin="0,0,5,0" />
+                                    <TextBlock Text="上传文件" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="DownloadFileButton" Click="DownloadSelectedFileClicked"
+                                    Style="{StaticResource ConsoleCompactQuietBtn}" IsEnabled="False">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE896;" Style="{StaticResource Icon}" FontSize="12" Margin="0,0,5,0" />
+                                    <TextBlock Text="下载到本地" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ComboBox x:Name="DriveSelectorCombo" Style="{StaticResource ModernComboBox}"
+                                      MinWidth="86" MinHeight="32" Height="32" Margin="0,0,8,0"
+                                      SelectionChanged="DriveSelectorChanged"
+                                      ToolTip="切换磁盘驱动器" />
+                            <ItemsControl x:Name="QuickLinksList">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Content="{Binding DisplayLabel}" Tag="{Binding Path}"
+                                                Click="QuickLinkClicked"
+                                                Style="{StaticResource ConsoleCompactQuietBtn}"
+                                                MinHeight="30" Padding="10,3" Margin="0,0,6,0" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <!-- Row 1: Path Breadcrumb / Up / Refresh -->
+                    <Grid Grid.Row="1" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <Button x:Name="ParentDirButton" Grid.Column="0" Click="NavigateParentClicked"
+                                Style="{StaticResource ConsoleCompactQuietBtn}" Margin="0,0,6,0" IsEnabled="False">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE74A;" Style="{StaticResource Icon}" FontSize="11" Margin="0,0,5,0" />
+                                <TextBlock Text="上一级" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <TextBox x:Name="CurrentPathInput" Grid.Column="1" Style="{StaticResource DeviceField}"
+                                 MinHeight="32" Height="32" FontFamily="Cascadia Mono, Consolas, Segoe UI" FontSize="12"
+                                 KeyDown="CurrentPathInputKeyDown"
+                                 ToolTip="输入远程目录路径后按 Enter 跳转" />
+
+                        <Button Grid.Column="2" Content="前往" Click="NavigateToInputPathClicked"
+                                Style="{StaticResource ConsoleCompactQuietBtn}" Margin="6,0,0,0" />
+                        <Button x:Name="RefreshFilesButton" Grid.Column="3" Click="RefreshFilesClicked"
+                                Style="{StaticResource ConsoleCompactQuietBtn}" Margin="6,0,0,0">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE72C;" Style="{StaticResource Icon}" FontSize="11.5" Margin="0,0,5,0" />
+                                <TextBlock Text="刷新" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <!-- Row 2: Column Header -->
+                    <Border Grid.Row="2" Background="{DynamicResource SurfaceElevated}" CornerRadius="7"
+                            Padding="10,6" Margin="0,0,0,4">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="110" />
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="74" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="名称" Style="{StaticResource SectionHeader}" />
+                            <TextBlock Grid.Column="1" Text="大小" Style="{StaticResource SectionHeader}" HorizontalAlignment="Right" Margin="0,0,12,0" />
+                            <TextBlock Grid.Column="2" Text="修改时间" Style="{StaticResource SectionHeader}" />
+                            <TextBlock Grid.Column="3" Text="操作" Style="{StaticResource SectionHeader}" HorizontalAlignment="Center" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Row 3: File List + Empty/Disabled State -->
+                    <Grid Grid.Row="3">
+                        <ListBox x:Name="FileEntriesList" Style="{StaticResource ConsoleDataList}"
+                                 ItemContainerStyle="{StaticResource ConsoleRowItem}"
+                                 SelectionChanged="FileEntrySelectionChanged"
+                                 MouseDoubleClick="FileEntryDoubleClicked">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="110" />
+                                            <ColumnDefinition Width="140" />
+                                            <ColumnDefinition Width="74" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding IconGlyph}" Style="{StaticResource Icon}" FontSize="14"
+                                                       Margin="0,0,8,0" Foreground="{DynamicResource Accent}" />
+                                            <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="Medium"
+                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"
+                                                       VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="{Binding SizeDisplay}" FontSize="12"
+                                                   Foreground="{DynamicResource Muted}" HorizontalAlignment="Right"
+                                                   VerticalAlignment="Center" Margin="0,0,12,0" />
+                                        <TextBlock Grid.Column="2" Text="{Binding ModifiedDisplay}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Muted}" VerticalAlignment="Center" />
+                                        <Button Grid.Column="3" Content="下载" Tag="{Binding}"
+                                                Click="DownloadRowFileClicked"
+                                                Visibility="{Binding CanDownload, Converter={StaticResource BoolToVis}}"
+                                                Style="{StaticResource ConsoleCompactQuietBtn}"
+                                                MinHeight="24" Padding="8,1" FontSize="11" HorizontalAlignment="Center" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <StackPanel x:Name="FilesEmptyOverlay" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20">
+                            <TextBlock x:Name="FilesEmptyIcon" Text="&#xE8B7;" Style="{StaticResource Icon}" FontSize="28"
+                                       Foreground="{DynamicResource Muted}" Opacity="0.6" />
+                            <TextBlock x:Name="FilesEmptyTitle" Text="目录为空" FontSize="13.5" FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" Margin="0,8,0,3" />
+                            <TextBlock x:Name="FilesEmptyDetail" Text="" FontSize="12" Foreground="{DynamicResource Muted}"
+                                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="440" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Row 4: Resumable Transfer Progress Bar -->
+                    <Border x:Name="TransferProgressCard" Grid.Row="4" Visibility="Collapsed"
+                            Style="{StaticResource SubPanelCard}" Padding="12,9" Margin="0,8,0,0">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                                <Button x:Name="CancelTransferButton" DockPanel.Dock="Right" Content="取消传输"
+                                        Click="CancelTransferClicked" Style="{StaticResource ConsoleDangerBtn}"
+                                        MinHeight="24" Margin="10,0,0,0" />
+                                <TextBlock x:Name="TransferStatsText" DockPanel.Dock="Right" Text="0%" FontSize="11.5"
+                                           FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                           Foreground="{DynamicResource Accent}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="TransferTitleText" Text="正在传输…" FontSize="12.5" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,10,0" />
+                            </DockPanel>
+                            <ProgressBar x:Name="TransferProgressBar" Grid.Row="1" Style="{StaticResource ModernProgressBar}"
+                                         Minimum="0" Maximum="100" Value="0" />
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- TAB 2: Process Manager -->
+                <Grid x:Name="ProcessesTabPanel" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Toolbar -->
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Border Style="{StaticResource StatusPillBorder}" Margin="0,0,8,0">
+                                <TextBlock x:Name="ProcessCountText" Text="0 个进程" FontSize="11.5" Foreground="{DynamicResource Muted}" />
+                            </Border>
+                            <ComboBox x:Name="ProcessSortCombo" Style="{StaticResource ModernComboBox}"
+                                      MinWidth="156" MinHeight="32" Height="32" Margin="0,0,8,0"
+                                      SelectionChanged="ProcessSortChanged">
+                                <ComboBoxItem Content="按 CPU 占用排序" Tag="cpu" IsSelected="True" />
+                                <ComboBoxItem Content="按内存占用排序" Tag="memory" />
+                                <ComboBoxItem Content="按进程名称排序" Tag="name" />
+                                <ComboBoxItem Content="按 PID 排序" Tag="pid" />
+                            </ComboBox>
+                            <Button x:Name="RefreshProcessesButton" Click="RefreshProcessesClicked"
+                                    Style="{StaticResource ConsoleCompactQuietBtn}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE72C;" Style="{StaticResource Icon}" FontSize="11.5" Margin="0,0,5,0" />
+                                    <TextBlock Text="刷新进程" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <Grid Margin="0,0,10,0">
+                            <TextBox x:Name="ProcessSearchInput" Style="{StaticResource DeviceField}"
+                                     MinHeight="32" Height="32" TextChanged="ProcessSearchTextChanged"
+                                     ToolTip="按进程名称、PID 或用户名筛选" />
+                            <TextBlock x:Name="ProcessSearchPlaceholder" Text="搜索进程名称、PID 或用户…" FontSize="12"
+                                       Foreground="{DynamicResource Muted}" Margin="13,0,0,0" VerticalAlignment="Center"
+                                       IsHitTestVisible="False" />
+                        </Grid>
+                    </DockPanel>
+
+                    <!-- Inline Kill Confirmation Banner -->
+                    <Border x:Name="KillProcessConfirmBanner" Grid.Row="1" Visibility="Collapsed"
+                            Background="{DynamicResource DangerSoft}" BorderBrush="{DynamicResource Danger}"
+                            BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,0,0,8">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button x:Name="ConfirmKillProcessButton" Content="确认结束进程"
+                                        Click="ConfirmKillProcessClicked" Style="{StaticResource ConsoleDangerBtn}"
+                                        FontWeight="SemiBold" Margin="0,0,6,0" />
+                                <Button Content="取消" Click="CancelKillProcessClicked"
+                                        Style="{StaticResource ConsoleCompactQuietBtn}" MinHeight="28" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE7BA;" Style="{StaticResource Icon}" FontSize="14"
+                                           Foreground="{DynamicResource Danger}" Margin="0,0,8,0" />
+                                <TextBlock x:Name="KillProcessConfirmText" Text="确定要结束选定进程吗？"
+                                           FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Column Header -->
+                    <Border Grid.Row="2" Background="{DynamicResource SurfaceElevated}" CornerRadius="7"
+                            Padding="10,6" Margin="0,0,0,4">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="74" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="86" />
+                                <ColumnDefinition Width="106" />
+                                <ColumnDefinition Width="110" />
+                                <ColumnDefinition Width="96" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="PID" Style="{StaticResource SectionHeader}" />
+                            <TextBlock Grid.Column="1" Text="进程名称" Style="{StaticResource SectionHeader}" />
+                            <TextBlock Grid.Column="2" Text="CPU %" Style="{StaticResource SectionHeader}" HorizontalAlignment="Right" Margin="0,0,10,0" />
+                            <TextBlock Grid.Column="3" Text="内存" Style="{StaticResource SectionHeader}" HorizontalAlignment="Right" Margin="0,0,10,0" />
+                            <TextBlock Grid.Column="4" Text="用户" Style="{StaticResource SectionHeader}" />
+                            <TextBlock Grid.Column="5" Text="操作" Style="{StaticResource SectionHeader}" HorizontalAlignment="Center" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Process List -->
+                    <Grid Grid.Row="3">
+                        <ListBox x:Name="ProcessesList" Style="{StaticResource ConsoleDataList}"
+                                 ItemContainerStyle="{StaticResource ConsoleRowItem}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="74" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="86" />
+                                            <ColumnDefinition Width="106" />
+                                            <ColumnDefinition Width="110" />
+                                            <ColumnDefinition Width="96" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <TextBlock Grid.Column="0" Text="{Binding Pid}" FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                                   FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" />
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                            <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="Medium"
+                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            <Border Visibility="{Binding IsProtected, Converter={StaticResource BoolToVis}}"
+                                                    Background="{DynamicResource WarningSoft}" CornerRadius="5"
+                                                    Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="受保护" FontSize="10" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Warning}" />
+                                            </Border>
+                                        </StackPanel>
+
+                                        <TextBlock Grid.Column="2" Text="{Binding CpuDisplay}" FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                                   FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                        <TextBlock Grid.Column="3" Text="{Binding MemoryDisplay}" FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                                   FontSize="12" Foreground="{DynamicResource Muted}" HorizontalAlignment="Right"
+                                                   VerticalAlignment="Center" Margin="0,0,10,0" />
+                                        <TextBlock Grid.Column="4" Text="{Binding UserDisplay}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" Margin="0,0,6,0" />
+
+                                        <Button Grid.Column="5" Content="结束进程" Tag="{Binding}"
+                                                Click="RequestKillProcessClicked"
+                                                IsEnabled="{Binding CanKill}"
+                                                ToolTip="{Binding KillTooltip}"
+                                                Style="{StaticResource ConsoleDangerBtn}"
+                                                MinHeight="24" Padding="8,1" HorizontalAlignment="Center" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <StackPanel x:Name="ProcessesEmptyOverlay" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20">
+                            <TextBlock x:Name="ProcessesEmptyIcon" Text="&#xE9D9;" Style="{StaticResource Icon}" FontSize="28"
+                                       Foreground="{DynamicResource Muted}" Opacity="0.6" />
+                            <TextBlock x:Name="ProcessesEmptyTitle" Text="暂无进程数据" FontSize="13.5" FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" Margin="0,8,0,3" />
+                            <TextBlock x:Name="ProcessesEmptyDetail" Text="" FontSize="12" Foreground="{DynamicResource Muted}"
+                                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="440" />
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+
+                <!-- TAB 3: Mini Terminal over TCP 47999 WebSocket -->
+                <Grid x:Name="TerminalTabPanel" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Terminal Toolbar & Quick Commands -->
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="TerminalClearButton" Content="清屏" Click="TerminalClearClicked"
+                                    Style="{StaticResource ConsoleCompactQuietBtn}" Margin="0,0,6,0" />
+                            <Button x:Name="TerminalReconnectButton" Content="连接终端" Click="TerminalReconnectClicked"
+                                    Style="{StaticResource ConsoleCompactPrimaryBtn}" />
+                        </StackPanel>
+
+                        <WrapPanel VerticalAlignment="Center">
+                            <Border Style="{StaticResource StatusPillBorder}" Margin="0,0,8,4">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse x:Name="TerminalStateDot" Width="7" Height="7" Margin="0,0,6,0"
+                                             Fill="{DynamicResource Muted}" />
+                                    <TextBlock x:Name="TerminalStateText" Text="未连接" FontSize="11.5" FontWeight="Medium"
+                                               Foreground="{DynamicResource Muted}" />
+                                </StackPanel>
+                            </Border>
+                            <Button Content="nvidia-smi" Tag="nvidia-smi" Click="TerminalQuickCommandClicked"
+                                    Style="{StaticResource ConsoleCompactQuietBtn}" MinHeight="28" Padding="9,2" Margin="0,0,5,4" />
+                            <Button Content="git status" Tag="git status" Click="TerminalQuickCommandClicked"
+                                    Style="{StaticResource ConsoleCompactQuietBtn}" MinHeight="28" Padding="9,2" Margin="0,0,5,4" />
+                            <Button Content="ipconfig" Tag="ipconfig" Click="TerminalQuickCommandClicked"
+                                    Style="{StaticResource ConsoleCompactQuietBtn}" MinHeight="28" Padding="9,2" Margin="0,0,5,4" />
+                            <Button Content="Ctrl+C" Click="TerminalSendSigIntClicked"
+                                    Style="{StaticResource ConsoleDangerBtn}" MinHeight="28" Padding="9,2" Margin="0,0,5,4" />
+                        </WrapPanel>
+                    </DockPanel>
+
+                    <!-- Terminal Output Viewport -->
+                    <Grid Grid.Row="1">
+                        <Border CornerRadius="10" Background="#111318" BorderBrush="{DynamicResource CardBorder}"
+                                BorderThickness="1" Padding="10,8">
+                            <TextBox x:Name="TerminalOutputBox"
+                                     IsReadOnly="True"
+                                     AcceptsReturn="True"
+                                     TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto"
+                                     HorizontalScrollBarVisibility="Disabled"
+                                     Background="Transparent"
+                                     Foreground="#E5E9F0"
+                                     BorderThickness="0"
+                                     FontFamily="Cascadia Mono, Consolas, Courier New"
+                                     FontSize="12.5"
+                                     SizeChanged="TerminalOutputSizeChanged" />
+                        </Border>
+
+                        <!-- Friendly Disabled Guide Overlay (403 FEATURE_DISABLED) -->
+                        <Border x:Name="TerminalDisabledOverlay" Visibility="Collapsed"
+                                CornerRadius="10" Background="{DynamicResource Card}"
+                                BorderBrush="{DynamicResource Warning}" BorderThickness="1" Padding="24">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="480">
+                                <TextBlock Text="&#xE72E;" Style="{StaticResource Icon}" FontSize="30"
+                                           Foreground="{DynamicResource Warning}" />
+                                <TextBlock Text="被控端未开启远程迷你终端" FontSize="16" FontWeight="Bold"
+                                           HorizontalAlignment="Center" Margin="0,10,0,6" />
+                                <TextBlock Text="出于最小权限与安全隔离原则，远程迷你终端默认处于关闭状态。请在目标电脑打开 RemoteDesk →「本机被控」→「轻控制台权限（最小权限用户态执行）」，手动开启「允许远程迷你终端」后再试。"
+                                           FontSize="12.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"
+                                           TextAlignment="Center" LineHeight="20" />
+                                <Button Content="我已开启，重新检测并连接" Click="TerminalRetryAfterEnableClicked"
+                                        Style="{StaticResource ConsoleCompactPrimaryBtn}" HorizontalAlignment="Center"
+                                        Margin="0,14,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- Command Input Bar -->
+                    <Grid Grid.Row="2" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Grid.Column="0" Background="{DynamicResource SurfaceElevated}" CornerRadius="9"
+                                Padding="10,0" Margin="0,0,6,0">
+                            <TextBlock Text="$" FontFamily="Cascadia Mono, Consolas, Segoe UI" FontSize="13.5"
+                                       FontWeight="Bold" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" />
+                        </Border>
+
+                        <TextBox x:Name="TerminalCommandInput" Grid.Column="1" Style="{StaticResource DeviceField}"
+                                 MinHeight="34" Height="34"
+                                 FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="12.5"
+                                 PreviewKeyDown="TerminalCommandInputPreviewKeyDown"
+                                 ToolTip="输入命令并按 Enter 发送（支持 ↑ / ↓ 浏览历史命令）" />
+
+                        <Button x:Name="TerminalSendButton" Grid.Column="2" Content="发送"
+                                Click="TerminalSendClicked" Style="{StaticResource ConsoleCompactPrimaryBtn}"
+                                MinHeight="34" Margin="6,0,0,0" />
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- 5. Compact Bottom Status Strip -->
+        <DockPanel Grid.Row="4" Margin="2,8,2,0">
+            <TextBlock x:Name="FooterStatusText" Text="就绪" FontSize="11.5"
+                       Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+        </DockPanel>
+    </Grid>
+</Window>
