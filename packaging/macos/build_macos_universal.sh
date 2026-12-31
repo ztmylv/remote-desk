@@ -93,7 +93,7 @@ if [[ -z "$VERSION" ]]; then
     VERSION="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' "$CSPROJ_PATH" | head -n 1 | tr -d '[:space:]\r')"
   fi
   if [[ -z "$VERSION" ]]; then
-    VERSION="2.3.0"
+    VERSION="2.4.0"
   fi
 fi
 

@@ -29,7 +29,7 @@ public partial class MainWindow
     private bool isSyncingAutoUpdateToggle = true;
 
     private string CurrentAppVersion =>
-        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.3.0";
+        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.4.0";
 
     private string GetEffectiveUpdateRepository()
     {

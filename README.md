@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-zh-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-zh-light.svg" />
-    <img src="docs/images/hero-zh-light.svg" alt="RemoteDesk 2.3 — 五端一体化零配置高刷远程桌面平台" width="100%" />
+    <img src="docs/images/hero-zh-light.svg" alt="RemoteDesk 2.4 — 五端一体化零配置高刷远程桌面平台" width="100%" />
   </picture>
 </p>
 
@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/ztmylv/remote-desk/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.3.0-0ea5e9?labelColor=203445&style=flat-square" alt="Latest Release v2.3.0" />
+    <img src="https://img.shields.io/badge/Release-v2.4.0-0ea5e9?labelColor=203445&style=flat-square" alt="Latest Release v2.4.0" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0284c7?labelColor=203445&style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-38bdf8?labelColor=203445&style=flat-square&logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  <a href="#v23-重磅更新"><strong>v2.3 重磅更新</strong></a> ·
+  <a href="#v24-重磅更新"><strong>v2.4 重磅更新</strong></a> ·
   <a href="#全平台支持矩阵"><strong>全平台矩阵</strong></a> ·
   <a href="#核心能力"><strong>核心能力</strong></a> ·
   <a href="#界面预览"><strong>界面预览</strong></a> ·
@@ -42,24 +42,27 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/remotedesk-demo.gif" alt="RemoteDesk 2.3 全平台高刷控屏与跨网组网演示" width="920" />
+  <img src="docs/images/remotedesk-demo.gif" alt="RemoteDesk 2.4 全平台高刷控屏与跨网组网演示" width="920" />
   <br />
   <sub>内置原生 StreamCore 零拷贝硬解 · 五端账号云同步与 EasyTier 跨网直连 · 桌面与移动端一体化高刷远控体验</sub>
 </p>
 
 ---
 
-## v2.3 重磅更新
+## v2.4 重磅更新
 
 > [!IMPORTANT]
-> **[RemoteDesk v2.3.0](https://github.com/ztmylv/remote-desk/releases/tag/v2.3.0) · 五端主动更新弹窗、防窥 2.0 与零开销即时回放**
+> **[RemoteDesk v2.4.0](https://github.com/ztmylv/remote-desk/releases/tag/v2.4.0) · 轻量控制台（Lite Console）、实时硬件状态雷达、断点续传文件与迷你终端**
 >
-> - **五端统一主动更新弹窗、Markdown 更新日志与 Ubuntu 系统内更新**：后台启动与 6 小时定时检测仅比对版本并拉取 GitHub Release 更新日志，彻底告别静默偷下与未经同意自动重启；全端统一采用原生 Markdown 更新说明排版与「立即更新 / 暂不更新 / 忽略此版本」三态操作，严格遵循远控与后台免打扰策略（侧栏与设置页显示更新徽标）；**Ubuntu 新增 `pkexec apt-get install` 图形提权一键系统内 `.deb` 更新**（含 SHA-256 校验与提权不可用时的终端命令回退）；补齐 macOS / iOS 启动自动检测与更新弹窗，并统一 Android 更新文案与免打扰策略。
-> - **防窥 2.0（实时物理入侵分级预警 + 4 套原生动态伪装皮肤）**：在 `AgentPeerServer`（`TCP 47999`）上新增 HMAC 鉴权 SSE 实时事件流（`GET /agent/v1/events`）；Windows 被控端接入 Raw Input（`RIDEV_INPUTSINK`）精准过滤远控注入与微抖动误报，支持「物理键鼠触碰预警」与「`Ctrl+Alt+End` 本地强行解除告警 + 可选自动锁屏（默认关闭）」两级实时推送（零摄像头隐私争议）；在完整兼容 `v2.2.9` 自定义图片/GIF 的基础上，新增 4 套零 WebView 原生低功耗动态伪装皮肤（极简大时钟铭牌、柔和系统更新、极客编译终端/数字雨、专注番茄钟看板），支持本机设置与五端控制端热切换。
-> - **零开销「时光倒流」即时回放、手动长录制与一键原画截图**：跨五端 `StreamCore` 新增零重编码环形缓冲引擎（支持开关与 30 / 60 / 120 秒时长及内存上限保护，按关键帧边界切分确保秒出画面）、一键手动长录制与导出阶段调用平台原生编码器（Windows MF / Apple AudioToolbox / Android AMediaCodec / Ubuntu FFmpeg）将 Opus 轻转 AAC 封装为 `faststart` 标准 `.mp4`（兼容相册、微信与主流播放器）；桌面端支持无损 PNG 原画截图并可选同步至剪贴板，移动端直接保存至系统相册。
-> - **升级提示与验证说明**：`v2.2.10` 及支持应用内更新的版本可直接检查更新升级；Windows 手动运行 `RemoteDesk.Windows-win-Setup.exe` 覆盖安装前建议先退出旧版客户端并停止 `RemoteDeskAgent` 服务（仍停留在 `v2.2.9` 的 Windows 用户请直接下载 `Setup.exe` 覆盖安装，无需卸载，保留全部本机配置与设备列表）；Ubuntu 用户安装本版 `.deb` 后即可从下个版本起体验系统内一键更新。本次发布已完成本地 `.NET` / Python / Android 单元测试、iOS 工程干跑校验及 GitHub Actions 全五端自动构建验证。
+> - **免开画面「轻量控制台」与实时硬件状态雷达**：五端设备列表直接展示被控端实时 CPU / GPU / 显存 / 内存占用与温度等硬件雷达指标（同步服务端向后兼容可选 `hardwareMetrics` 上报）；支持按需拉取带隐私与锁屏双重拦截保护的桌面实时缩略图（开启防窥或锁屏时严格 fail-closed 不泄露桌面）；无需拉起高刷视频串流即可一键进入轻量控制台完成日常运维。
+> - **4 MiB 分块断点续传双向文件管理与移动端快传**：支持五端远程目录浏览、4 MiB 分块双向上传/下载、SHA-256 校验与中断断点续传；Android 新增系统分享菜单（Share Intent）一键快传，iOS 保持零 `.appex` 扩展设计（仅占 1 个免费 Apple ID 名额）并在应用内支持相册/文件快速发送。
+> - **最小权限用户态进程管理（含 GPU 占用与 GPU 排序）与 WebSocket 迷你终端**：Windows / macOS / Ubuntu 被控端将文件、进程与终端操作严格隔离在桌面交互用户上下文中执行，并支持主机端细粒度权限开关；进程管理器新增单进程 GPU 占用监控与 **GPU 排序**（五端同步展示与排序）；内置 HMAC 首包鉴权的原生伪终端（Windows ConPTY / macOS & Linux PTY over WebSocket）。
+> - **移动端跨网与桥接稳定性加固**：加固移动端 EasyTier `no_tun` 代理端口转发自动恢复，修复 Windows `SessionBridge` 多实例命名管道 ACL 与桥接拉起竞态，统一跨端 Lite Console 超时与显存格式化展示。
+> - **升级提示与验证说明**：`v2.3.0` 及支持应用内更新的版本可直接检查更新升级（Windows / Ubuntu / Android 均支持应用内安装）；Windows 手动运行 `RemoteDesk.Windows-win-Setup.exe` 覆盖安装前建议先退出旧客户端并停止 `RemoteDeskAgent` 服务（保留全部本机配置与设备列表）。建议控制端与被控端同步升级至 `v2.4.0` 以体验完整轻量控制台能力。
 >
 > **此前版本**
+>
+> - **`v2.3.0` 五端主动更新弹窗、防窥 2.0 与零开销即时回放**：五端统一原生 Markdown 主动更新弹窗与三态免打扰策略，Ubuntu 新增 `pkexec apt-get install` 系统内一键 `.deb` 更新；`AgentPeerServer` 新增 HMAC 鉴权 SSE 事件流，Windows 接入 Raw Input 物理入侵分级预警（可选强行解除自动锁屏）并新增 4 套零 WebView 原生动态伪装皮肤；跨五端 `StreamCore` 新增零重编码环形缓冲「时光倒流」即时回放、手动长录制（快速转 AAC 封装 `faststart` `.mp4`）与一键原画 PNG 截图。
 >
 > - **`v2.2.10` Windows 启动闪退热修复（防窥背景填充模式初始化空引用）**：修复 WPF 主窗口 `InitializeComponent()` 期间「防窥背景」单选框触发 `HostPrivacyBgFitModeChanged` 导致的 `NullReferenceException` 崩溃，并为本机与串流窗口的防窥背景异步事件补充初始化保护与异常状态回滚。
 >
@@ -97,7 +100,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/ecosystem-zh-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/images/ecosystem-zh-light.svg" />
-    <img src="docs/images/ecosystem-zh-light.svg" alt="RemoteDesk 2.3 五端生态拓扑与全平台支持矩阵" width="100%" />
+    <img src="docs/images/ecosystem-zh-light.svg" alt="RemoteDesk 2.4 五端生态拓扑与全平台支持矩阵" width="100%" />
   </picture>
 </p>
 
@@ -111,9 +114,9 @@
 
 ---
 
-## 为什么选择 RemoteDesk 2.3？
+## 为什么选择 RemoteDesk 2.4？
 
-| 对比维度 | 传统组合方案（手动 Moonlight + RustDesk） | RemoteDesk 2.3 五端一体化平台 |
+| 对比维度 | 传统组合方案（手动 Moonlight + RustDesk） | RemoteDesk 2.4 五端一体化平台 |
 | --- | --- | --- |
 | **控屏内核与集成度** | 仅作为外部启动器，另弹窗打开第三方软件，无移动端统一内核 | **内置原生 `StreamCore` 硬解内核**（Windows D3D11VA / Apple VideoToolbox + Metal / Linux VA-API / Android `AMediaCodec`），连接、解码与键鼠全在主程序内完成 |
 | **交互与多端体验** | Moonlight 默认全屏锁鼠，日常办公易迷失焦点 | **窗口 / 全屏随时切换 + 四边贴合悬浮胶囊**：桌面「办公自由 / 游戏锁鼠」双模式，移动端「平板触控 / 触控板」统一手势引擎、iOS 应用内灵动岛模式与类 UU 快捷功能键盘面板 |
@@ -219,18 +222,18 @@ flowchart LR
 
 ## 快速上手与全平台下载
 
-### 全平台安装包（`v2.3.0`）
+### 全平台安装包（`v2.4.0`）
 
 | 平台 | 最新版本发行文件 | 下载与文档入口 | 说明 |
 | --- | --- | --- | --- |
 | **Windows x64** | `RemoteDesk.Windows-win-Setup.exe` | [直接下载](https://github.com/ztmylv/remote-desk/releases/latest/download/RemoteDesk.Windows-win-Setup.exe) | Velopack 一键安装包，含 `RemoteDeskAgent` 守护、D3D11VA 硬解内核与自动更新源（含 `.sha256`） |
-| **macOS Universal2** | `RemoteDesk-2.3.0-macos-universal.dmg` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) | 原生 `arm64 + x86_64` 通用镜像（含 `.zip` 与 `.sha256`） |
-| **Ubuntu LTS x64** | `remotedesk_2.3.0_ubuntu24.04_amd64.deb`<br />`remotedesk_2.3.0_ubuntu22.04_amd64.deb` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) | 自包含 `.deb`（兼容 Ubuntu 22.04 / 24.04 / 26.04 LTS，支持系统内 `pkexec` 一键更新） |
-| **iOS / iPadOS arm64** | `RemoteDesk-2.3.0-ios-arm64-unsigned.ipa` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) | 未签名 `.ipa`（支持 AltStore / SideStore / Sideloadly / TrollStore） |
-| **Android arm64** | `RemoteDesk-2.3.0-android-arm64-preview.apk` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) | CI 已签名 APK（Android 10+，`arm64-v8a`，支持直接安装或 ADB） |
+| **macOS Universal2** | `RemoteDesk-2.4.0-macos-universal.dmg` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [macOS 指南](docs/macos-support-guide.md) | 原生 `arm64 + x86_64` 通用镜像（含 `.zip` 与 `.sha256`） |
+| **Ubuntu LTS x64** | `remotedesk_2.4.0_ubuntu24.04_amd64.deb`<br />`remotedesk_2.4.0_ubuntu22.04_amd64.deb` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Ubuntu 指南](docs/ubuntu-support-guide.md) | 自包含 `.deb`（兼容 Ubuntu 22.04 / 24.04 / 26.04 LTS，支持系统内 `pkexec` 一键更新） |
+| **iOS / iPadOS arm64** | `RemoteDesk-2.4.0-ios-arm64-unsigned.ipa` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [iOS 指南](docs/ios-support-guide.md) | 未签名 `.ipa`（支持 AltStore / SideStore / Sideloadly / TrollStore） |
+| **Android arm64** | `RemoteDesk-2.4.0-android-arm64-preview.apk` | [Releases 下载](https://github.com/ztmylv/remote-desk/releases/latest) · [Android 指南](docs/android-support-guide.md) | CI 已签名 APK（Android 10+，`arm64-v8a`，支持直接安装或 ADB） |
 
 > [!NOTE]
-> **Windows 覆盖升级提示**：手动运行 `RemoteDesk.Windows-win-Setup.exe` 覆盖升级至 `v2.3.0` 前，建议先退出旧客户端并停止运行中的 `RemoteDeskAgent` 服务，避免文件占用导致升级延迟；无需卸载，原有配置、账号登录与设备列表均完整保留（仍停留在 `v2.2.9` 的用户可直接运行本安装包覆盖恢复）。
+> **Windows 覆盖升级提示**：手动运行 `RemoteDesk.Windows-win-Setup.exe` 覆盖升级至 `v2.4.0` 前，建议先退出旧客户端并停止运行中的 `RemoteDeskAgent` 服务，避免文件占用导致升级延迟；无需卸载，原有配置、账号登录与设备列表均完整保留（仍停留在 `v2.2.9` 的用户可直接运行本安装包覆盖恢复）。
 
 <details>
 <summary>Ubuntu 22.04 / 24.04 / 26.04 LTS 快速安装命令</summary>
@@ -238,7 +241,7 @@ flowchart LR
 ```bash
 sudo apt-get update
 # 以 Ubuntu 24.04 为例。22.04 请使用对应版本的 deb。
-sudo apt-get install -y ./remotedesk_2.3.0_ubuntu24.04_amd64.deb
+sudo apt-get install -y ./remotedesk_2.4.0_ubuntu24.04_amd64.deb
 sudo systemctl enable --now remotedesk-agent.service
 ```
 
@@ -257,7 +260,7 @@ sudo systemctl enable --now remotedesk-agent.service
 
 ```bash
 # 方式 1：从已下载的 Universal2 .dmg 一键安装应用、CLI 与 launchd 守护服务
-bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.3.0-macos-universal.dmg --enable-service
+bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.4.0-macos-universal.dmg --enable-service
 
 # 方式 2：若直接拖拽到 /Applications 安装未公证版本，首次运行请移除隔离属性
 xattr -dr com.apple.quarantine /Applications/RemoteDesk.app
@@ -271,7 +274,7 @@ open /Applications/RemoteDesk.app
 <details>
 <summary>iOS / iPadOS 16+ 未签名 .ipa 自签与安装步骤</summary>
 
-1. 从 [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) 下载 `RemoteDesk-2.3.0-ios-arm64-unsigned.ipa`。
+1. 从 [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) 下载 `RemoteDesk-2.4.0-ios-arm64-unsigned.ipa`。
 2. 选择任意安装工具安装至设备（无需付费 Apple 开发者账号）：
    - **AltStore / SideStore**：导入「文件」App 后在 **My Apps → `+`** 选择 `.ipa`（支持 Wi-Fi 自动续签）。
    - **Sideloadly**：USB 连接设备后拖入 `.ipa` 并输入 Apple ID 点击 **Start**。
@@ -287,11 +290,11 @@ open /Applications/RemoteDesk.app
 
 ```bash
 # 可选：校验文件完整性
-sha256sum -c RemoteDesk-2.3.0-android-arm64-preview.apk.sha256
+sha256sum -c RemoteDesk-2.4.0-android-arm64-preview.apk.sha256
 
 # 方式 1：直接传至手机/平板点击安装（按提示开启「允许安装未知应用」）
 # 方式 2：通过 ADB 全新安装
-adb install RemoteDesk-2.3.0-android-arm64-preview.apk
+adb install RemoteDesk-2.4.0-android-arm64-preview.apk
 ```
 
 **Android 2.2.5 及后续版本**使用独立包名 `com.remotedesk.android.stable` 和固定签名。请保留旧预览版，单独安装「RemoteDesk 正式版」，重新登录并配对。旧版的本地设备、配对凭据和偏好设置保留在旧应用中。仅在签名兼容且版本号符合升级要求时使用 `adb install -r`。2.2.2 至 2.2.4 的公开预览版签名各不相同，不能互相覆盖。
@@ -381,7 +384,7 @@ dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 # 运行同步服务端单元测试（需要 Python 3.12+）
 python -m unittest discover -s server/sync -p "test_*.py" -v
 
-# 生成 Windows x64 安装包与 Velopack 更新文件（输出至 artifacts/releases/2.3.0）
+# 生成 Windows x64 安装包与 Velopack 更新文件（输出至 artifacts/releases/2.4.0）
 .\packaging\build.ps1
 ```
 
@@ -415,7 +418,7 @@ bash native/build_streamcore_linux.sh
 # 2. 运行跨平台检查套件
 dotnet run --project tests/RemoteDesk.Checks/RemoteDesk.Checks.csproj -c Release
 
-# 3. 打包 Ubuntu amd64 .deb 安装包（输出至 artifacts/releases/2.3.0/）
+# 3. 打包 Ubuntu amd64 .deb 安装包（输出至 artifacts/releases/2.4.0/）
 bash packaging/linux/build-deb.sh
 ```
 
@@ -481,5 +484,5 @@ bash packaging/android/build_android_apk.sh
 | [`Velopack`](https://github.com/velopack/velopack) | Windows 客户端安装包与增量热更新框架 | MIT |
 
 <p align="center">
-  <sub>RemoteDesk 2.3 (v2.3.0) · Built for high-refresh, zero-config cross-platform remote desktop across Windows, macOS, Ubuntu, iOS, and Android.</sub>
+  <sub>RemoteDesk 2.4 (v2.4.0) · Built for high-refresh, zero-config cross-platform remote desktop across Windows, macOS, Ubuntu, iOS, and Android.</sub>
 </p>
