@@ -19,6 +19,8 @@ public partial class MainWindow
     private readonly AutoPairOrchestrator autoPairOrchestrator = new();
     private readonly DispatcherTimer accountSyncTimer = new() { Interval = TimeSpan.FromSeconds(20) };
 
+    private WindowsHardwareMetricsSampler? fallbackMetricsSampler;
+    private volatile bool isAccountWindowClosed;
     private IReadOnlyList<SyncedDeviceInfo> syncedDevices = [];
     private long syncMutationVersion;
     private bool isRegisterMode;
@@ -31,6 +33,11 @@ public partial class MainWindow
     {
         EnsureLocalDeviceKeyPersisted();
         accountSyncTimer.Tick += async (_, _) => await SafeBackgroundSyncTickAsync();
+        Closed += (_, _) =>
+        {
+            isAccountWindowClosed = true;
+            Interlocked.Exchange(ref fallbackMetricsSampler, null)?.Dispose();
+        };
 
         var savedAccount = settings.Account;
         if (!string.IsNullOrWhiteSpace(savedAccount?.ServerUrl))
@@ -76,7 +83,11 @@ public partial class MainWindow
             sunshineExe: ResolveSunshineExecutable(),
             securityPinRequired: settings.SecurityPinRequired,
             securityPinSalt: settings.SecurityPinSalt,
-            securityPinHash: settings.SecurityPinHash);
+            securityPinHash: settings.SecurityPinHash,
+            liteConsoleFilesEnabled: settings.LiteConsoleFilesEnabled,
+            liteConsoleProcessesEnabled: settings.LiteConsoleProcessesEnabled,
+            liteConsoleTerminalEnabled: settings.LiteConsoleTerminalEnabled,
+            liveThumbnailEnabled: settings.LiveThumbnailEnabled);
     }
 
     private async Task ResumeDaemonAfterUpdateIfNeededAsync()
@@ -397,6 +408,49 @@ public partial class MainWindow
         }
     }
 
+    private Task<HardwareMetricsSnapshot?> SampleLocalHardwareMetricsForCheckinAsync()
+    {
+        if (!OperatingSystem.IsWindows() || isAccountWindowClosed)
+            return Task.FromResult<HardwareMetricsSnapshot?>(null);
+
+        return Task.Run<HardwareMetricsSnapshot?>(() =>
+        {
+            if (isAccountWindowClosed)
+                return null;
+
+            try
+            {
+                // Prefer LocalHostPeerHost's sampler (remains live even when stopped because the
+                // Windows Service daemon owns TCP 47999), falling back to a cached local sampler.
+                var snapshot = localHostPeerHost?.GetCachedHardwareMetrics();
+                if (snapshot is not null)
+                    return snapshot;
+
+                var fallback = fallbackMetricsSampler;
+                if (fallback is null)
+                {
+                    var created = new WindowsHardwareMetricsSampler();
+                    fallback = Interlocked.CompareExchange(ref fallbackMetricsSampler, created, null) ?? created;
+                    if (!ReferenceEquals(fallback, created))
+                    {
+                        created.Dispose();
+                    }
+                    else if (isAccountWindowClosed)
+                    {
+                        Interlocked.Exchange(ref fallbackMetricsSampler, null)?.Dispose();
+                        return null;
+                    }
+                }
+
+                return fallback.GetCachedOrFastSnapshot();
+            }
+            catch
+            {
+                return null;
+            }
+        });
+    }
+
     private async Task SyncWithServerAndApplyAsync(bool userInitiated)
     {
         if (!IsAccountLoggedIn() || settings.Account is not { } acc)
@@ -415,6 +469,7 @@ public partial class MainWindow
             var hostStatus = HostServiceManager.GetHostStatus(sunshineExe);
             var deviceKey = EnsureLocalDeviceKeyPersisted();
             var localName = GetEffectiveLocalDeviceName();
+            var hardwareMetrics = await SampleLocalHardwareMetricsForCheckinAsync();
 
             var checkinReq = new SyncCheckinRequest(
                 DeviceKey: deviceKey,
@@ -429,7 +484,8 @@ public partial class MainWindow
                 GpuEncoder: gpus.FirstOrDefault()?.EncoderName,
                 OsVersion: Environment.OSVersion.VersionString,
                 Controllable: true,
-                DeviceRole: "host");
+                DeviceRole: "host",
+                HardwareMetrics: hardwareMetrics);
 
             var checkin = await syncApiClient.CheckinDeviceAsync(
                 acc.ServerUrl,

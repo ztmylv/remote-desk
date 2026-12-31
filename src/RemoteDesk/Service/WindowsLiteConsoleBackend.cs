@@ -1231,12 +1231,18 @@ internal sealed class WindowsLiteConsoleBackend : IAgentLiteConsoleBackend
 
         if (!_isSystemService)
         {
-            // Prefer the in-process SessionBridge if listening so we read the authoritative PrivacyCurtainController.IsEnabled state.
+            // Strictly delegate to the SessionBridge so thumbnail capture always honors the
+            // authoritative PrivacyCurtainController.IsEnabled state. Never fall back to direct
+            // unguarded capture when the bridge is unreachable or returns an invalid response.
             var direct = await _sendBridgeOnceAsync(bridgeReq, ThumbnailBridgeTimeout, ct).ConfigureAwait(false);
             if (direct is not null && TryParseThumbnailResponse(direct, out var parsed))
                 return parsed;
 
-            return await Task.Run(() => _localExecutor.CaptureThumbnail(maxWidth, quality, privacyScreenActive: false), ct).ConfigureAwait(false);
+            return new AgentThumbnailCaptureResult(
+                Ok: false,
+                BlockedReason: ThumbnailBlockedReasons.NoUserSession,
+                ErrorCode: LiteConsoleErrorCodes.ThumbnailBlocked,
+                Message: direct?.Error ?? "桌面交互会话桥接暂不可用，无法验证防窥状态，已拒绝截取实时缩略图。");
         }
 
         // System service mode: strictly delegate to InteractiveSessionBridge.
