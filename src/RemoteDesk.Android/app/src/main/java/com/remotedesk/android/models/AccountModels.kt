@@ -32,6 +32,20 @@ data class AccountSettings(
 )
 
 @Serializable
+data class HardwareMetricsSnapshot(
+    val cpuPercent: Double? = null,
+    val memoryUsedMb: Long? = null,
+    val memoryTotalMb: Long? = null,
+    val memoryPercent: Double? = null,
+    val gpuPercent: Double? = null,
+    val gpuMemoryUsedMb: Long? = null,
+    val gpuMemoryTotalMb: Long? = null,
+    val gpuTempC: Double? = null,
+    val gpuName: String? = null,
+    val sampledAtUtc: Long? = null,
+)
+
+@Serializable
 data class SyncedDeviceInfo(
     val id: String,
     val deviceKey: String,
@@ -55,6 +69,7 @@ data class SyncedDeviceInfo(
     val controlledByDeviceName: String? = null,
     val controllingTargetDeviceKey: String? = null,
     val controllingTargetDeviceName: String? = null,
+    val hardwareMetrics: HardwareMetricsSnapshot? = null,
 )
 
 @Serializable
@@ -63,6 +78,7 @@ data class SyncHealthResponse(
     val version: String,
     val registrationMode: String,
     val supportsControllerNodes: Boolean? = null,
+    val supportsHardwareMetrics: Boolean? = null,
 )
 
 data class SyncAuthResult(
@@ -93,6 +109,7 @@ data class SyncCheckinRequest(
     val osVersion: String? = null,
     val controllable: Boolean? = null,
     val deviceRole: String? = null,
+    val hardwareMetrics: HardwareMetricsSnapshot? = null,
 )
 
 data class SyncCheckinResult(

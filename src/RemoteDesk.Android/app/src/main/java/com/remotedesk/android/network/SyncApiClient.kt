@@ -13,6 +13,7 @@ import com.remotedesk.android.models.SyncProfileResult
 import com.remotedesk.android.models.SyncSessionLeaseResult
 import com.remotedesk.android.models.SyncedDeviceInfo
 import com.remotedesk.android.security.TofuTlsPinning
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -34,9 +35,11 @@ data class SyncHealthResult(
 class SyncApiClient(
     private val customClient: OkHttpClient? = null,
 ) {
+    @OptIn(ExperimentalSerializationApi::class)
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        explicitNulls = false
     }
 
     suspend fun checkHealth(

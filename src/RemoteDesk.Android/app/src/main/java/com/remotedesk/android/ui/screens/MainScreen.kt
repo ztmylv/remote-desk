@@ -101,7 +101,9 @@ fun MainScreen(
         uiState.pendingTlsMismatchPrompt != null ||
         uiState.isPresentingDeviceSheet ||
         uiState.pendingDeleteDevice != null ||
-        uiState.renamingDeviceItem != null
+        uiState.renamingDeviceItem != null ||
+        uiState.liteConsole.activeDevice != null ||
+        uiState.quickSend.payload != null
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, viewModel.updates) {
@@ -276,6 +278,21 @@ fun MainScreen(
 
         if (uiState.isConnectingOrPairing && uiState.connectingStatusMessage != null) {
             ConnectingModalOverlay(message = uiState.connectingStatusMessage)
+        }
+
+        if (uiState.liteConsole.activeDevice != null) {
+            LiteConsoleSheet(
+                state = uiState.liteConsole,
+                viewModel = viewModel,
+                onDismiss = { viewModel.closeLiteConsole() },
+            )
+        }
+
+        if (uiState.quickSend.payload != null) {
+            QuickSendSheet(
+                uiState = uiState,
+                viewModel = viewModel,
+            )
         }
     }
 }

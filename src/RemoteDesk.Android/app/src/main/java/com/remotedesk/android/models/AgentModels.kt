@@ -140,6 +140,12 @@ data class AgentPeerInfoDto(
     val isBeingControlled: Boolean = false,
     val isControllingOther: Boolean = false,
     val controlledByName: String? = null,
+    val supportsLiteConsole: Boolean? = null,
+    val liteConsoleFilesEnabled: Boolean? = null,
+    val liteConsoleProcessesEnabled: Boolean? = null,
+    val liteConsoleTerminalEnabled: Boolean? = null,
+    val liveThumbnailEnabled: Boolean? = null,
+    val consolePinRequired: Boolean? = null,
 )
 
 @Serializable
@@ -348,5 +354,271 @@ data class AgentPowerResultDto(
     val ok: Boolean,
     val action: String,
     val error: String? = null,
+    val message: String? = null,
+)
+
+// MARK: - Phase 2 (v2.4) Lite Console Wire Models
+
+object LiteConsoleHeaders {
+    const val CONSOLE_TOKEN = "X-RemoteDesk-Console-Token"
+    const val DEVICE_KEY = "X-RemoteDesk-Device-Key"
+    const val CHUNK_SHA256 = "X-RemoteDesk-Chunk-Sha256"
+    const val THUMBNAIL_WIDTH = "X-RemoteDesk-Thumbnail-Width"
+    const val THUMBNAIL_HEIGHT = "X-RemoteDesk-Thumbnail-Height"
+    const val FILE_SIZE = "X-RemoteDesk-File-Size"
+}
+
+object LiteConsoleErrorCodes {
+    const val BAD_REQUEST = "BAD_REQUEST"
+    const val INVALID_REQUEST = "INVALID_REQUEST"
+    const val INVALID_PATH = "INVALID_PATH"
+    const val INVALID_CHUNK = "INVALID_CHUNK"
+    const val CHUNK_CHECKSUM_MISMATCH = "CHUNK_CHECKSUM_MISMATCH"
+    const val CHECKSUM_MISMATCH = "CHECKSUM_MISMATCH"
+    const val CONSOLE_PIN_REQUIRED = "CONSOLE_PIN_REQUIRED"
+    const val CONSOLE_TOKEN_INVALID = "CONSOLE_TOKEN_INVALID"
+    const val INVALID_SECURITY_PIN = "INVALID_SECURITY_PIN"
+    const val FEATURE_DISABLED = "FEATURE_DISABLED"
+    const val PROTECTED_PROCESS = "PROTECTED_PROCESS"
+    const val ACCESS_DENIED = "ACCESS_DENIED"
+    const val NOT_FOUND = "NOT_FOUND"
+    const val PATH_NOT_FOUND = "PATH_NOT_FOUND"
+    const val FILE_NOT_FOUND = "FILE_NOT_FOUND"
+    const val UPLOAD_NOT_FOUND = "UPLOAD_NOT_FOUND"
+    const val UPLOAD_INCOMPLETE = "UPLOAD_INCOMPLETE"
+    const val PROCESS_NOT_FOUND = "PROCESS_NOT_FOUND"
+    const val PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
+    const val RANGE_NOT_SATISFIABLE = "RANGE_NOT_SATISFIABLE"
+    const val THUMBNAIL_BLOCKED = "THUMBNAIL_BLOCKED"
+    const val NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
+    const val TOO_MANY_SESSIONS = "TOO_MANY_SESSIONS"
+}
+
+object ThumbnailBlockedReasons {
+    const val PRIVACY_ACTIVE = "privacy_active"
+    const val DESKTOP_LOCKED = "desktop_locked"
+    const val NO_USER_SESSION = "no_user_session"
+    const val DISABLED = "disabled"
+}
+
+object TerminalMessageTypes {
+    // Client -> Host
+    const val INPUT = "input"
+    const val RESIZE = "resize"
+    const val SIGNAL = "signal"
+    const val CLOSE = "close"
+
+    // Host -> Client
+    const val READY = "ready"
+    const val OUTPUT = "output"
+    const val EXIT = "exit"
+    const val ERROR = "error"
+}
+
+@Serializable
+data class AgentMetricsResponseDto(
+    val ok: Boolean,
+    val metrics: HardwareMetricsSnapshot? = null,
+    val errorCode: String? = null,
+    val error: String? = null,
+    val message: String? = null,
+)
+
+@Serializable
+data class AgentThumbnailBlockedDto(
+    val ok: Boolean = false,
+    val errorCode: String? = null,
+    val error: String? = null,
+    val blockedReason: String? = null,
+    val message: String? = null,
+)
+
+sealed class ThumbnailResult {
+    data class Success(
+        val jpegBytes: ByteArray,
+        val width: Int,
+        val height: Int,
+    ) : ThumbnailResult()
+
+    data class Blocked(
+        val reason: String,
+        val message: String,
+        val errorCode: String = LiteConsoleErrorCodes.THUMBNAIL_BLOCKED,
+    ) : ThumbnailResult()
+
+    data class Unsupported(
+        val message: String,
+    ) : ThumbnailResult()
+
+    data class Error(
+        val errorCode: String? = null,
+        val message: String,
+    ) : ThumbnailResult()
+}
+
+@Serializable
+data class ConsoleAuthRequest(
+    val securityPin: String? = null,
+    val controllerDeviceKey: String,
+    val controllerDeviceName: String? = null,
+)
+
+@Serializable
+data class ConsoleAuthResponse(
+    val ok: Boolean,
+    val token: String? = null,
+    val expiresAtUtc: Long = 0L,
+    val pinRequired: Boolean = false,
+    val errorCode: String? = null,
+    val error: String? = null,
+    val message: String? = null,
+) {
+    val effectiveErrorCode: String?
+        get() = errorCode?.takeIf { it.isNotBlank() } ?: error?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class RemoteFileLocation(
+    val name: String,
+    val path: String,
+    val kind: String = "",
+)
+
+@Serializable
+data class RemoteFileEntry(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean = false,
+    val sizeBytes: Long = 0L,
+    val modifiedAtUtc: Long = 0L,
+    val isHidden: Boolean = false,
+)
+
+@Serializable
+data class RemoteFileListResponse(
+    val ok: Boolean,
+    val currentPath: String? = null,
+    val parentPath: String? = null,
+    val roots: List<RemoteFileLocation> = emptyList(),
+    val quickLinks: List<RemoteFileLocation> = emptyList(),
+    val entries: List<RemoteFileEntry> = emptyList(),
+    val errorCode: String? = null,
+    val error: String? = null,
+    val message: String? = null,
+) {
+    val effectiveErrorCode: String?
+        get() = errorCode?.takeIf { it.isNotBlank() } ?: error?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class ChunkUploadInitRequest(
+    val destinationDir: String? = null,
+    val fileName: String,
+    val totalBytes: Long,
+    val sha256: String,
+    val chunkSize: Int? = null,
+    val overwrite: Boolean = false,
+)
+
+@Serializable
+data class ChunkUploadInitResponse(
+    val ok: Boolean,
+    val uploadId: String? = null,
+    val chunkSize: Int = 0,
+    val totalChunks: Int = 0,
+    val receivedChunkIndices: List<Int> = emptyList(),
+    val alreadyExists: Boolean = false,
+    val errorCode: String? = null,
+    val error: String? = null,
+    val message: String? = null,
+) {
+    val effectiveErrorCode: String?
+        get() = errorCode?.takeIf { it.isNotBlank() } ?: error?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class ChunkUploadChunkResponse(
+    val ok: Boolean,
+    val uploadId: String? = null,
+    val index: Int = 0,
+    val receivedBytes: Long = 0L,
+    val errorCode: String? = null,
+    val error: String? = null,
+    val message: String? = null,
+) {
+    val effectiveErrorCode: String?
+        get() = errorCode?.takeIf { it.isNotBlank() } ?: error?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class ChunkUploadCommitRequest(
+    val uploadId: String,
+)
+
+@Serializable
+data class ChunkUploadCommitResponse(
+    val ok: Boolean,
+    val savedPath: String? = null,
+    val fileName: String? = null,
+    val sizeBytes: Long = 0L,
+    val sha256: String? = null,
+    val errorCode: String? = null,
+    val error: String? = null,
+    val message: String? = null,
+) {
+    val effectiveErrorCode: String?
+        get() = errorCode?.takeIf { it.isNotBlank() } ?: error?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class RemoteProcessInfo(
+    val pid: Int,
+    val name: String,
+    val cpuPercent: Double = 0.0,
+    val memoryMb: Double = 0.0,
+    val userName: String? = null,
+    val isProtected: Boolean = false,
+)
+
+@Serializable
+data class RemoteProcessListResponse(
+    val ok: Boolean,
+    val processes: List<RemoteProcessInfo> = emptyList(),
+    val errorCode: String? = null,
+    val error: String? = null,
+    val message: String? = null,
+) {
+    val effectiveErrorCode: String?
+        get() = errorCode?.takeIf { it.isNotBlank() } ?: error?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class RemoteProcessKillRequest(
+    val pid: Int,
+    val force: Boolean = false,
+)
+
+@Serializable
+data class RemoteProcessKillResponse(
+    val ok: Boolean,
+    val pid: Int = 0,
+    val errorCode: String? = null,
+    val error: String? = null,
+    val message: String? = null,
+) {
+    val effectiveErrorCode: String?
+        get() = errorCode?.takeIf { it.isNotBlank() } ?: error?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class TerminalMessage(
+    val type: String,
+    val data: String? = null,
+    val cols: Int? = null,
+    val rows: Int? = null,
+    val signal: String? = null,
+    val shell: String? = null,
+    val exitCode: Int? = null,
+    val code: String? = null,
     val message: String? = null,
 )

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -183,6 +184,7 @@ fun DevicesScreen(
                         isBusyGlobal = uiState.isConnectingOrPairing,
                         isTablet = isTablet,
                         onConnect = { viewModel.connectDevice(item) },
+                        onOpenLiteConsole = { viewModel.openLiteConsole(item) },
                         onPair = { viewModel.pairDevice(item) },
                         onRename = { viewModel.beginRenameDevice(item) },
                         onEdit = { viewModel.presentEditDeviceSheet(item) },
@@ -350,6 +352,7 @@ private fun DeviceCard(
     isBusyGlobal: Boolean,
     isTablet: Boolean,
     onConnect: () -> Unit,
+    onOpenLiteConsole: () -> Unit,
     onPair: () -> Unit,
     onRename: () -> Unit,
     onEdit: () -> Unit,
@@ -425,6 +428,10 @@ private fun DeviceCard(
                 RDStatusBadge(item.linkBadgeText, tone = item.linkBadgeTone)
             }
 
+            if (item.isOnline && item.hardwareMetrics != null) {
+                HardwareMetricsChipsRow(metrics = item.hardwareMetrics)
+            }
+
             HorizontalDivider(color = palette.line)
 
             Row(
@@ -436,7 +443,7 @@ private fun DeviceCard(
                     onClick = onConnect,
                     enabled = !isBusyGlobal && !item.isBusy,
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
@@ -447,10 +454,26 @@ private fun DeviceCard(
                     Text("连接", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
 
+                if (item.isCloudSynced) {
+                    RDQuietButton(
+                        onClick = onOpenLiteConsole,
+                        enabled = !isBusyGlobal && item.isOnline,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("轻控制台", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+
                 RDQuietButton(
                     onClick = onPair,
                     enabled = !isBusyGlobal,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Link,
@@ -458,7 +481,7 @@ private fun DeviceCard(
                         modifier = Modifier.size(15.dp),
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("配对", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                    Text("配对", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
 
                 Box {

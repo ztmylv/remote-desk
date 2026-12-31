@@ -5,8 +5,13 @@ import com.remotedesk.android.update.AppUpdates
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.remotedesk.android.RemoteDeskApp
@@ -15,6 +20,7 @@ import com.remotedesk.android.gamestream.AutoPairStatus
 import com.remotedesk.android.gamestream.GameStreamClient
 import com.remotedesk.android.gamestream.GameStreamIdentity
 import com.remotedesk.android.models.AccountSettings
+import com.remotedesk.android.models.AgentClipboardSetRequestDto
 import com.remotedesk.android.models.AgentIpcConstants
 import com.remotedesk.android.models.AgentPeerInfoDto
 import com.remotedesk.android.models.DeviceProfile
@@ -22,21 +28,33 @@ import com.remotedesk.android.models.EasyTierConfig
 import com.remotedesk.android.models.EasyTierPeerHelpers
 import com.remotedesk.android.models.EasyTierPeerInfo
 import com.remotedesk.android.models.EasyTierRouteMode
+import com.remotedesk.android.models.HardwareMetricsSnapshot
+import com.remotedesk.android.models.LiteConsoleErrorCodes
+import com.remotedesk.android.models.RemoteFileEntry
+import com.remotedesk.android.models.RemoteFileLocation
+import com.remotedesk.android.models.RemoteProcessInfo
 import com.remotedesk.android.models.ReplaySettingsPolicy
 import com.remotedesk.android.models.StreamOptions
 import com.remotedesk.android.models.StreamQualityPreset
 import com.remotedesk.android.models.SyncApiException
 import com.remotedesk.android.models.SyncCheckinRequest
 import com.remotedesk.android.models.SyncedDeviceInfo
+import com.remotedesk.android.models.TerminalMessage
+import com.remotedesk.android.models.TerminalMessageTypes
+import com.remotedesk.android.models.ThumbnailResult
 import com.remotedesk.android.network.AgentPeerClient
 import com.remotedesk.android.network.EasyTierFfiBridge
 import com.remotedesk.android.network.EasyTierNoTunConfig
 import com.remotedesk.android.network.EasyTierNoTunConfigBuilder
 import com.remotedesk.android.network.SyncApiClient
+import com.remotedesk.android.network.TerminalSessionListener
+import com.remotedesk.android.network.TerminalWebSocketHandle
 import com.remotedesk.android.policies.CapsuleDockState
 import com.remotedesk.android.policies.DeviceIdentityHelper
+import com.remotedesk.android.policies.LiteConsolePolicy
 import com.remotedesk.android.policies.PeerAddState
 import com.remotedesk.android.policies.PeerClassification
+import com.remotedesk.android.policies.ShareIntentPayload
 import com.remotedesk.android.policies.StreamViewportMapper
 import com.remotedesk.android.security.CryptoHexHelpers
 import com.remotedesk.android.security.SecretProtector
@@ -45,6 +63,7 @@ import com.remotedesk.android.storage.SettingsStore
 import com.remotedesk.android.streaming.StreamSessionManager
 import com.remotedesk.android.ui.theme.AppThemeMode
 import com.remotedesk.android.ui.theme.RDBadgeTone
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -55,6 +74,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.NetworkInterface
@@ -97,6 +117,124 @@ enum class DeviceLockStatus {
     }
 }
 
+enum class LiteConsoleTab(val title: String) {
+    FILES("文件"),
+    PROCESSES("进程"),
+    TERMINAL("终端"),
+}
+
+enum class ProcessSortOrder(val label: String) {
+    CPU("CPU"),
+    MEMORY("内存"),
+    NAME("名称"),
+}
+
+data class LiteConsoleTransferState(
+    val fileName: String,
+    val isUpload: Boolean,
+    val bytesTransferred: Long = 0L,
+    val totalBytes: Long = 0L,
+    val fraction: Float = 0f,
+    val statusText: String = "",
+    val isFinished: Boolean = false,
+    val error: String? = null,
+)
+
+data class LiteConsoleUiState(
+    val activeDevice: UnifiedDeviceItem? = null,
+    val resolvedHost: String? = null,
+    val resolvedAgentPort: Int = AgentIpcConstants.DEFAULT_AGENT_PORT,
+    val resolvedAuthKey: String? = null,
+    val linkHint: String = "",
+    val isConnecting: Boolean = false,
+    val connectionError: String? = null,
+    val peerInfo: AgentPeerInfoDto? = null,
+    val selectedTab: LiteConsoleTab = LiteConsoleTab.FILES,
+    // PIN Unlock
+    val requiresPinUnlock: Boolean = false,
+    val pinPromptMessage: String? = null,
+    val isVerifyingPin: Boolean = false,
+    // Live Metrics & Privacy-Gated Thumbnail
+    val liveMetrics: HardwareMetricsSnapshot? = null,
+    val thumbnailBytes: ByteArray? = null,
+    val thumbnailWidth: Int = 0,
+    val thumbnailHeight: Int = 0,
+    val thumbnailBlockedReason: String? = null,
+    val thumbnailBlockedMessage: String? = null,
+    val thumbnailUnsupported: Boolean = false,
+    val thumbnailLoading: Boolean = false,
+    // Files Tab
+    val currentPath: String? = null,
+    val parentPath: String? = null,
+    val roots: List<RemoteFileLocation> = emptyList(),
+    val quickLinks: List<RemoteFileLocation> = emptyList(),
+    val entries: List<RemoteFileEntry> = emptyList(),
+    val filesLoading: Boolean = false,
+    val filesError: String? = null,
+    val filesFeatureDisabled: Boolean = false,
+    val filesUnsupported: Boolean = false,
+    val activeTransfer: LiteConsoleTransferState? = null,
+    // Processes Tab
+    val processes: List<RemoteProcessInfo> = emptyList(),
+    val processesLoading: Boolean = false,
+    val processesError: String? = null,
+    val processesFeatureDisabled: Boolean = false,
+    val processesUnsupported: Boolean = false,
+    val processSearchQuery: String = "",
+    val processSortBy: ProcessSortOrder = ProcessSortOrder.CPU,
+    val killingPid: Int? = null,
+    // Mini Terminal Tab
+    val terminalConnected: Boolean = false,
+    val terminalConnecting: Boolean = false,
+    val terminalShell: String? = null,
+    val terminalOutput: String = "",
+    val terminalFeatureDisabled: Boolean = false,
+    val terminalUnsupported: Boolean = false,
+    val terminalError: String? = null,
+) {
+    val filteredProcesses: List<RemoteProcessInfo>
+        get() {
+            val q = processSearchQuery.trim()
+            val base = if (q.isEmpty()) {
+                processes
+            } else {
+                processes.filter {
+                    it.name.contains(q, ignoreCase = true) ||
+                        it.pid.toString().contains(q) ||
+                        (it.userName?.contains(q, ignoreCase = true) == true)
+                }
+            }
+            return when (processSortBy) {
+                ProcessSortOrder.CPU -> base.sortedWith(
+                    compareByDescending<RemoteProcessInfo> { it.cpuPercent }
+                        .thenByDescending { it.memoryMb },
+                )
+                ProcessSortOrder.MEMORY -> base.sortedWith(
+                    compareByDescending<RemoteProcessInfo> { it.memoryMb }
+                        .thenByDescending { it.cpuPercent },
+                )
+                ProcessSortOrder.NAME -> base.sortedWith(
+                    compareBy(String.CASE_INSENSITIVE_ORDER) { it.name },
+                )
+            }
+        }
+}
+
+data class QuickSendUiState(
+    val payload: ShareIntentPayload? = null,
+    val isSending: Boolean = false,
+    val targetDevice: UnifiedDeviceItem? = null,
+    val currentItemIndex: Int = 0,
+    val totalItems: Int = 0,
+    val currentFileName: String? = null,
+    val progressFraction: Float = 0f,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val requiresPinForDevice: UnifiedDeviceItem? = null,
+    val pinPromptHint: String? = null,
+    val completed: Boolean = false,
+)
+
 data class UnifiedDeviceItem(
     val uniqueKey: String,
     val isCloudSynced: Boolean,
@@ -115,6 +253,7 @@ data class UnifiedDeviceItem(
     val streamAppName: String,
     val securityPinRequired: Boolean,
     val deviceKey: String?,
+    val hardwareMetrics: HardwareMetricsSnapshot? = null,
 ) {
     fun toDeviceProfile(overrideHost: String? = null): DeviceProfile {
         if (manualProfile != null && overrideHost == null) {
@@ -249,6 +388,8 @@ data class MobileAppUiState(
     val localNetworkInfo: LocalNetworkInfo = LocalNetworkInfo(Build.MODEL ?: "Android", emptyList(), emptyList()),
     val localHostRenameInput: String = "",
     val localDeviceKey: String = "",
+    val liteConsole: LiteConsoleUiState = LiteConsoleUiState(),
+    val quickSend: QuickSendUiState = QuickSendUiState(),
 ) {
     val isLoggedIn: Boolean
         get() {
@@ -315,6 +456,15 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
     private var easyTierRouteRefreshJob: Job? = null
     private var syncMutationVersion: Long = 0L
 
+    private data class CachedConsoleToken(val token: String, val expiresAtUtc: Long)
+    private val consoleTokens = mutableMapOf<String, CachedConsoleToken>()
+    private var liteConsoleOpenJob: Job? = null
+    private var liteConsolePollingJob: Job? = null
+    private var liteConsoleTransferJob: Job? = null
+    private var liteConsoleForegroundActive: Boolean = false
+    private var activeTerminalHandle: TerminalWebSocketHandle? = null
+    private var quickSendJob: Job? = null
+
     private val _uiState = MutableStateFlow(MobileAppUiState())
     val uiState: StateFlow<MobileAppUiState> = _uiState.asStateFlow()
 
@@ -325,6 +475,12 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         pollingJob?.cancel()
         easyTierRouteRefreshJob?.cancel()
+        liteConsoleOpenJob?.cancel()
+        liteConsolePollingJob?.cancel()
+        liteConsoleTransferJob?.cancel()
+        quickSendJob?.cancel()
+        activeTerminalHandle?.closeGracefully()
+        activeTerminalHandle = null
         super.onCleared()
     }
 
@@ -732,6 +888,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                     streamAppName = DeviceProfile.DEFAULT_STREAM_APP_NAME,
                     securityPinRequired = synced.securityPinRequired,
                     deviceKey = synced.deviceKey,
+                    hardwareMetrics = LiteConsolePolicy.sanitizeHardwareMetrics(synced.hardwareMetrics),
                 ),
             )
         }
@@ -2194,6 +2351,1207 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    // MARK: - Phase 2 (v2.4) Lite Console & Quick Send
+
+    private fun consoleTokenCacheKey(device: UnifiedDeviceItem): String =
+        device.deviceKey?.takeIf { it.isNotBlank() } ?: device.uniqueKey
+
+    private fun getCachedConsoleToken(device: UnifiedDeviceItem): String? {
+        val key = consoleTokenCacheKey(device)
+        val cached = consoleTokens[key] ?: return null
+        val now = System.currentTimeMillis() / 1000L
+        if (cached.expiresAtUtc > 0L && cached.expiresAtUtc <= now + 30L) {
+            consoleTokens.remove(key)
+            return null
+        }
+        return cached.token
+    }
+
+    private fun clearCachedConsoleToken(device: UnifiedDeviceItem) {
+        consoleTokens.remove(consoleTokenCacheKey(device))
+    }
+
+    fun openLiteConsole(device: UnifiedDeviceItem) {
+        val authKey = _uiState.value.settings.account?.meshConfig?.agentAuthKey?.trim().orEmpty()
+        if (!device.isCloudSynced || authKey.isEmpty()) {
+            showBanner("轻控制台需要已登录同步账号并连接云同步设备。", RDBadgeTone.WARNING)
+            return
+        }
+
+        closeLiteConsoleResourcesOnly()
+        _uiState.update {
+            it.copy(
+                liteConsole = LiteConsoleUiState(
+                    activeDevice = device,
+                    isConnecting = true,
+                    liveMetrics = device.hardwareMetrics,
+                ),
+            )
+        }
+
+        liteConsoleOpenJob = viewModelScope.launch {
+            try {
+                lastRouteFailureReason = null
+                val route = resolveRouteForDevice(device)
+                if (route == null) {
+                    _uiState.update { s ->
+                        s.copy(
+                            liteConsole = s.liteConsole.copy(
+                                isConnecting = false,
+                                connectionError = lastRouteFailureReason ?: "无法连接「${device.displayName}」的控制通道。",
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                val peerInfo = route.peerInfo ?: withContext(Dispatchers.IO) {
+                    peerClient.getInfo(
+                        targetHost = route.targetHost,
+                        agentPort = route.agentPort,
+                        agentAuthKey = authKey,
+                        timeoutOverrideSeconds = 5.0,
+                    ).info
+                }
+
+                val pinRequired = (peerInfo?.consolePinRequired == true) ||
+                    (peerInfo?.securityPinRequired == true) ||
+                    device.securityPinRequired
+                val hasValidToken = getCachedConsoleToken(device) != null
+                val needUnlockNow = pinRequired && !hasValidToken
+
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            resolvedHost = route.targetHost,
+                            resolvedAgentPort = route.agentPort,
+                            resolvedAuthKey = authKey,
+                            linkHint = route.linkHint,
+                            isConnecting = false,
+                            connectionError = null,
+                            peerInfo = peerInfo,
+                            requiresPinUnlock = needUnlockNow,
+                            pinPromptMessage = if (needUnlockNow) "目标设备已启用独立安全密码，请输入安全密码解锁轻控制台：" else null,
+                            filesFeatureDisabled = peerInfo?.liteConsoleFilesEnabled == false,
+                            processesFeatureDisabled = peerInfo?.liteConsoleProcessesEnabled == false,
+                            terminalFeatureDisabled = peerInfo?.liteConsoleTerminalEnabled == false,
+                            thumbnailBlockedReason = if (peerInfo?.liveThumbnailEnabled == false) "disabled" else null,
+                            thumbnailBlockedMessage = if (peerInfo?.liveThumbnailEnabled == false) {
+                                LiteConsolePolicy.describeThumbnailBlockedReason("disabled", null)
+                            } else {
+                                null
+                            },
+                        ),
+                    )
+                }
+
+                if (liteConsoleForegroundActive) {
+                    startLiteConsolePolling()
+                }
+                if (!needUnlockNow) {
+                    refreshLiteConsoleActiveTab()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            isConnecting = false,
+                            connectionError = "连接轻控制台失败：${e.message ?: "网络异常"}",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeLiteConsole() {
+        closeLiteConsoleResourcesOnly()
+        _uiState.update { it.copy(liteConsole = LiteConsoleUiState()) }
+    }
+
+    private fun closeLiteConsoleResourcesOnly() {
+        liteConsoleOpenJob?.cancel()
+        liteConsoleOpenJob = null
+        liteConsolePollingJob?.cancel()
+        liteConsolePollingJob = null
+        liteConsoleTransferJob?.cancel()
+        liteConsoleTransferJob = null
+        activeTerminalHandle?.closeGracefully()
+        activeTerminalHandle = null
+    }
+
+    fun setLiteConsoleForegroundActive(active: Boolean) {
+        liteConsoleForegroundActive = active
+        if (!active) {
+            liteConsolePollingJob?.cancel()
+            liteConsolePollingJob = null
+        } else if (_uiState.value.liteConsole.activeDevice != null && _uiState.value.liteConsole.resolvedHost != null) {
+            startLiteConsolePolling()
+        }
+    }
+
+    private fun startLiteConsolePolling() {
+        liteConsolePollingJob?.cancel()
+        liteConsolePollingJob = viewModelScope.launch {
+            while (isActive) {
+                val lc = _uiState.value.liteConsole
+                val host = lc.resolvedHost ?: break
+                val authKey = lc.resolvedAuthKey ?: break
+                val port = lc.resolvedAgentPort
+
+                val metricsRes = withContext(Dispatchers.IO) {
+                    peerClient.getMetrics(host, port, authKey)
+                }
+                if (metricsRes.ok && metricsRes.metrics != null) {
+                    _uiState.update { s ->
+                        if (s.liteConsole.activeDevice == null) s
+                        else s.copy(liteConsole = s.liteConsole.copy(liveMetrics = metricsRes.metrics))
+                    }
+                }
+
+                if (!_uiState.value.liteConsole.thumbnailUnsupported) {
+                    when (val thumb = withContext(Dispatchers.IO) { peerClient.getThumbnail(host, port, authKey) }) {
+                        is ThumbnailResult.Success -> {
+                            _uiState.update { s ->
+                                if (s.liteConsole.activeDevice == null) s
+                                else s.copy(
+                                    liteConsole = s.liteConsole.copy(
+                                        thumbnailBytes = thumb.jpegBytes,
+                                        thumbnailWidth = thumb.width,
+                                        thumbnailHeight = thumb.height,
+                                        thumbnailBlockedReason = null,
+                                        thumbnailBlockedMessage = null,
+                                        thumbnailLoading = false,
+                                    ),
+                                )
+                            }
+                        }
+                        is ThumbnailResult.Blocked -> {
+                            _uiState.update { s ->
+                                if (s.liteConsole.activeDevice == null) s
+                                else s.copy(
+                                    liteConsole = s.liteConsole.copy(
+                                        thumbnailBytes = null,
+                                        thumbnailBlockedReason = thumb.reason,
+                                        thumbnailBlockedMessage = thumb.message,
+                                        thumbnailLoading = false,
+                                    ),
+                                )
+                            }
+                        }
+                        is ThumbnailResult.Unsupported -> {
+                            _uiState.update { s ->
+                                if (s.liteConsole.activeDevice == null) s
+                                else s.copy(
+                                    liteConsole = s.liteConsole.copy(
+                                        thumbnailBytes = null,
+                                        thumbnailUnsupported = true,
+                                        thumbnailBlockedMessage = thumb.message,
+                                        thumbnailLoading = false,
+                                    ),
+                                )
+                            }
+                        }
+                        is ThumbnailResult.Error -> Unit
+                    }
+                }
+                delay(2_000L)
+            }
+        }
+    }
+
+    fun selectLiteConsoleTab(tab: LiteConsoleTab) {
+        _uiState.update { s ->
+            s.copy(liteConsole = s.liteConsole.copy(selectedTab = tab))
+        }
+        val lc = _uiState.value.liteConsole
+        if (lc.resolvedHost != null && !lc.requiresPinUnlock) {
+            when (tab) {
+                LiteConsoleTab.FILES -> if (lc.entries.isEmpty() && !lc.filesLoading) loadRemoteFiles(lc.currentPath)
+                LiteConsoleTab.PROCESSES -> if (lc.processes.isEmpty() && !lc.processesLoading) refreshRemoteProcesses()
+                LiteConsoleTab.TERMINAL -> if (!lc.terminalConnected && !lc.terminalConnecting && !lc.terminalFeatureDisabled) connectLiteTerminal()
+            }
+        }
+    }
+
+    private fun refreshLiteConsoleActiveTab() {
+        when (_uiState.value.liteConsole.selectedTab) {
+            LiteConsoleTab.FILES -> loadRemoteFiles(_uiState.value.liteConsole.currentPath)
+            LiteConsoleTab.PROCESSES -> refreshRemoteProcesses()
+            LiteConsoleTab.TERMINAL -> connectLiteTerminal()
+        }
+    }
+
+    fun submitLiteConsolePin(pin: String) {
+        val state = _uiState.value
+        val lc = state.liteConsole
+        val device = lc.activeDevice ?: return
+        val host = lc.resolvedHost ?: return
+        val authKey = lc.resolvedAuthKey ?: return
+        if (lc.isVerifyingPin) return
+
+        viewModelScope.launch {
+            _uiState.update { s ->
+                s.copy(liteConsole = s.liteConsole.copy(isVerifyingPin = true, pinPromptMessage = null))
+            }
+            val resp = withContext(Dispatchers.IO) {
+                peerClient.authenticateConsole(
+                    targetHost = host,
+                    agentPort = lc.resolvedAgentPort,
+                    agentAuthKey = authKey,
+                    securityPin = pin.trim(),
+                    controllerDeviceKey = state.localDeviceKey,
+                    controllerDeviceName = state.localDisplayName,
+                )
+            }
+            if (resp.ok) {
+                if (!resp.token.isNullOrBlank()) {
+                    consoleTokens[consoleTokenCacheKey(device)] = CachedConsoleToken(
+                        token = resp.token,
+                        expiresAtUtc = resp.expiresAtUtc,
+                    )
+                }
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            requiresPinUnlock = false,
+                            isVerifyingPin = false,
+                            pinPromptMessage = null,
+                        ),
+                    )
+                }
+                refreshLiteConsoleActiveTab()
+            } else {
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            isVerifyingPin = false,
+                            requiresPinUnlock = true,
+                            pinPromptMessage = resp.message ?: "安全密码错误，请重试。",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissLiteConsolePinPrompt() {
+        _uiState.update { s ->
+            s.copy(liteConsole = s.liteConsole.copy(requiresPinUnlock = false, isVerifyingPin = false))
+        }
+    }
+
+    fun requestLiteConsolePinUnlock(reason: String = "需要验证目标设备的独立安全密码：") {
+        _uiState.value.liteConsole.activeDevice?.let { clearCachedConsoleToken(it) }
+        _uiState.update { s ->
+            s.copy(
+                liteConsole = s.liteConsole.copy(
+                    requiresPinUnlock = true,
+                    pinPromptMessage = reason,
+                ),
+            )
+        }
+    }
+
+    fun loadRemoteFiles(path: String? = null) {
+        val state = _uiState.value
+        val lc = state.liteConsole
+        val device = lc.activeDevice ?: return
+        val host = lc.resolvedHost ?: return
+        val authKey = lc.resolvedAuthKey ?: return
+        val token = getCachedConsoleToken(device)
+
+        viewModelScope.launch {
+            _uiState.update { s ->
+                s.copy(liteConsole = s.liteConsole.copy(filesLoading = true, filesError = null))
+            }
+            val res = withContext(Dispatchers.IO) {
+                peerClient.listFiles(
+                    targetHost = host,
+                    agentPort = lc.resolvedAgentPort,
+                    agentAuthKey = authKey,
+                    path = path,
+                    consoleToken = token,
+                    controllerDeviceKey = state.localDeviceKey,
+                )
+            }
+            if (res.requiresConsolePin) {
+                clearCachedConsoleToken(device)
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            filesLoading = false,
+                            requiresPinUnlock = true,
+                            pinPromptMessage = res.error ?: "请先验证安全密码以浏览远程文件。",
+                        ),
+                    )
+                }
+                return@launch
+            }
+            if (!res.ok || res.response == null) {
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            filesLoading = false,
+                            filesError = res.error ?: "加载目录失败。",
+                            filesFeatureDisabled = res.featureDisabled,
+                            filesUnsupported = res.unsupported,
+                        ),
+                    )
+                }
+                return@launch
+            }
+            val body = res.response
+            val sortedEntries = body.entries.sortedWith(
+                compareByDescending<RemoteFileEntry> { it.isDirectory }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
+            )
+            _uiState.update { s ->
+                s.copy(
+                    liteConsole = s.liteConsole.copy(
+                        filesLoading = false,
+                        filesError = null,
+                        filesFeatureDisabled = false,
+                        filesUnsupported = false,
+                        currentPath = body.currentPath,
+                        parentPath = body.parentPath,
+                        roots = body.roots,
+                        quickLinks = body.quickLinks,
+                        entries = sortedEntries,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun uploadUriInLiteConsole(uri: Uri) {
+        val state = _uiState.value
+        val lc = state.liteConsole
+        val device = lc.activeDevice ?: return
+        val host = lc.resolvedHost ?: return
+        val authKey = lc.resolvedAuthKey ?: return
+        val token = getCachedConsoleToken(device)
+
+        val (queriedName, queriedSize) = LiteConsolePolicy.queryUriMetadata(app.contentResolver, uri)
+        val mime = try {
+            app.contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
+        val fileName = LiteConsolePolicy.sanitizeFileName(
+            rawName = queriedName,
+            fallback = LiteConsolePolicy.inferFallbackFileName(uri.toString(), mime),
+        )
+
+        liteConsoleTransferJob?.cancel()
+        liteConsoleTransferJob = viewModelScope.launch {
+            _uiState.update { s ->
+                s.copy(
+                    liteConsole = s.liteConsole.copy(
+                        activeTransfer = LiteConsoleTransferState(
+                            fileName = fileName,
+                            isUpload = true,
+                            totalBytes = queriedSize ?: 0L,
+                            statusText = "正在校验文件摘要…",
+                        ),
+                    ),
+                )
+            }
+            try {
+                val res = peerClient.uploadFileChunked(
+                    context = app,
+                    uri = uri,
+                    fileName = fileName,
+                    targetHost = host,
+                    agentPort = lc.resolvedAgentPort,
+                    agentAuthKey = authKey,
+                    destinationDir = lc.currentPath,
+                    consoleToken = token,
+                    controllerDeviceKey = state.localDeviceKey,
+                    onProgress = { p ->
+                        val label = when (p.phase) {
+                            "hashing" -> "正在计算 SHA-256…"
+                            "committing" -> "正在合并校验落盘…"
+                            "done" -> "上传完成"
+                            else -> "正在上传 (${p.chunkIndex}/${p.totalChunks})"
+                        }
+                        _uiState.update { s ->
+                            s.copy(
+                                liteConsole = s.liteConsole.copy(
+                                    activeTransfer = LiteConsoleTransferState(
+                                        fileName = fileName,
+                                        isUpload = true,
+                                        bytesTransferred = p.bytesTransferred,
+                                        totalBytes = p.totalBytes,
+                                        fraction = p.fraction,
+                                        statusText = label,
+                                    ),
+                                ),
+                            )
+                        }
+                    },
+                )
+                if (res.requiresConsolePin) {
+                    clearCachedConsoleToken(device)
+                    _uiState.update { s ->
+                        s.copy(
+                            liteConsole = s.liteConsole.copy(
+                                activeTransfer = null,
+                                requiresPinUnlock = true,
+                                pinPromptMessage = res.error ?: "请验证安全密码后再上传文件。",
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+                if (res.ok) {
+                    _uiState.update { s ->
+                        s.copy(
+                            liteConsole = s.liteConsole.copy(
+                                activeTransfer = LiteConsoleTransferState(
+                                    fileName = res.fileName ?: fileName,
+                                    isUpload = true,
+                                    bytesTransferred = res.sizeBytes,
+                                    totalBytes = res.sizeBytes,
+                                    fraction = 1f,
+                                    statusText = "已上传到 ${res.savedPath ?: lc.currentPath ?: "目标主机"}",
+                                    isFinished = true,
+                                ),
+                            ),
+                        )
+                    }
+                    loadRemoteFiles(lc.currentPath)
+                } else {
+                    _uiState.update { s ->
+                        s.copy(
+                            liteConsole = s.liteConsole.copy(
+                                activeTransfer = LiteConsoleTransferState(
+                                    fileName = fileName,
+                                    isUpload = true,
+                                    statusText = "上传失败",
+                                    isFinished = true,
+                                    error = res.error ?: "上传失败",
+                                ),
+                            ),
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { s ->
+                    s.copy(liteConsole = s.liteConsole.copy(activeTransfer = null))
+                }
+            }
+        }
+    }
+
+    fun downloadRemoteFileToDownloads(entry: RemoteFileEntry) {
+        if (entry.isDirectory) return
+        val state = _uiState.value
+        val lc = state.liteConsole
+        val device = lc.activeDevice ?: return
+        val host = lc.resolvedHost ?: return
+        val authKey = lc.resolvedAuthKey ?: return
+        val token = getCachedConsoleToken(device)
+        val safeName = LiteConsolePolicy.sanitizeFileName(entry.name)
+
+        liteConsoleTransferJob?.cancel()
+        liteConsoleTransferJob = viewModelScope.launch {
+            val partDir = File(app.cacheDir, "remotedesk_downloads")
+            val partHash = CryptoHexHelpers.sha256Hex(entry.path.toByteArray(Charsets.UTF_8)).take(20)
+            val partFile = File(partDir, "$partHash.part")
+            val existingLen = if (partFile.exists()) partFile.length() else 0L
+
+            _uiState.update { s ->
+                s.copy(
+                    liteConsole = s.liteConsole.copy(
+                        activeTransfer = LiteConsoleTransferState(
+                            fileName = safeName,
+                            isUpload = false,
+                            bytesTransferred = existingLen,
+                            totalBytes = entry.sizeBytes,
+                            fraction = if (entry.sizeBytes > 0L) (existingLen.toFloat() / entry.sizeBytes).coerceIn(0f, 1f) else 0f,
+                            statusText = if (existingLen > 0L) "正在断点续传…" else "正在下载…",
+                        ),
+                    ),
+                )
+            }
+            try {
+                val res = peerClient.downloadFileResumable(
+                    targetHost = host,
+                    agentPort = lc.resolvedAgentPort,
+                    agentAuthKey = authKey,
+                    remotePath = entry.path,
+                    targetFile = partFile,
+                    consoleToken = token,
+                    controllerDeviceKey = state.localDeviceKey,
+                    onProgress = { p ->
+                        val total = if (p.totalBytes > 0L) p.totalBytes else entry.sizeBytes
+                        val frac = if (total > 0L) (p.bytesReceived.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+                        _uiState.update { s ->
+                            s.copy(
+                                liteConsole = s.liteConsole.copy(
+                                    activeTransfer = LiteConsoleTransferState(
+                                        fileName = safeName,
+                                        isUpload = false,
+                                        bytesTransferred = p.bytesReceived,
+                                        totalBytes = total,
+                                        fraction = frac,
+                                        statusText = "正在下载到手机「下载」目录…",
+                                    ),
+                                ),
+                            )
+                        }
+                    },
+                )
+                if (res.requiresConsolePin) {
+                    clearCachedConsoleToken(device)
+                    _uiState.update { s ->
+                        s.copy(
+                            liteConsole = s.liteConsole.copy(
+                                activeTransfer = null,
+                                requiresPinUnlock = true,
+                                pinPromptMessage = res.error ?: "请验证安全密码后再下载文件。",
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+                if (!res.ok) {
+                    _uiState.update { s ->
+                        s.copy(
+                            liteConsole = s.liteConsole.copy(
+                                activeTransfer = LiteConsoleTransferState(
+                                    fileName = safeName,
+                                    isUpload = false,
+                                    statusText = "下载失败",
+                                    isFinished = true,
+                                    error = res.error ?: "下载失败",
+                                ),
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                val savedLocation = withContext(Dispatchers.IO) {
+                    saveFileToAndroidDownloads(partFile, safeName)
+                }
+                partFile.delete()
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            activeTransfer = LiteConsoleTransferState(
+                                fileName = safeName,
+                                isUpload = false,
+                                bytesTransferred = res.totalBytes,
+                                totalBytes = res.totalBytes,
+                                fraction = 1f,
+                                statusText = "已保存到 $savedLocation",
+                                isFinished = true,
+                            ),
+                        ),
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            activeTransfer = LiteConsoleTransferState(
+                                fileName = safeName,
+                                isUpload = false,
+                                statusText = "已暂停下载（再次点击该文件可断点续传）",
+                                isFinished = true,
+                            ),
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            activeTransfer = LiteConsoleTransferState(
+                                fileName = safeName,
+                                isUpload = false,
+                                statusText = "保存文件失败",
+                                isFinished = true,
+                                error = e.message ?: "无法写入下载目录",
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun saveFileToAndroidDownloads(sourceFile: File, displayName: String): String {
+        val resolver = app.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+            put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/RemoteDesk")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("无法在系统「下载」目录创建文件。")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { input ->
+                    input.copyTo(out, bufferSize = 64 * 1024)
+                }
+            } ?: throw IllegalStateException("无法写入系统「下载」目录。")
+            val doneValues = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            resolver.update(uri, doneValues, null, null)
+            return "Download/RemoteDesk/$displayName"
+        } catch (e: Exception) {
+            try {
+                resolver.delete(uri, null, null)
+            } catch (_: Throwable) {
+            }
+            throw e
+        }
+    }
+
+    fun cancelLiteConsoleTransfer() {
+        liteConsoleTransferJob?.cancel()
+        liteConsoleTransferJob = null
+    }
+
+    fun dismissLiteConsoleTransferBanner() {
+        _uiState.update { s ->
+            s.copy(liteConsole = s.liteConsole.copy(activeTransfer = null))
+        }
+    }
+
+    fun refreshRemoteProcesses() {
+        val state = _uiState.value
+        val lc = state.liteConsole
+        val device = lc.activeDevice ?: return
+        val host = lc.resolvedHost ?: return
+        val authKey = lc.resolvedAuthKey ?: return
+        val token = getCachedConsoleToken(device)
+
+        viewModelScope.launch {
+            _uiState.update { s ->
+                s.copy(liteConsole = s.liteConsole.copy(processesLoading = true, processesError = null))
+            }
+            val res = withContext(Dispatchers.IO) {
+                peerClient.listProcesses(
+                    targetHost = host,
+                    agentPort = lc.resolvedAgentPort,
+                    agentAuthKey = authKey,
+                    consoleToken = token,
+                    controllerDeviceKey = state.localDeviceKey,
+                )
+            }
+            if (res.requiresConsolePin) {
+                clearCachedConsoleToken(device)
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            processesLoading = false,
+                            requiresPinUnlock = true,
+                            pinPromptMessage = res.error ?: "请验证安全密码以查看远程进程。",
+                        ),
+                    )
+                }
+                return@launch
+            }
+            if (!res.ok) {
+                _uiState.update { s ->
+                    s.copy(
+                        liteConsole = s.liteConsole.copy(
+                            processesLoading = false,
+                            processesError = res.error ?: "获取进程列表失败。",
+                            processesFeatureDisabled = res.featureDisabled,
+                            processesUnsupported = res.unsupported,
+                        ),
+                    )
+                }
+                return@launch
+            }
+            _uiState.update { s ->
+                s.copy(
+                    liteConsole = s.liteConsole.copy(
+                        processesLoading = false,
+                        processesError = null,
+                        processesFeatureDisabled = false,
+                        processesUnsupported = false,
+                        processes = res.processes,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun setProcessSearchQuery(query: String) {
+        _uiState.update { s ->
+            s.copy(liteConsole = s.liteConsole.copy(processSearchQuery = query))
+        }
+    }
+
+    fun setProcessSortBy(order: ProcessSortOrder) {
+        _uiState.update { s ->
+            s.copy(liteConsole = s.liteConsole.copy(processSortBy = order))
+        }
+    }
+
+    fun killRemoteProcess(process: RemoteProcessInfo, force: Boolean = false) {
+        if (process.isProtected || LiteConsolePolicy.isProtectedProcess(process.name, process.pid)) {
+            showBanner("「${process.name}」为受保护的系统或核心进程，禁止结束。", RDBadgeTone.WARNING)
+            return
+        }
+        val state = _uiState.value
+        val lc = state.liteConsole
+        val device = lc.activeDevice ?: return
+        val host = lc.resolvedHost ?: return
+        val authKey = lc.resolvedAuthKey ?: return
+        val token = getCachedConsoleToken(device)
+
+        viewModelScope.launch {
+            _uiState.update { s -> s.copy(liteConsole = s.liteConsole.copy(killingPid = process.pid)) }
+            val res = withContext(Dispatchers.IO) {
+                peerClient.killProcess(
+                    targetHost = host,
+                    agentPort = lc.resolvedAgentPort,
+                    agentAuthKey = authKey,
+                    pid = process.pid,
+                    force = force,
+                    consoleToken = token,
+                    controllerDeviceKey = state.localDeviceKey,
+                )
+            }
+            _uiState.update { s -> s.copy(liteConsole = s.liteConsole.copy(killingPid = null)) }
+            if (res.requiresConsolePin) {
+                clearCachedConsoleToken(device)
+                requestLiteConsolePinUnlock(res.error ?: "请验证安全密码后再结束进程。")
+                return@launch
+            }
+            if (res.ok) {
+                showBanner("已结束进程 ${process.name} (PID ${process.pid})。", RDBadgeTone.READY)
+                refreshRemoteProcesses()
+            } else {
+                showBanner(res.message ?: res.error ?: "结束进程失败。", RDBadgeTone.DANGER)
+            }
+        }
+    }
+
+    fun connectLiteTerminal() {
+        val state = _uiState.value
+        val lc = state.liteConsole
+        val device = lc.activeDevice ?: return
+        val host = lc.resolvedHost ?: return
+        val authKey = lc.resolvedAuthKey ?: return
+        val token = getCachedConsoleToken(device)
+
+        activeTerminalHandle?.closeGracefully()
+        activeTerminalHandle = null
+
+        _uiState.update { s ->
+            s.copy(
+                liteConsole = s.liteConsole.copy(
+                    terminalConnecting = true,
+                    terminalConnected = false,
+                    terminalError = null,
+                    terminalFeatureDisabled = false,
+                    terminalUnsupported = false,
+                ),
+            )
+        }
+
+        val handle = peerClient.openTerminalWebSocket(
+            targetHost = host,
+            agentPort = lc.resolvedAgentPort,
+            agentAuthKey = authKey,
+            cols = 100,
+            rows = 28,
+            consoleToken = token,
+            controllerDeviceKey = state.localDeviceKey,
+            listener = object : TerminalSessionListener {
+                override fun onOpen() {
+                    viewModelScope.launch {
+                        _uiState.update { s ->
+                            s.copy(
+                                liteConsole = s.liteConsole.copy(
+                                    terminalConnecting = false,
+                                    terminalConnected = true,
+                                    terminalError = null,
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                override fun onMessage(message: TerminalMessage) {
+                    viewModelScope.launch {
+                        when (message.type) {
+                            TerminalMessageTypes.READY -> {
+                                val shell = message.shell ?: "shell"
+                                appendTerminalText("[已连接 $shell (${message.cols ?: 100}x${message.rows ?: 28})]\n")
+                                _uiState.update { s ->
+                                    s.copy(
+                                        liteConsole = s.liteConsole.copy(
+                                            terminalConnecting = false,
+                                            terminalConnected = true,
+                                            terminalShell = shell,
+                                        ),
+                                    )
+                                }
+                            }
+                            TerminalMessageTypes.OUTPUT -> {
+                                val chunk = message.data.orEmpty()
+                                if (chunk.isNotEmpty()) {
+                                    appendTerminalText(stripBasicAnsiControlSequences(chunk))
+                                }
+                            }
+                            TerminalMessageTypes.EXIT -> {
+                                appendTerminalText("\n[终端进程已退出，退出码 ${message.exitCode ?: 0}]\n")
+                                _uiState.update { s ->
+                                    s.copy(
+                                        liteConsole = s.liteConsole.copy(
+                                            terminalConnected = false,
+                                            terminalConnecting = false,
+                                        ),
+                                    )
+                                }
+                            }
+                            TerminalMessageTypes.ERROR -> {
+                                val errText = message.message ?: message.code ?: "终端发生错误"
+                                appendTerminalText("\n[错误] $errText\n")
+                                _uiState.update { s ->
+                                    s.copy(liteConsole = s.liteConsole.copy(terminalError = errText))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                override fun onClosed(code: Int, reason: String) {
+                    viewModelScope.launch {
+                        _uiState.update { s ->
+                            s.copy(
+                                liteConsole = s.liteConsole.copy(
+                                    terminalConnected = false,
+                                    terminalConnecting = false,
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                override fun onFailure(statusCode: Int, errorCode: String?, message: String) {
+                    viewModelScope.launch {
+                        val isDisabled = statusCode == 403 && errorCode == LiteConsoleErrorCodes.FEATURE_DISABLED
+                        val isPin = statusCode == 401
+                        val isUnsupported = statusCode == 404 || statusCode == 501
+                        if (isPin) {
+                            clearCachedConsoleToken(device)
+                        }
+                        _uiState.update { s ->
+                            s.copy(
+                                liteConsole = s.liteConsole.copy(
+                                    terminalConnected = false,
+                                    terminalConnecting = false,
+                                    terminalFeatureDisabled = isDisabled,
+                                    terminalUnsupported = isUnsupported,
+                                    terminalError = if (isDisabled || isPin) null else message,
+                                    requiresPinUnlock = if (isPin) true else s.liteConsole.requiresPinUnlock,
+                                    pinPromptMessage = if (isPin) message else s.liteConsole.pinPromptMessage,
+                                ),
+                            )
+                        }
+                    }
+                }
+            },
+        )
+        activeTerminalHandle = handle
+    }
+
+    fun sendTerminalCommand(command: String) {
+        val handle = activeTerminalHandle ?: return
+        handle.sendInput("$command\r")
+    }
+
+    fun sendTerminalSignal(signal: String) {
+        val handle = activeTerminalHandle ?: return
+        handle.sendSignal(signal)
+    }
+
+    fun clearTerminalOutput() {
+        _uiState.update { s ->
+            s.copy(liteConsole = s.liteConsole.copy(terminalOutput = ""))
+        }
+    }
+
+    private fun appendTerminalText(text: String) {
+        _uiState.update { s ->
+            val combined = s.liteConsole.terminalOutput + text
+            val trimmed = if (combined.length > 48_000) combined.takeLast(40_000) else combined
+            s.copy(liteConsole = s.liteConsole.copy(terminalOutput = trimmed))
+        }
+    }
+
+    private fun stripBasicAnsiControlSequences(raw: String): String =
+        ANSI_ESCAPE_REGEX.replace(raw, "").replace("\r\n", "\n")
+
+    // MARK: - Android System Share Intent Quick Send
+
+    fun handleIncomingShareIntent(intent: Intent?) {
+        val payload = LiteConsolePolicy.extractSharePayloadFromIntent(intent, app.contentResolver) ?: return
+        quickSendJob?.cancel()
+        _uiState.update {
+            it.copy(
+                quickSend = QuickSendUiState(
+                    payload = payload,
+                    totalItems = if (payload.hasFiles) payload.files.size else 1,
+                ),
+            )
+        }
+        if (_uiState.value.isLoggedIn && _uiState.value.syncedDevices.isEmpty()) {
+            viewModelScope.launch {
+                performCloudCheckin(silent = true)
+            }
+        }
+    }
+
+    fun dismissQuickSend() {
+        quickSendJob?.cancel()
+        quickSendJob = null
+        _uiState.update { it.copy(quickSend = QuickSendUiState()) }
+    }
+
+    fun cancelQuickSend() {
+        quickSendJob?.cancel()
+        quickSendJob = null
+        _uiState.update { s ->
+            s.copy(
+                quickSend = s.quickSend.copy(
+                    isSending = false,
+                    statusMessage = "已取消发送",
+                ),
+            )
+        }
+    }
+
+    fun sendSharedPayloadToDevice(device: UnifiedDeviceItem, securityPin: String? = null) {
+        val state = _uiState.value
+        val payload = state.quickSend.payload ?: return
+        val authKey = state.settings.account?.meshConfig?.agentAuthKey?.trim().orEmpty()
+        if (!device.isCloudSynced || authKey.isEmpty()) {
+            _uiState.update { s ->
+                s.copy(quickSend = s.quickSend.copy(errorMessage = "请先登录同步账号，再向在线云端电脑快传。"))
+            }
+            return
+        }
+
+        quickSendJob?.cancel()
+        quickSendJob = viewModelScope.launch {
+            _uiState.update { s ->
+                s.copy(
+                    quickSend = s.quickSend.copy(
+                        isSending = true,
+                        targetDevice = device,
+                        errorMessage = null,
+                        requiresPinForDevice = null,
+                        pinPromptHint = null,
+                        completed = false,
+                        progressFraction = 0f,
+                        statusMessage = "正在连接「${device.displayName}」…",
+                    ),
+                )
+            }
+
+            try {
+                lastRouteFailureReason = null
+                val route = resolveRouteForDevice(device)
+                if (route == null) {
+                    _uiState.update { s ->
+                        s.copy(
+                            quickSend = s.quickSend.copy(
+                                isSending = false,
+                                errorMessage = lastRouteFailureReason ?: "无法连接目标电脑「${device.displayName}」。",
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                // Plain text only -> send directly to remote host clipboard
+                if (payload.hasTextOnly) {
+                    _uiState.update { s ->
+                        s.copy(quickSend = s.quickSend.copy(statusMessage = "正在同步文本到「${device.displayName}」剪贴板…"))
+                    }
+                    val clipRes = withContext(Dispatchers.IO) {
+                        peerClient.setClipboard(
+                            targetHost = route.targetHost,
+                            agentPort = route.agentPort,
+                            agentAuthKey = authKey,
+                            payload = AgentClipboardSetRequestDto(kind = "text", text = payload.sharedText),
+                        )
+                    }
+                    if (clipRes.ok) {
+                        _uiState.update { s ->
+                            s.copy(
+                                quickSend = s.quickSend.copy(
+                                    isSending = false,
+                                    completed = true,
+                                    progressFraction = 1f,
+                                    statusMessage = "已将文本发送到「${device.displayName}」剪贴板！",
+                                ),
+                            )
+                        }
+                    } else {
+                        _uiState.update { s ->
+                            s.copy(
+                                quickSend = s.quickSend.copy(
+                                    isSending = false,
+                                    errorMessage = clipRes.message ?: "发送文本到剪贴板失败。",
+                                ),
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
+                // Files -> authenticate Console PIN if needed, then chunked upload each URI
+                var token = getCachedConsoleToken(device)
+                val pinNeeded = (route.peerInfo?.consolePinRequired == true) ||
+                    (route.peerInfo?.securityPinRequired == true) ||
+                    device.securityPinRequired
+                if (pinNeeded && token == null) {
+                    if (securityPin.isNullOrBlank()) {
+                        _uiState.update { s ->
+                            s.copy(
+                                quickSend = s.quickSend.copy(
+                                    isSending = false,
+                                    requiresPinForDevice = device,
+                                    pinPromptHint = "「${device.displayName}」已启用独立安全密码，请输入安全密码后发送：",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    val authResp = withContext(Dispatchers.IO) {
+                        peerClient.authenticateConsole(
+                            targetHost = route.targetHost,
+                            agentPort = route.agentPort,
+                            agentAuthKey = authKey,
+                            securityPin = securityPin.trim(),
+                            controllerDeviceKey = state.localDeviceKey,
+                            controllerDeviceName = state.localDisplayName,
+                        )
+                    }
+                    if (!authResp.ok) {
+                        _uiState.update { s ->
+                            s.copy(
+                                quickSend = s.quickSend.copy(
+                                    isSending = false,
+                                    requiresPinForDevice = device,
+                                    pinPromptHint = authResp.message ?: "安全密码错误，请重试。",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    if (!authResp.token.isNullOrBlank()) {
+                        token = authResp.token
+                        consoleTokens[consoleTokenCacheKey(device)] = CachedConsoleToken(
+                            token = authResp.token,
+                            expiresAtUtc = authResp.expiresAtUtc,
+                        )
+                    }
+                }
+
+                val files = payload.files
+                for ((idx, item) in files.withIndex()) {
+                    _uiState.update { s ->
+                        s.copy(
+                            quickSend = s.quickSend.copy(
+                                currentItemIndex = idx + 1,
+                                totalItems = files.size,
+                                currentFileName = item.displayName,
+                                statusMessage = "正在发送 (${idx + 1}/${files.size})：${item.displayName}",
+                            ),
+                        )
+                    }
+                    val res = peerClient.uploadFileChunked(
+                        context = app,
+                        uri = Uri.parse(item.uriString),
+                        fileName = item.displayName,
+                        targetHost = route.targetHost,
+                        agentPort = route.agentPort,
+                        agentAuthKey = authKey,
+                        destinationDir = null,
+                        consoleToken = token,
+                        controllerDeviceKey = state.localDeviceKey,
+                        onProgress = { p ->
+                            val overall = ((idx.toFloat() + p.fraction) / files.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            _uiState.update { s ->
+                                s.copy(
+                                    quickSend = s.quickSend.copy(
+                                        progressFraction = overall,
+                                        statusMessage = "正在发送 (${idx + 1}/${files.size}) ${item.displayName} · ${(p.fraction * 100).toInt()}%",
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                    if (res.requiresConsolePin) {
+                        clearCachedConsoleToken(device)
+                        _uiState.update { s ->
+                            s.copy(
+                                quickSend = s.quickSend.copy(
+                                    isSending = false,
+                                    requiresPinForDevice = device,
+                                    pinPromptHint = res.error ?: "请验证安全密码后再发送文件。",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    if (!res.ok) {
+                        _uiState.update { s ->
+                            s.copy(
+                                quickSend = s.quickSend.copy(
+                                    isSending = false,
+                                    errorMessage = res.error ?: "发送「${item.displayName}」失败。",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                _uiState.update { s ->
+                    s.copy(
+                        quickSend = s.quickSend.copy(
+                            isSending = false,
+                            completed = true,
+                            progressFraction = 1f,
+                            statusMessage = "已完成向「${device.displayName}」快传 ${files.size} 个文件！",
+                        ),
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { s ->
+                    s.copy(quickSend = s.quickSend.copy(isSending = false))
+                }
+            } catch (e: Exception) {
+                _uiState.update { s ->
+                    s.copy(
+                        quickSend = s.quickSend.copy(
+                            isSending = false,
+                            errorMessage = "快传失败：${e.message ?: "网络异常"}",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     fun copyToClipboard(text: String) {
@@ -2261,6 +3619,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
     )
 
     companion object {
+        private val ANSI_ESCAPE_REGEX = Regex("\\u001B\\[[0-9;?]*[ -/]*[@-~]")
         private const val PREFS_NAME = "remotedesk_ui_prefs"
         private const val KEY_STABLE_DEVICE_KEY = "stable_local_device_key"
         private const val KEY_THEME_MODE = "theme_mode"

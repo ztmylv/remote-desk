@@ -1,5 +1,6 @@
 package com.remotedesk.android
 
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.KeyEvent
@@ -31,6 +32,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (savedInstanceState == null) {
+            viewModel.handleIncomingShareIntent(intent)
+        }
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
@@ -76,6 +80,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        viewModel.handleIncomingShareIntent(intent)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
