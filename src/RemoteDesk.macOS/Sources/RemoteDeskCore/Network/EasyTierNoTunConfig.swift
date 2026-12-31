@@ -135,6 +135,37 @@ public struct EasyTierNoTunConfig: Codable, Equatable, Sendable {
         )
     }
 
+    /// Returns true if this configuration includes a TCP `[[port_forward]]` rule binding
+    /// `bindHost:localPort` to `targetVirtualIp:targetPort` (ignoring any CIDR suffix).
+    public func hasTcpPortForward(
+        localPort: Int,
+        targetVirtualIp: String,
+        targetPort: Int? = nil,
+        bindHost: String = EasyTierNoTunConfigBuilder.defaultBindHost
+    ) -> Bool {
+        let cleanTarget = EasyTierPeerHelpers.stripCidrSuffix(targetVirtualIp)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTarget.isEmpty, (1...65535).contains(localPort) else {
+            return false
+        }
+        let resolvedDstPort = targetPort ?? localPort
+        guard (1...65535).contains(resolvedDstPort) else {
+            return false
+        }
+        let expected = EasyTierPortForwardRule(
+            localPort: localPort,
+            targetVirtualIp: cleanTarget,
+            targetPort: resolvedDstPort,
+            proto: .tcp,
+            bindHost: bindHost
+        )
+        return portForwards.contains { rule in
+            rule.proto == .tcp
+                && rule.bindAddr.caseInsensitiveCompare(expected.bindAddr) == .orderedSame
+                && rule.dstAddr.caseInsensitiveCompare(expected.dstAddr) == .orderedSame
+        }
+    }
+
     /// Serializes this configuration into EasyTier v2.x TOML with `[flags] no_tun = true` and `[[port_forward]]`.
     public func toToml() -> String {
         var lines: [String] = []

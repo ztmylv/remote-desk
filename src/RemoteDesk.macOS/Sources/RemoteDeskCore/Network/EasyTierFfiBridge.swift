@@ -144,6 +144,25 @@ public final class EasyTierFfiBridge: @unchecked Sendable {
         return _activeConfig
     }
 
+    public func hasActiveTcpPortForward(
+        localPort: Int,
+        targetVirtualIp: String,
+        targetPort: Int? = nil,
+        bindHost: String = EasyTierNoTunConfigBuilder.defaultBindHost
+    ) -> Bool {
+        lock.lock()
+        let running = _running
+        let active = _activeConfig
+        lock.unlock()
+        guard running, let active else { return false }
+        return active.hasTcpPortForward(
+            localPort: localPort,
+            targetVirtualIp: targetVirtualIp,
+            targetPort: targetPort,
+            bindHost: bindHost
+        )
+    }
+
     public var supportsJsonRpcHotPatch: Bool {
         guard (try? ensureLoaded()) != nil else { return false }
         lock.lock()
@@ -347,7 +366,7 @@ public final class EasyTierFfiBridge: @unchecked Sendable {
 
     /// Reconfigures EasyTier no-tun `[[port_forward]]` rules for the selected target host.
     /// Hot-patches listeners in-place via JSON-RPC when already running with the same mesh config,
-    /// falling back to a full restart only when required.
+    /// falling back to a full restart when required or when `forceRestart` is true.
     public func reconfigure(
         forTargetVirtualIp targetVirtualIp: String?,
         sunshinePort: Int = EasyTierNoTunConfigBuilder.defaultSunshinePort,
@@ -356,7 +375,8 @@ public final class EasyTierFfiBridge: @unchecked Sendable {
         meshConfig: AccountMeshConfig? = nil,
         assignedVirtualIp: String? = nil,
         hostname: String? = nil,
-        routeMode: EasyTierRouteMode? = nil
+        routeMode: EasyTierRouteMode? = nil,
+        forceRestart: Bool = false
     ) throws {
         lock.lock()
         let existing = _activeConfig
@@ -410,7 +430,11 @@ public final class EasyTierFfiBridge: @unchecked Sendable {
             throw EasyTierFfiError.invalidConfig("尚未启动 EasyTier 实例且未提供账户组网配置。")
         }
 
-        try startOrHotPatch(config: nextConfig)
+        if forceRestart {
+            try start(config: nextConfig)
+        } else {
+            try startOrHotPatch(config: nextConfig)
+        }
     }
 
     /// C ABI `struct KeyValuePair { const char* key; const char* value; };` layout.
@@ -526,6 +550,7 @@ public final class EasyTierFfiBridge: @unchecked Sendable {
                 }
             }
         }
+        let responseText = outResponse.map { String(cString: $0) }
         if let responsePtr = outResponse {
             fnFree(UnsafeMutablePointer(mutating: responsePtr))
         }
@@ -536,6 +561,44 @@ public final class EasyTierFfiBridge: @unchecked Sendable {
                 message: readLastErrorMessageLocked()
             )
         }
+        if let rpcError = Self.extractJsonRpcError(from: responseText) {
+            throw EasyTierFfiError.ffiCallFailed(
+                operation: "call_json_rpc(patch_config)",
+                code: -1,
+                message: rpcError
+            )
+        }
+    }
+
+    internal static func extractJsonRpcError(from responseText: String?) -> String? {
+        guard let raw = responseText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if let errVal = obj["error"], !(errVal is NSNull) {
+            if let errStr = errVal as? String {
+                let trimmed = errStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            } else if let errDict = errVal as? [String: Any] {
+                if let msg = errDict["message"] as? String,
+                   !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return raw
+            } else {
+                return "\(errVal)"
+            }
+        }
+        if let code = obj["code"] as? Int, code != 0 {
+            if let msg = obj["message"] as? String,
+               !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return msg.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return "RPC error code \(code)"
+        }
+        return nil
     }
 
     private func resolveSymbol<T>(_ h: UnsafeMutableRawPointer, _ name: String, as type: T.Type) throws -> T {

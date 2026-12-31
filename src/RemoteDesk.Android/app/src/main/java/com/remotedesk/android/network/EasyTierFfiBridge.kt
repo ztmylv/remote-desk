@@ -33,6 +33,22 @@ class EasyTierFfiBridge {
     val currentConfig: EasyTierNoTunConfig?
         get() = synchronized(lock) { _activeConfig }
 
+    fun hasActiveTcpPortForward(
+        localPort: Int,
+        targetVirtualIp: String,
+        targetPort: Int = localPort,
+        bindHost: String = EasyTierNoTunConfigBuilder.DEFAULT_BIND_HOST,
+    ): Boolean {
+        val (running, active) = synchronized(lock) { _running to _activeConfig }
+        if (!running || active == null) return false
+        return active.hasTcpPortForward(
+            localPort = localPort,
+            targetVirtualIp = targetVirtualIp,
+            targetPort = targetPort,
+            bindHost = bindHost,
+        )
+    }
+
     fun parseConfig(toml: String) {
         ensureAvailable()
         synchronized(lock) {
@@ -111,6 +127,7 @@ class EasyTierFfiBridge {
         assignedVirtualIp: String? = null,
         hostname: String? = null,
         routeMode: EasyTierRouteMode? = null,
+        forceRestart: Boolean = false,
     ) {
         val existing = synchronized(lock) { _activeConfig }
         val nextConfig: EasyTierNoTunConfig = when {
@@ -161,9 +178,11 @@ class EasyTierFfiBridge {
             else -> throw EasyTierFfiException.InvalidConfig("尚未启动 EasyTier 实例且未提供账户组网配置。")
         }
 
-        synchronized(lock) {
-            if (_running && _activeConfig == nextConfig) {
-                return
+        if (!forceRestart) {
+            synchronized(lock) {
+                if (_running && _activeConfig == nextConfig) {
+                    return
+                }
             }
         }
 

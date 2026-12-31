@@ -114,6 +114,34 @@ data class EasyTierNoTunConfig(
         )
     }
 
+    /**
+     * Returns true if this configuration includes a TCP `[[port_forward]]` rule binding
+     * `bindHost:localPort` to `targetVirtualIp:targetPort` (ignoring any CIDR suffix).
+     */
+    fun hasTcpPortForward(
+        localPort: Int,
+        targetVirtualIp: String,
+        targetPort: Int = localPort,
+        bindHost: String = EasyTierNoTunConfigBuilder.DEFAULT_BIND_HOST,
+    ): Boolean {
+        val cleanTarget = EasyTierPeerHelpers.stripCidrSuffix(targetVirtualIp).trim()
+        if (cleanTarget.isEmpty() || localPort !in 1..65535 || targetPort !in 1..65535) {
+            return false
+        }
+        val expected = EasyTierPortForwardRule.forPort(
+            localPort = localPort,
+            targetVirtualIp = cleanTarget,
+            targetPort = targetPort,
+            proto = EasyTierPortForwardProto.TCP,
+            bindHost = bindHost,
+        )
+        return portForwards.any { rule ->
+            rule.proto == EasyTierPortForwardProto.TCP &&
+                rule.bindAddr.equals(expected.bindAddr, ignoreCase = true) &&
+                rule.dstAddr.equals(expected.dstAddr, ignoreCase = true)
+        }
+    }
+
     fun toToml(): String {
         val lines = mutableListOf<String>()
         lines.add("instance_name = ${tomlString(EasyTierPeerHelpers.sanitizeHostname(instanceName))}")

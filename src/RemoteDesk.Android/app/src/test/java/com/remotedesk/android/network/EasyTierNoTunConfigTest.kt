@@ -189,4 +189,28 @@ class EasyTierNoTunConfigTest {
             settingsJson.decodeFromString<EasyTierConfig>(nonStringJson).routeMode,
         )
     }
+
+    @Test
+    fun hasTcpPortForwardMatchesTargetAndIgnoresCidrAndUdp() {
+        val cfg = EasyTierNoTunConfigBuilder.build(
+            meshConfig = sampleMesh,
+            assignedVirtualIp = "10.126.126.5",
+            targetVirtualIp = "10.126.126.3/24",
+            agentPort = 47999,
+            hostname = "Pixel",
+        )
+        assertTrue(cfg.hasTcpPortForward(localPort = 47999, targetVirtualIp = "10.126.126.3"))
+        assertTrue(cfg.hasTcpPortForward(localPort = 47999, targetVirtualIp = "10.126.126.3/24"))
+        assertFalse(cfg.hasTcpPortForward(localPort = 47999, targetVirtualIp = "10.126.126.4"))
+        assertFalse(cfg.hasTcpPortForward(localPort = 47998, targetVirtualIp = "10.126.126.3")) // UDP only
+        assertFalse(cfg.hasTcpPortForward(localPort = 48001, targetVirtualIp = "10.126.126.3"))
+
+        val emptyCfg = EasyTierNoTunConfigBuilder.build(
+            meshConfig = sampleMesh,
+            assignedVirtualIp = null,
+            targetVirtualIp = null,
+            hostname = "Pixel",
+        )
+        assertFalse(emptyCfg.hasTcpPortForward(localPort = 47999, targetVirtualIp = "10.126.126.3"))
+    }
 }

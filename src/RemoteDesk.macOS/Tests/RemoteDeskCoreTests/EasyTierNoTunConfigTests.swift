@@ -416,4 +416,50 @@ final class EasyTierNoTunConfigTests: XCTestCase {
             }
         }
     }
+
+    func testHasTcpPortForwardMatchesTargetAndIgnoresCidrAndUdp() throws {
+        let cfg = try EasyTierNoTunConfigBuilder.build(
+            networkName: "rd_net",
+            networkSecret: "sec123",
+            peerUrls: ["tcp://8.137.208.131:11010"],
+            assignedVirtualIp: "10.126.126.5",
+            targetVirtualIp: "10.126.126.3/24",
+            agentPort: 47999,
+            hostname: "iPhone"
+        )
+        XCTAssertTrue(cfg.hasTcpPortForward(localPort: 47999, targetVirtualIp: "10.126.126.3"))
+        XCTAssertTrue(cfg.hasTcpPortForward(localPort: 47999, targetVirtualIp: "10.126.126.3/24"))
+        XCTAssertFalse(cfg.hasTcpPortForward(localPort: 47999, targetVirtualIp: "10.126.126.4"))
+        XCTAssertFalse(cfg.hasTcpPortForward(localPort: 47998, targetVirtualIp: "10.126.126.3")) // UDP only
+        XCTAssertFalse(cfg.hasTcpPortForward(localPort: 48001, targetVirtualIp: "10.126.126.3"))
+
+        let emptyCfg = try EasyTierNoTunConfigBuilder.build(
+            networkName: "rd_net",
+            networkSecret: "sec123",
+            peerUrls: ["tcp://8.137.208.131:11010"],
+            assignedVirtualIp: nil,
+            targetVirtualIp: nil,
+            hostname: "iPhone"
+        )
+        XCTAssertFalse(emptyCfg.hasTcpPortForward(localPort: 47999, targetVirtualIp: "10.126.126.3"))
+    }
+
+    func testExtractJsonRpcErrorDetectsRpcFailurePayloads() {
+        XCTAssertNil(EasyTierFfiBridge.extractJsonRpcError(from: nil))
+        XCTAssertNil(EasyTierFfiBridge.extractJsonRpcError(from: ""))
+        XCTAssertNil(EasyTierFfiBridge.extractJsonRpcError(from: "{}"))
+        XCTAssertNil(EasyTierFfiBridge.extractJsonRpcError(from: "{\"code\":0,\"error\":null}"))
+        XCTAssertEqual(
+            EasyTierFfiBridge.extractJsonRpcError(from: "{\"error\":\"instance not found\"}"),
+            "instance not found"
+        )
+        XCTAssertEqual(
+            EasyTierFfiBridge.extractJsonRpcError(from: "{\"error\":{\"code\":3,\"message\":\"invalid patch\"}}"),
+            "invalid patch"
+        )
+        XCTAssertEqual(
+            EasyTierFfiBridge.extractJsonRpcError(from: "{\"code\":500,\"message\":\"bind failed\"}"),
+            "bind failed"
+        )
+    }
 }
