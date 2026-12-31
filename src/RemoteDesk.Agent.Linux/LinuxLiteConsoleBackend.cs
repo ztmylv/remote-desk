@@ -101,6 +101,7 @@ internal sealed class LinuxLiteConsoleBackend : IAgentLiteConsoleBackend, IDispo
     private Dictionary<int, ulong> _prevPidJiffies = new();
     private readonly Dictionary<uint, string> _uidNameCache = new();
     private DateTimeOffset _uidCacheLoadedAtUtc = DateTimeOffset.MinValue;
+    private readonly LinuxProcessGpuSampler _processGpuSampler = new();
     private bool _disposed;
 
     public LinuxLiteConsoleBackend(
@@ -127,6 +128,7 @@ internal sealed class LinuxLiteConsoleBackend : IAgentLiteConsoleBackend, IDispo
         if (_disposed)
             return;
         _disposed = true;
+        _processGpuSampler.Dispose();
         if (_ownsSampler)
             _metricsSampler.Dispose();
     }
@@ -1064,6 +1066,7 @@ except Exception:
             _prevPidJiffies = nextPidJiffies;
         }
 
+        var gpuByPid = _processGpuSampler.GetLatestSnapshot();
         var list = new List<AgentProcessInfoDto>(rawItems.Count);
         foreach (var item in rawItems)
         {
@@ -1075,13 +1078,16 @@ except Exception:
             }
 
             var isProtected = LiteConsolePolicy.IsProtectedProcess(item.Name, item.Pid, selfPid);
+            gpuByPid.TryGetValue(item.Pid, out var gpuUsage);
             list.Add(new AgentProcessInfoDto(
                 Pid: item.Pid,
                 Name: item.Name,
                 CpuPercent: cpuPct,
                 MemoryMb: Math.Round(item.MemoryMb, 1),
                 UserName: item.UserName,
-                IsProtected: isProtected));
+                IsProtected: isProtected,
+                GpuPercent: gpuUsage.GpuPercent,
+                GpuMemoryMb: gpuUsage.GpuMemoryMb));
         }
 
         list.Sort((a, b) =>

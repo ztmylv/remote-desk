@@ -1437,6 +1437,7 @@ internal sealed class SessionBridgeServer : IDisposable
 
         _privacy.Dispose();
         _metricsSampler.Dispose();
+        _liteConsole.Dispose();
         try { _display.RestoreMode(); } catch { }
 
         if (_instanceMutex is not null)

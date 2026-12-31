@@ -84,7 +84,7 @@ internal sealed record TerminalSignalIpcRequest(string Signal);
 /// - In LocalSystem Windows Service mode: called ONLY inside InteractiveSessionBridge.
 /// </summary>
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-internal sealed class WindowsUserContextLiteConsoleExecutor
+internal sealed class WindowsUserContextLiteConsoleExecutor : IDisposable
 {
     private const int MaxFileListEntries = 5000;
     private const int MaxIpcReadRangeBytes = 1024 * 1024; // 1 MiB per IPC block
@@ -106,6 +106,9 @@ internal sealed class WindowsUserContextLiteConsoleExecutor
     private readonly object _procCpuLock = new();
     private Dictionary<int, (TimeSpan CpuTime, DateTime SampledUtc)> _prevProcCpu = new();
     private readonly ConcurrentDictionary<string, string> _sidNameCache = new(StringComparer.Ordinal);
+    private readonly WindowsProcessGpuSampler _gpuSampler = new();
+
+    public void Dispose() => _gpuSampler.Dispose();
 
     public static bool IsDesktopLocked()
     {
@@ -706,6 +709,7 @@ internal sealed class WindowsUserContextLiteConsoleExecutor
         var nowUtc = DateTime.UtcNow;
         var cpuCount = Math.Max(1, Environment.ProcessorCount);
         var selfPid = Environment.ProcessId;
+        var gpuByPid = _gpuSampler.GetLatestSnapshot();
         var nextCpuCache = new Dictionary<int, (TimeSpan CpuTime, DateTime SampledUtc)>();
         var list = new List<AgentProcessInfoDto>();
 
@@ -779,13 +783,16 @@ internal sealed class WindowsUserContextLiteConsoleExecutor
 
                 var memMb = Math.Round(workingSet / (1024.0 * 1024.0), 1);
                 var isProtected = LiteConsolePolicy.IsProtectedProcess(displayName, pid, selfPid);
+                gpuByPid.TryGetValue(pid, out var gpuUsage);
                 list.Add(new AgentProcessInfoDto(
                     Pid: pid,
                     Name: displayName,
                     CpuPercent: cpuPercent,
                     MemoryMb: memMb,
                     UserName: userName,
-                    IsProtected: isProtected));
+                    IsProtected: isProtected,
+                    GpuPercent: gpuUsage.GpuPercent,
+                    GpuMemoryMb: gpuUsage.GpuMemoryMb));
             }
         }
 

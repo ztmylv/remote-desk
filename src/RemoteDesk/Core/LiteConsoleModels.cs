@@ -152,7 +152,9 @@ internal sealed record AgentProcessInfoDto(
     double CpuPercent,
     double MemoryMb,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UserName = null,
-    bool IsProtected = false);
+    bool IsProtected = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? GpuPercent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? GpuMemoryMb = null);
 
 internal sealed record AgentProcessListResponseDto(
     bool Ok,

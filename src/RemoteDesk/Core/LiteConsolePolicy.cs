@@ -431,4 +431,91 @@ internal static class LiteConsolePolicy
 
         return string.Create(CultureInfo.InvariantCulture, $"{safeUsed / 1024.0:0.0} / {safeTotal / 1024.0:0.#} GB");
     }
+
+    public static int CompareProcesses(AgentProcessInfoDto a, AgentProcessInfoDto b, string? sortMode)
+    {
+        var mode = (sortMode ?? "cpu").Trim().ToLowerInvariant();
+        return mode switch
+        {
+            "gpu" => CompareByGpu(a, b),
+            "memory" or "mem" => CompareByMemory(a, b),
+            "name" => CompareByName(a, b),
+            "pid" => a.Pid.CompareTo(b.Pid),
+            _ => CompareByCpu(a, b),
+        };
+    }
+
+    public static IReadOnlyList<AgentProcessInfoDto> SortProcesses(
+        IEnumerable<AgentProcessInfoDto> processes,
+        string? sortMode)
+    {
+        var list = processes.ToList();
+        list.Sort((a, b) => CompareProcesses(a, b, sortMode));
+        return list;
+    }
+
+    public static string FormatProcessGpuUsage(double? gpuPercent, double? gpuMemoryMb)
+    {
+        var hasPct = gpuPercent is double pct && double.IsFinite(pct) && pct >= 0.0;
+        var clampedPct = hasPct ? Math.Clamp(gpuPercent!.Value, 0.0, 100.0) : 0.0;
+        var hasPositiveMem = gpuMemoryMb is double mem && double.IsFinite(mem) && mem > 0.0;
+        var memText = hasPositiveMem
+            ? (gpuMemoryMb!.Value >= 1024.0
+                ? string.Create(CultureInfo.InvariantCulture, $"{gpuMemoryMb.Value / 1024.0:0.0} GB")
+                : string.Create(CultureInfo.InvariantCulture, $"{gpuMemoryMb.Value:0.#} MB"))
+            : null;
+
+        if (hasPct && memText is not null)
+            return string.Create(CultureInfo.InvariantCulture, $"{clampedPct:0.0}% · {memText}");
+        if (hasPct)
+            return string.Create(CultureInfo.InvariantCulture, $"{clampedPct:0.0}%");
+        if (memText is not null)
+            return memText;
+        return "-";
+    }
+
+    private static int CompareByGpu(AgentProcessInfoDto a, AgentProcessInfoDto b)
+    {
+        var aPct = a.GpuPercent is double ap && double.IsFinite(ap) ? ap : -1.0;
+        var bPct = b.GpuPercent is double bp && double.IsFinite(bp) ? bp : -1.0;
+        var cmpPct = bPct.CompareTo(aPct);
+        if (cmpPct != 0)
+            return cmpPct;
+
+        var aMem = a.GpuMemoryMb is double am && double.IsFinite(am) ? am : -1.0;
+        var bMem = b.GpuMemoryMb is double bm && double.IsFinite(bm) ? bm : -1.0;
+        var cmpGpuMem = bMem.CompareTo(aMem);
+        if (cmpGpuMem != 0)
+            return cmpGpuMem;
+
+        return CompareByCpu(a, b);
+    }
+
+    private static int CompareByCpu(AgentProcessInfoDto a, AgentProcessInfoDto b)
+    {
+        var cmpCpu = b.CpuPercent.CompareTo(a.CpuPercent);
+        if (cmpCpu != 0)
+            return cmpCpu;
+        var cmpMem = b.MemoryMb.CompareTo(a.MemoryMb);
+        if (cmpMem != 0)
+            return cmpMem;
+        return a.Pid.CompareTo(b.Pid);
+    }
+
+    private static int CompareByMemory(AgentProcessInfoDto a, AgentProcessInfoDto b)
+    {
+        var cmpMem = b.MemoryMb.CompareTo(a.MemoryMb);
+        if (cmpMem != 0)
+            return cmpMem;
+        var cmpCpu = b.CpuPercent.CompareTo(a.CpuPercent);
+        if (cmpCpu != 0)
+            return cmpCpu;
+        return a.Pid.CompareTo(b.Pid);
+    }
+
+    private static int CompareByName(AgentProcessInfoDto a, AgentProcessInfoDto b)
+    {
+        var cmpName = StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+        return cmpName != 0 ? cmpName : a.Pid.CompareTo(b.Pid);
+    }
 }

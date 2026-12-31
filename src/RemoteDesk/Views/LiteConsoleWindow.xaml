@@ -589,6 +589,7 @@
                                       MinWidth="156" MinHeight="32" Height="32" Margin="0,0,8,0"
                                       SelectionChanged="ProcessSortChanged">
                                 <ComboBoxItem Content="按 CPU 占用排序" Tag="cpu" IsSelected="True" />
+                                <ComboBoxItem Content="按 GPU 占用排序" Tag="gpu" />
                                 <ComboBoxItem Content="按内存占用排序" Tag="memory" />
                                 <ComboBoxItem Content="按进程名称排序" Tag="name" />
                                 <ComboBoxItem Content="按 PID 排序" Tag="pid" />
@@ -638,19 +639,21 @@
                             Padding="10,6" Margin="0,0,0,4">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="74" />
+                                <ColumnDefinition Width="70" />
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="86" />
-                                <ColumnDefinition Width="106" />
-                                <ColumnDefinition Width="110" />
+                                <ColumnDefinition Width="78" />
+                                <ColumnDefinition Width="122" />
                                 <ColumnDefinition Width="96" />
+                                <ColumnDefinition Width="104" />
+                                <ColumnDefinition Width="92" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" Text="PID" Style="{StaticResource SectionHeader}" />
                             <TextBlock Grid.Column="1" Text="进程名称" Style="{StaticResource SectionHeader}" />
                             <TextBlock Grid.Column="2" Text="CPU %" Style="{StaticResource SectionHeader}" HorizontalAlignment="Right" Margin="0,0,10,0" />
-                            <TextBlock Grid.Column="3" Text="内存" Style="{StaticResource SectionHeader}" HorizontalAlignment="Right" Margin="0,0,10,0" />
-                            <TextBlock Grid.Column="4" Text="用户" Style="{StaticResource SectionHeader}" />
-                            <TextBlock Grid.Column="5" Text="操作" Style="{StaticResource SectionHeader}" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="3" Text="GPU" Style="{StaticResource SectionHeader}" HorizontalAlignment="Right" Margin="0,0,10,0" />
+                            <TextBlock Grid.Column="4" Text="内存" Style="{StaticResource SectionHeader}" HorizontalAlignment="Right" Margin="0,0,10,0" />
+                            <TextBlock Grid.Column="5" Text="用户" Style="{StaticResource SectionHeader}" />
+                            <TextBlock Grid.Column="6" Text="操作" Style="{StaticResource SectionHeader}" HorizontalAlignment="Center" />
                         </Grid>
                     </Border>
 
@@ -662,12 +665,13 @@
                                 <DataTemplate>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="74" />
+                                            <ColumnDefinition Width="70" />
                                             <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="86" />
-                                            <ColumnDefinition Width="106" />
-                                            <ColumnDefinition Width="110" />
+                                            <ColumnDefinition Width="78" />
+                                            <ColumnDefinition Width="122" />
                                             <ColumnDefinition Width="96" />
+                                            <ColumnDefinition Width="104" />
+                                            <ColumnDefinition Width="92" />
                                         </Grid.ColumnDefinitions>
 
                                         <TextBlock Grid.Column="0" Text="{Binding Pid}" FontFamily="Cascadia Mono, Consolas, Segoe UI"
@@ -686,14 +690,18 @@
 
                                         <TextBlock Grid.Column="2" Text="{Binding CpuDisplay}" FontFamily="Cascadia Mono, Consolas, Segoe UI"
                                                    FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" />
-                                        <TextBlock Grid.Column="3" Text="{Binding MemoryDisplay}" FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                        <TextBlock Grid.Column="3" Text="{Binding GpuDisplay}" FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                                   FontSize="12" Foreground="{DynamicResource Ready}" HorizontalAlignment="Right"
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding GpuDisplay}"
+                                                   VerticalAlignment="Center" Margin="0,0,10,0" />
+                                        <TextBlock Grid.Column="4" Text="{Binding MemoryDisplay}" FontFamily="Cascadia Mono, Consolas, Segoe UI"
                                                    FontSize="12" Foreground="{DynamicResource Muted}" HorizontalAlignment="Right"
                                                    VerticalAlignment="Center" Margin="0,0,10,0" />
-                                        <TextBlock Grid.Column="4" Text="{Binding UserDisplay}" FontSize="11.5"
+                                        <TextBlock Grid.Column="5" Text="{Binding UserDisplay}" FontSize="11.5"
                                                    Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"
                                                    VerticalAlignment="Center" Margin="0,0,6,0" />
 
-                                        <Button Grid.Column="5" Content="结束进程" Tag="{Binding}"
+                                        <Button Grid.Column="6" Content="结束进程" Tag="{Binding}"
                                                 Click="RequestKillProcessClicked"
                                                 IsEnabled="{Binding CanKill}"
                                                 ToolTip="{Binding KillTooltip}"

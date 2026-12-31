@@ -429,6 +429,176 @@ internal static class LiteConsoleChecks
         {
             RunConcurrentBurstAndNoSessionTestAsync(tempRoot).GetAwaiter().GetResult();
         });
+
+        yield return ("AgentProcessInfoDto serializes optional camelCase gpuPercent/gpuMemoryMb and stays backward-compatible", () =>
+        {
+            var withGpu = new AgentProcessInfoDto(
+                Pid: 14520,
+                Name: "python.exe",
+                CpuPercent: 32.4,
+                MemoryMb: 1420.5,
+                UserName: "Alice",
+                IsProtected: false,
+                GpuPercent: 18.5,
+                GpuMemoryMb: 1240.0);
+
+            var jsonWithGpu = JsonSerializer.Serialize(withGpu, JsonOptions);
+            AssertTrue(jsonWithGpu.Contains("\"gpuPercent\":18.5", StringComparison.Ordinal), jsonWithGpu);
+            AssertTrue(jsonWithGpu.Contains("\"gpuMemoryMb\":1240", StringComparison.Ordinal), jsonWithGpu);
+
+            var roundTripped = JsonSerializer.Deserialize<AgentProcessInfoDto>(jsonWithGpu, JsonOptions);
+            AssertTrue(roundTripped is not null);
+            Equal(18.5, roundTripped!.GpuPercent);
+            Equal(1240.0, roundTripped.GpuMemoryMb);
+
+            var withoutGpu = new AgentProcessInfoDto(
+                Pid: 3002,
+                Name: "notepad.exe",
+                CpuPercent: 0.4,
+                MemoryMb: 24.5,
+                UserName: "Alice",
+                IsProtected: false);
+
+            var jsonWithoutGpu = JsonSerializer.Serialize(withoutGpu, JsonOptions);
+            AssertTrue(!jsonWithoutGpu.Contains("gpuPercent", StringComparison.OrdinalIgnoreCase), jsonWithoutGpu);
+            AssertTrue(!jsonWithoutGpu.Contains("gpuMemoryMb", StringComparison.OrdinalIgnoreCase), jsonWithoutGpu);
+
+            // Legacy host payload omitting gpuPercent and gpuMemoryMb
+            const string legacyJson = """{"pid":901,"name":"legacy.exe","cpuPercent":4.2,"memoryMb":88.0,"userName":"Bob","isProtected":false}""";
+            var legacyParsed = JsonSerializer.Deserialize<AgentProcessInfoDto>(legacyJson, JsonOptions);
+            AssertTrue(legacyParsed is not null);
+            Equal(901, legacyParsed!.Pid);
+            Equal<double?>(null, legacyParsed.GpuPercent);
+            Equal<double?>(null, legacyParsed.GpuMemoryMb);
+
+            // Partial GPU payload (memory only)
+            const string memOnlyJson = """{"pid":902,"name":"vram-only.exe","cpuPercent":1.0,"memoryMb":120.0,"gpuMemoryMb":512.5}""";
+            var memOnlyParsed = JsonSerializer.Deserialize<AgentProcessInfoDto>(memOnlyJson, JsonOptions);
+            AssertTrue(memOnlyParsed is not null);
+            Equal<double?>(null, memOnlyParsed!.GpuPercent);
+            Equal<double?>(512.5, memOnlyParsed.GpuMemoryMb);
+        });
+
+        yield return ("LiteConsolePolicy sorts processes by GPU usage (gpuPercent > gpuMemoryMb > cpu > memory) and formats GPU column", () =>
+        {
+            var items = new[]
+            {
+                new AgentProcessInfoDto(10, "idle-low.exe", CpuPercent: 1.0, MemoryMb: 100.0),
+                new AgentProcessInfoDto(11, "cpu-heavy.exe", CpuPercent: 65.0, MemoryMb: 200.0),
+                new AgentProcessInfoDto(12, "cpu-tie-mem-high.exe", CpuPercent: 65.0, MemoryMb: 800.0),
+                new AgentProcessInfoDto(13, "vram-small.exe", CpuPercent: 2.0, MemoryMb: 300.0, GpuMemoryMb: 256.0),
+                new AgentProcessInfoDto(14, "vram-large.exe", CpuPercent: 0.5, MemoryMb: 150.0, GpuMemoryMb: 2048.0),
+                new AgentProcessInfoDto(15, "gpu-tie-vram-low.exe", CpuPercent: 90.0, MemoryMb: 900.0, GpuPercent: 25.0, GpuMemoryMb: 128.0),
+                new AgentProcessInfoDto(16, "gpu-tie-vram-high.exe", CpuPercent: 5.0, MemoryMb: 100.0, GpuPercent: 25.0, GpuMemoryMb: 1024.0),
+                new AgentProcessInfoDto(17, "gpu-top.exe", CpuPercent: 12.0, MemoryMb: 400.0, GpuPercent: 78.4, GpuMemoryMb: 512.0),
+            };
+
+            var byGpu = LiteConsolePolicy.SortProcesses(items, "gpu").Select(p => p.Pid).ToArray();
+            Equal("17,16,15,14,13,12,11,10", string.Join(",", byGpu));
+
+            var byCpu = LiteConsolePolicy.SortProcesses(items, "cpu").Select(p => p.Pid).ToArray();
+            Equal(15, byCpu[0]);
+            Equal(12, byCpu[1]);
+            Equal(11, byCpu[2]);
+
+            var byMem = LiteConsolePolicy.SortProcesses(items, "memory").Select(p => p.Pid).ToArray();
+            Equal(15, byMem[0]);
+            Equal(12, byMem[1]);
+
+            var byMemAlias = LiteConsolePolicy.SortProcesses(items, "mem").Select(p => p.Pid).ToArray();
+            Equal(string.Join(",", byMem), string.Join(",", byMemAlias));
+
+            var byName = LiteConsolePolicy.SortProcesses(items, "name").Select(p => p.Name).ToArray();
+            Equal("cpu-heavy.exe", byName[0]);
+            Equal("vram-small.exe", byName[^1]);
+
+            var byPid = LiteConsolePolicy.SortProcesses(items, "pid").Select(p => p.Pid).ToArray();
+            Equal("10,11,12,13,14,15,16,17", string.Join(",", byPid));
+
+            // Formatting checks (CultureInfo.InvariantCulture)
+            Equal("18.5%", LiteConsolePolicy.FormatProcessGpuUsage(18.5, null));
+            Equal("18.5%", LiteConsolePolicy.FormatProcessGpuUsage(18.5, 0.0));
+            Equal("18.5% · 1.2 GB", LiteConsolePolicy.FormatProcessGpuUsage(18.5, 1228.8));
+            Equal("256 MB", LiteConsolePolicy.FormatProcessGpuUsage(null, 256.0));
+            Equal("1.5 GB", LiteConsolePolicy.FormatProcessGpuUsage(null, 1536.0));
+            Equal("-", LiteConsolePolicy.FormatProcessGpuUsage(null, null));
+            Equal("-", LiteConsolePolicy.FormatProcessGpuUsage(null, 0.0));
+        });
+
+        yield return ("ProcessGpuParsers parses Windows PDH instance PIDs, nvidia-smi pmon (9-col & 12-col), compute-apps CSV, and merges samples", () =>
+        {
+            // PDH instance names
+            Equal(true, ProcessGpuParsers.TryParsePdhInstancePid("pid_1234_luid_0x00000000_0x0000D5C8_phys_0_eng_0_engtype_3D", out var pid1));
+            Equal(1234, pid1);
+
+            Equal(true, ProcessGpuParsers.TryParsePdhInstancePid("pid_56789_luid_0x00000000_0x00001234_phys_0", out var pid2));
+            Equal(56789, pid2);
+
+            Equal(true, ProcessGpuParsers.TryParsePdhInstancePid("PID_42_eng_1", out var pid3));
+            Equal(42, pid3);
+
+            Equal(false, ProcessGpuParsers.TryParsePdhInstancePid("pid_0_luid_0x0", out _));
+            Equal(false, ProcessGpuParsers.TryParsePdhInstancePid("pid_12ab_luid_0x0", out _));
+            Equal(false, ProcessGpuParsers.TryParsePdhInstancePid("luid_0x0_phys_0", out _));
+            Equal(false, ProcessGpuParsers.TryParsePdhInstancePid("", out _));
+            Equal(false, ProcessGpuParsers.TryParsePdhInstancePid(null, out _));
+
+            // nvidia-smi pmon (newer 12-column driver output with jpg/ofa/ccpm + multi-GPU aggregation)
+            const string pmon12 = """
+                # gpu         pid   type     sm    mem    enc    dec    jpg    ofa     fb   ccpm    command
+                # Idx           #    C/G      %      %      %      %      %      %     MB     MB    name
+                    0        1234      G     15      4      -      -      -      -    512      0    Xorg
+                    0        5678    C+G     42     18      0      0      -      -   2048      0    python3
+                    1        5678      C     30     10      -      -      -      -   1024      0    python3
+                    0        7777      C      -      -      -      -      -      -    640      0    worker
+                    0           -      -      -      -      -      -      -      -      -      -    -
+                """;
+            var parsed12 = ProcessGpuParsers.ParseNvidiaSmiPmonOutput(pmon12);
+            Equal(3, parsed12.Count);
+            Equal(15.0, parsed12[1234].GpuPercent);
+            Equal(512.0, parsed12[1234].GpuMemoryMb);
+            Equal(72.0, parsed12[5678].GpuPercent);
+            Equal(3072.0, parsed12[5678].GpuMemoryMb);
+            Equal<double?>(null, parsed12[7777].GpuPercent);
+            Equal(640.0, parsed12[7777].GpuMemoryMb);
+
+            // nvidia-smi pmon (older 9-column driver output)
+            const string pmon9 = """
+                # gpu        pid  type    sm   mem   enc   dec    fb   command
+                # Idx          #   C/G     %     %     %     %    MB   name
+                    0       4321     G    27     9     -     -   384   chrome
+                    0       8888     C    85    40     -     -     -   blender
+                """;
+            var parsed9 = ProcessGpuParsers.ParseNvidiaSmiPmonOutput(pmon9);
+            Equal(2, parsed9.Count);
+            Equal(27.0, parsed9[4321].GpuPercent);
+            Equal(384.0, parsed9[4321].GpuMemoryMb);
+            Equal(85.0, parsed9[8888].GpuPercent);
+            Equal<double?>(null, parsed9[8888].GpuMemoryMb);
+
+            // nvidia-smi --query-compute-apps CSV
+            const string computeAppsCsv = """
+                8888, 1536
+                8888, 512
+                9999, [N/A]
+                4444, 256
+                """;
+            var parsedApps = ProcessGpuParsers.ParseNvidiaSmiComputeAppsCsv(computeAppsCsv);
+            Equal(2, parsedApps.Count);
+            Equal<double?>(null, parsedApps[8888].GpuPercent);
+            Equal(2048.0, parsedApps[8888].GpuMemoryMb);
+            Equal(256.0, parsedApps[4444].GpuMemoryMb);
+
+            // Merge preserves primary utilization while backfilling missing VRAM and compute-only PIDs
+            var merged = ProcessGpuParsers.MergeGpuSamples(parsed9, parsedApps);
+            Equal(3, merged.Count);
+            Equal(27.0, merged[4321].GpuPercent);
+            Equal(384.0, merged[4321].GpuMemoryMb);
+            Equal(85.0, merged[8888].GpuPercent);
+            Equal(2048.0, merged[8888].GpuMemoryMb);
+            Equal<double?>(null, merged[4444].GpuPercent);
+            Equal(256.0, merged[4444].GpuMemoryMb);
+        });
     }
 
     private static async Task RunEndToEndLoopbackTestAsync(string tempRoot)
@@ -613,8 +783,12 @@ internal static class LiteConsoleChecks
         Equal(true, procResp.Ok);
         var sunshineProc = procResp.Processes!.Single(p => p.Name == "sunshine.exe");
         Equal(true, sunshineProc.IsProtected); // Server enforces protection even if backend didn't mark it!
+        Equal(14.5, sunshineProc.GpuPercent);
+        Equal(512.0, sunshineProc.GpuMemoryMb);
         var notepadProc = procResp.Processes!.Single(p => p.Name == "notepad.exe");
         Equal(false, notepadProc.IsProtected);
+        Equal<double?>(null, notepadProc.GpuPercent);
+        Equal<double?>(null, notepadProc.GpuMemoryMb);
 
         var (killProtCode, killProtResp) = await client.KillProcessAsync("127.0.0.1", port, authKey, sunshineProc.Pid, force: true, consoleToken, ctrlKey);
         Equal(403, killProtCode);
@@ -873,7 +1047,7 @@ internal static class LiteConsoleChecks
                 Ok: true,
                 Processes:
                 [
-                    new AgentProcessInfoDto(2001, "sunshine.exe", 5.2, 210.0, "SYSTEM", IsProtected: false),
+                    new AgentProcessInfoDto(2001, "sunshine.exe", 5.2, 210.0, "SYSTEM", IsProtected: false, GpuPercent: 14.5, GpuMemoryMb: 512.0),
                     new AgentProcessInfoDto(3002, "notepad.exe", 0.4, 24.5, "Alice", IsProtected: false),
                 ]));
 

@@ -40,12 +40,15 @@ internal sealed record LiteConsoleProcessRow(AgentProcessInfoDto Process)
     public string Name => Process.Name;
     public double CpuPercent => Process.CpuPercent;
     public double MemoryMb => Process.MemoryMb;
+    public double? GpuPercent => Process.GpuPercent;
+    public double? GpuMemoryMb => Process.GpuMemoryMb;
     public string? UserName => Process.UserName;
     public bool IsProtected => Process.IsProtected;
-    public string CpuDisplay => $"{Process.CpuPercent:F1}%";
+    public string CpuDisplay => string.Create(CultureInfo.InvariantCulture, $"{Process.CpuPercent:F1}%");
+    public string GpuDisplay => LiteConsolePolicy.FormatProcessGpuUsage(Process.GpuPercent, Process.GpuMemoryMb);
     public string MemoryDisplay => Process.MemoryMb >= 1024
-        ? $"{Process.MemoryMb / 1024.0:F2} GB"
-        : $"{Process.MemoryMb:F1} MB";
+        ? string.Create(CultureInfo.InvariantCulture, $"{Process.MemoryMb / 1024.0:F2} GB")
+        : string.Create(CultureInfo.InvariantCulture, $"{Process.MemoryMb:F1} MB");
     public string UserDisplay => string.IsNullOrWhiteSpace(Process.UserName) ? "--" : Process.UserName;
 }
 
@@ -941,16 +944,10 @@ public partial class LiteConsoleWindow : Window
         }
 
         var sortTag = (ProcessSortCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "cpu";
-        query = sortTag switch
-        {
-            "mem" => query.OrderByDescending(p => p.MemoryMb).ThenByDescending(p => p.CpuPercent),
-            "name" => query.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Pid),
-            "pid" => query.OrderBy(p => p.Pid),
-            _ => query.OrderByDescending(p => p.CpuPercent).ThenByDescending(p => p.MemoryMb),
-        };
+        var sorted = LiteConsolePolicy.SortProcesses(query, sortTag);
 
         var prevSelectedPid = (ProcessListBox.SelectedItem as LiteConsoleProcessRow)?.Pid;
-        var rows = query.Select(p => new LiteConsoleProcessRow(p)).ToList();
+        var rows = sorted.Select(p => new LiteConsoleProcessRow(p)).ToList();
         ProcessListBox.ItemsSource = rows;
 
         if (prevSelectedPid.HasValue)

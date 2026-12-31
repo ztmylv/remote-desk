@@ -222,12 +222,13 @@
                                    FontSize="12" Foreground="{DynamicResource Warning}" TextWrapping="Wrap" />
                     </Border>
 
-                    <Grid Grid.Row="1" ColumnDefinitions="*,150,Auto,Auto,Auto" Margin="0,0,0,8">
+                    <Grid Grid.Row="1" ColumnDefinitions="*,164,Auto,Auto,Auto" Margin="0,0,0,8">
                         <TextBox Grid.Column="0" x:Name="ProcessSearchInput" Margin="0,0,8,0" Watermark="搜索进程名、PID 或用户名…" TextChanged="ProcessSearchTextChanged" />
                         <ComboBox Grid.Column="1" x:Name="ProcessSortCombo" Margin="0,0,8,0" SelectedIndex="0" SelectionChanged="ProcessSortChanged">
-                            <ComboBoxItem Content="按 CPU 降序" Tag="cpu" />
-                            <ComboBoxItem Content="按内存降序" Tag="mem" />
-                            <ComboBoxItem Content="按名称排序" Tag="name" />
+                            <ComboBoxItem Content="按 CPU 占用排序" Tag="cpu" />
+                            <ComboBoxItem Content="按 GPU 占用排序" Tag="gpu" />
+                            <ComboBoxItem Content="按内存占用排序" Tag="memory" />
+                            <ComboBoxItem Content="按进程名称排序" Tag="name" />
                             <ComboBoxItem Content="按 PID 排序" Tag="pid" />
                         </ComboBox>
                         <Button Grid.Column="2" x:Name="RefreshProcessesButton" Classes="quiet" Padding="10,6" FontSize="12" Margin="0,0,8,0" Content="刷新" Click="RefreshProcessesClicked" />
@@ -237,24 +238,26 @@
 
                     <Border Grid.Row="2" Background="{DynamicResource Input}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" CornerRadius="8">
                         <Grid RowDefinitions="Auto,*">
-                            <Grid Grid.Row="0" ColumnDefinitions="72,*,80,95,110,80" Margin="12,7,12,6">
+                            <Grid Grid.Row="0" ColumnDefinitions="68,*,72,118,88,100,72" Margin="12,7,12,6">
                                 <TextBlock Grid.Column="0" Text="PID" FontSize="11" FontWeight="SemiBold" Classes="muted" />
                                 <TextBlock Grid.Column="1" Text="进程名称" FontSize="11" FontWeight="SemiBold" Classes="muted" />
                                 <TextBlock Grid.Column="2" Text="CPU" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
-                                <TextBlock Grid.Column="3" Text="内存" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
-                                <TextBlock Grid.Column="4" Text="用户" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
-                                <TextBlock Grid.Column="5" Text="状态" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
+                                <TextBlock Grid.Column="3" Text="GPU" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
+                                <TextBlock Grid.Column="4" Text="内存" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
+                                <TextBlock Grid.Column="5" Text="用户" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
+                                <TextBlock Grid.Column="6" Text="状态" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
                             </Grid>
                             <ListBox Grid.Row="1" x:Name="ProcessListBox" SelectionChanged="ProcessSelectionChanged">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
-                                        <Grid ColumnDefinitions="72,*,80,95,110,80">
+                                        <Grid ColumnDefinitions="68,*,72,118,88,100,72">
                                             <TextBlock Grid.Column="0" Text="{Binding Pid}" FontSize="12" Classes="muted" VerticalAlignment="Center" />
                                             <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="12.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                             <TextBlock Grid.Column="2" Text="{Binding CpuDisplay}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                                            <TextBlock Grid.Column="3" Text="{Binding MemoryDisplay}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                                            <TextBlock Grid.Column="4" Text="{Binding UserDisplay}" FontSize="11.5" Classes="muted" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                            <Border Grid.Column="5" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            <TextBlock Grid.Column="3" Text="{Binding GpuDisplay}" FontSize="12" Foreground="{DynamicResource Ready}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding GpuDisplay}" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="4" Text="{Binding MemoryDisplay}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="5" Text="{Binding UserDisplay}" FontSize="11.5" Classes="muted" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            <Border Grid.Column="6" HorizontalAlignment="Right" VerticalAlignment="Center"
                                                     Background="{DynamicResource WarningSoft}" CornerRadius="5" Padding="6,1"
                                                     IsVisible="{Binding IsProtected}">
                                                 <TextBlock Text="受保护" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Warning}" />

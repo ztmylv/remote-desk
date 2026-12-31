@@ -363,11 +363,17 @@ Whenever `securityPinRequired == true` on the host, all **Files**, **Processes**
         "cpuPercent": 32.4,
         "memoryMb": 1420.5,
         "userName": "Alice",
-        "isProtected": false
+        "isProtected": false,
+        "gpuPercent": 18.5,
+        "gpuMemoryMb": 1240.0
       }
     ]
   }
   ```
+- **Per-Process GPU Fields (Optional / Nullable, Backward-Compatible)**:
+  - `gpuPercent` (`number?`, double, range `[0.0, 100.0]`): Per-process GPU utilization percentage. Omitted or `null` when unavailable or returned by older hosts.
+  - `gpuMemoryMb` (`number?`, double, `>= 0`): Per-process dedicated GPU memory usage in MB. Omitted or `null` when unavailable or returned by older hosts.
+  - Clients MUST tolerate omitted/`null` values on both fields from older hosts or hosts without per-process GPU telemetry.
 
 ### 7.2 `POST /agent/v1/processes/kill`
 - **Request Body**: `{ "pid": 14520, "force": false }`

@@ -57,18 +57,22 @@ internal sealed record FileEntryViewItem(
 }
 
 internal sealed record ProcessEntryViewItem(
-    int Pid,
-    string Name,
-    double CpuPercent,
-    double MemoryMb,
-    string? UserName,
-    bool IsProtected)
+    AgentProcessInfoDto Source)
 {
+    public int Pid => Source.Pid;
+    public string Name => Source.Name;
+    public double CpuPercent => Source.CpuPercent;
+    public double MemoryMb => Source.MemoryMb;
+    public double? GpuPercent => Source.GpuPercent;
+    public double? GpuMemoryMb => Source.GpuMemoryMb;
+    public string? UserName => Source.UserName;
+    public bool IsProtected => Source.IsProtected;
     public bool CanKill => !IsProtected;
-    public string CpuDisplay => $"{CpuPercent:0.0}%";
+    public string CpuDisplay => string.Create(CultureInfo.InvariantCulture, $"{CpuPercent:0.0}%");
+    public string GpuDisplay => LiteConsolePolicy.FormatProcessGpuUsage(GpuPercent, GpuMemoryMb);
     public string MemoryDisplay => MemoryMb >= 1024.0
-        ? $"{MemoryMb / 1024.0:0.00} GB"
-        : $"{MemoryMb:0.#} MB";
+        ? string.Create(CultureInfo.InvariantCulture, $"{MemoryMb / 1024.0:0.00} GB")
+        : string.Create(CultureInfo.InvariantCulture, $"{MemoryMb:0.#} MB");
     public string UserDisplay => string.IsNullOrWhiteSpace(UserName) ? "--" : UserName;
     public string KillTooltip => IsProtected
         ? "系统关键进程或 RemoteDesk 核心组件受保护，禁止远程结束"
@@ -1270,12 +1274,7 @@ public partial class LiteConsoleWindow : Window
             _processesLoadedOnce = true;
             _allProcesses = (resp.Processes ?? [])
                 .Select(p => new ProcessEntryViewItem(
-                    p.Pid,
-                    p.Name,
-                    p.CpuPercent,
-                    p.MemoryMb,
-                    p.UserName,
-                    p.IsProtected || LiteConsolePolicy.IsProtectedProcess(p.Name, p.Pid)))
+                    p with { IsProtected = p.IsProtected || LiteConsolePolicy.IsProtectedProcess(p.Name, p.Pid) }))
                 .ToArray();
 
             ApplyProcessFilterAndSort();
@@ -1303,21 +1302,15 @@ public partial class LiteConsoleWindow : Window
         }
 
         var sortTag = (ProcessSortCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "cpu";
-        filtered = sortTag switch
-        {
-            "memory" => filtered.OrderByDescending(p => p.MemoryMb).ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase),
-            "name" => filtered.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Pid),
-            "pid" => filtered.OrderBy(p => p.Pid),
-            _ => filtered.OrderByDescending(p => p.CpuPercent).ThenByDescending(p => p.MemoryMb),
-        };
+        var result = filtered.ToList();
+        result.Sort((a, b) => LiteConsolePolicy.CompareProcesses(a.Source, b.Source, sortTag));
 
-        var result = filtered.ToArray();
         ProcessesList.ItemsSource = result;
         ProcessCountText.Text = string.IsNullOrEmpty(query)
-            ? $"{result.Length} 个进程"
-            : $"匹配 {result.Length} / {_allProcesses.Count}";
+            ? $"{result.Count} 个进程"
+            : $"匹配 {result.Count} / {_allProcesses.Count}";
 
-        if (result.Length == 0)
+        if (result.Count == 0)
             ShowProcessesOverlay("\uE9D9", string.IsNullOrEmpty(query) ? "暂无进程数据" : "未找到匹配的进程", "");
         else
             ProcessesEmptyOverlay.Visibility = Visibility.Collapsed;
