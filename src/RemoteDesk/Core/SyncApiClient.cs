@@ -171,13 +171,16 @@ internal sealed class SyncApiClient
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(requestBody);
+        var sanitizedRequest = requestBody.HardwareMetrics is null
+            ? requestBody
+            : requestBody with { HardwareMetrics = LiteConsolePolicy.SanitizeHardwareMetrics(requestBody.HardwareMetrics) };
         var baseUrl = NormalizeServerUrl(serverUrl);
         var (dto, observed) = await SendJsonAsync<CheckinWireDto>(
             baseUrl,
             HttpMethod.Post,
             "/api/v1/devices/checkin",
             token: sessionToken,
-            body: requestBody,
+            body: sanitizedRequest,
             expectedThumbprint,
             allowTrustOnFirstUse,
             ct).ConfigureAwait(false);

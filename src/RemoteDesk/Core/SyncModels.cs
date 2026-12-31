@@ -59,13 +59,15 @@ internal sealed record SyncedDeviceInfo(
     string? ControllingTargetDeviceKey = null,
     string? ControllingTargetDeviceName = null,
     bool? Controllable = null,
-    string? DeviceRole = null);
+    string? DeviceRole = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HardwareMetricsSnapshot? HardwareMetrics = null);
 
 internal sealed record SyncHealthResponse(
     bool Ok,
     string Version,
     string RegistrationMode,
-    bool? SupportsControllerNodes = null);
+    bool? SupportsControllerNodes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SupportsHardwareMetrics = null);
 
 internal sealed record SyncAuthResult(
     string Token,
@@ -91,7 +93,8 @@ internal sealed record SyncCheckinRequest(
     string? GpuEncoder,
     string? OsVersion,
     bool? Controllable = null,
-    string? DeviceRole = null);
+    string? DeviceRole = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HardwareMetricsSnapshot? HardwareMetrics = null);
 
 internal sealed record SyncCheckinResult(
     SyncedDeviceInfo Device,

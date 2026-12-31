@@ -19,6 +19,21 @@ internal static class AgentIpcConstants
     public const string CommandSetControllingState = "set_controlling_state";
     public const string CommandResetSessionLocks = "reset_session_locks";
 
+    // Phase 2 Lite Console standardized Session Bridge IPC actions (Windows + Linux)
+    public const string CommandMetricsGet = "metrics_get";
+    public const string CommandThumbnailCapture = "thumbnail_capture";
+    public const string CommandFilesList = "files_list";
+    public const string CommandFilesCommitUpload = "files_commit_upload";
+    public const string CommandFilesStat = "files_stat";
+    public const string CommandFilesReadRange = "files_read_range";
+    public const string CommandProcessesList = "processes_list";
+    public const string CommandProcessesKill = "processes_kill";
+    public const string CommandTerminalOpen = "terminal_open";
+    public const string CommandTerminalInput = "terminal_input";
+    public const string CommandTerminalResize = "terminal_resize";
+    public const string CommandTerminalSignal = "terminal_signal";
+    public const string CommandTerminalClose = "terminal_close";
+
     public static string GetLinuxSystemDataDirectory() => "/var/lib/remotedesk";
 
     public static string GetLinuxUserDataDirectory()
@@ -184,6 +199,14 @@ internal sealed record AgentConfigDocument
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProtectedSyncSessionToken { get; init; }
+
+    public bool LiteConsoleFilesEnabled { get; init; } = LiteConsolePolicy.DefaultFilesEnabled;
+
+    public bool LiteConsoleProcessesEnabled { get; init; } = LiteConsolePolicy.DefaultProcessesEnabled;
+
+    public bool LiteConsoleTerminalEnabled { get; init; } = LiteConsolePolicy.DefaultTerminalEnabled;
+
+    public bool LiveThumbnailEnabled { get; init; } = LiteConsolePolicy.DefaultLiveThumbnailEnabled;
 }
 
 internal sealed record AgentRuntimeStatus(
@@ -229,7 +252,11 @@ internal sealed record AgentApplyConfigPayload(
     string? SecurityPinHash,
     string? SyncServerUrl,
     string? SyncServerCertThumbprint,
-    string? SyncSessionToken);
+    string? SyncSessionToken,
+    bool LiteConsoleFilesEnabled = LiteConsolePolicy.DefaultFilesEnabled,
+    bool LiteConsoleProcessesEnabled = LiteConsolePolicy.DefaultProcessesEnabled,
+    bool LiteConsoleTerminalEnabled = LiteConsolePolicy.DefaultTerminalEnabled,
+    bool LiveThumbnailEnabled = LiteConsolePolicy.DefaultLiveThumbnailEnabled);
 
 internal sealed record AgentSetSecurityPinPayload(
     bool Required,
@@ -266,7 +293,13 @@ internal sealed record AgentPeerInfoDto(
     string? AgentVersion = null,
     bool IsBeingControlled = false,
     bool IsControllingOther = false,
-    string? ControlledByName = null);
+    string? ControlledByName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SupportsLiteConsole = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? LiteConsoleFilesEnabled = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? LiteConsoleProcessesEnabled = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? LiteConsoleTerminalEnabled = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? LiveThumbnailEnabled = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ConsolePinRequired = null);
 
 internal sealed record AgentSessionClaimRequestDto(
     string SessionId,
@@ -498,6 +531,13 @@ internal sealed class AgentHmacAuth
     public const string HeaderFileSha256 = "X-RD-File-Sha256";
     public const string HeaderFileName = "X-RD-File-Name";
     public const string HeaderPrivacyFit = "X-RD-Privacy-Fit";
+    public const string HeaderConsoleToken = "X-RemoteDesk-Console-Token";
+    public const string HeaderDeviceKey = "X-RemoteDesk-Device-Key";
+    public const string HeaderChunkSha256 = "X-RemoteDesk-Chunk-Sha256";
+    public const string HeaderThumbnailWidth = "X-RemoteDesk-Thumbnail-Width";
+    public const string HeaderThumbnailHeight = "X-RemoteDesk-Thumbnail-Height";
+    public const string HeaderFileSize = "X-RemoteDesk-File-Size";
+    public const string EmptyBodySha256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     private const long MaxClockSkewSeconds = 60;
 
     private readonly ConcurrentDictionary<string, long> _seenNonces = new(StringComparer.Ordinal);

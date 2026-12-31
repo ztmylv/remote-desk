@@ -78,6 +78,14 @@ internal sealed record AppSettings
     public string? RecordingOutputDirectory { get; init; }
 
     public bool ScreenshotCopyToClipboard { get; init; } = true;
+
+    public bool LiteConsoleFilesEnabled { get; init; } = LiteConsolePolicy.DefaultFilesEnabled;
+
+    public bool LiteConsoleProcessesEnabled { get; init; } = LiteConsolePolicy.DefaultProcessesEnabled;
+
+    public bool LiteConsoleTerminalEnabled { get; init; } = LiteConsolePolicy.DefaultTerminalEnabled;
+
+    public bool LiveThumbnailEnabled { get; init; } = LiteConsolePolicy.DefaultLiveThumbnailEnabled;
 }
 
 internal static class ReplaySettingsPolicy
@@ -574,6 +582,10 @@ internal sealed class SettingsStore(string path)
         public int? ReplayMaxMemoryMb { get; init; }
         public string? RecordingOutputDirectory { get; init; }
         public bool? ScreenshotCopyToClipboard { get; init; }
+        public bool? LiteConsoleFilesEnabled { get; init; }
+        public bool? LiteConsoleProcessesEnabled { get; init; }
+        public bool? LiteConsoleTerminalEnabled { get; init; }
+        public bool? LiveThumbnailEnabled { get; init; }
 
         [JsonPropertyName("device")]
         public StoredDeviceEntry? LegacyDevice { get; init; }
@@ -658,6 +670,10 @@ internal sealed class SettingsStore(string path)
                 ReplayMaxMemoryMb = ReplaySettingsPolicy.NormalizeReplayMaxMemoryMb(stored.ReplayMaxMemoryMb),
                 RecordingOutputDirectory = ReplaySettingsPolicy.NormalizeOutputDirectory(stored.RecordingOutputDirectory),
                 ScreenshotCopyToClipboard = stored.ScreenshotCopyToClipboard ?? true,
+                LiteConsoleFilesEnabled = stored.LiteConsoleFilesEnabled ?? LiteConsolePolicy.DefaultFilesEnabled,
+                LiteConsoleProcessesEnabled = stored.LiteConsoleProcessesEnabled ?? LiteConsolePolicy.DefaultProcessesEnabled,
+                LiteConsoleTerminalEnabled = stored.LiteConsoleTerminalEnabled ?? LiteConsolePolicy.DefaultTerminalEnabled,
+                LiveThumbnailEnabled = stored.LiveThumbnailEnabled ?? LiteConsolePolicy.DefaultLiveThumbnailEnabled,
             };
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)

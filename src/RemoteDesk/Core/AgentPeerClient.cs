@@ -2,6 +2,8 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -906,6 +908,762 @@ internal sealed class AgentPeerClient : IDisposable
         return data ?? new AgentPowerResultDto(ok, action, ok ? null : "NETWORK_ERROR", err);
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 2 (v2.4) Lite Console & Live Dashboard Client Methods
+    // -------------------------------------------------------------------------
+
+    public async Task<(bool Ok, AgentPeerInfoDto? Info, string? Error)> GetStatusAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        CancellationToken ct = default,
+        TimeSpan? timeoutOverride = null)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/status";
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(timeoutOverride ?? RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return (false, null, ExtractErrorMessage(raw, (int)resp.StatusCode));
+
+            var info = JsonSerializer.Deserialize<AgentPeerInfoDto>(raw, JsonOptions);
+            return info is not null
+                ? (true, info, null)
+                : (false, null, "目标节点返回了无效的状态响应。");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (false, null, $"无法连接目标节点控制服务（{ex.Message}）。");
+        }
+    }
+
+    public async Task<(int StatusCode, AgentConsoleAuthResponseDto Response)> AuthenticateConsoleAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string? securityPin,
+        string controllerDeviceKey,
+        string? controllerDeviceName = null,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/console/auth";
+        var bodyBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new AgentConsoleAuthRequestDto(securityPin, controllerDeviceKey, controllerDeviceName),
+            JsonOptions);
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Post, baseUrl, path, bodyBytes, agentAuthKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<AgentConsoleAuthResponseDto>(raw);
+            if (parsed is not null)
+                return (statusCode, parsed);
+
+            return (statusCode, new AgentConsoleAuthResponseDto(
+                resp.IsSuccessStatusCode,
+                ErrorCode: resp.IsSuccessStatusCode ? null : $"HTTP_{statusCode}",
+                Error: resp.IsSuccessStatusCode ? null : $"HTTP_{statusCode}",
+                Message: ExtractErrorMessage(raw, statusCode)));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (0, new AgentConsoleAuthResponseDto(false, ErrorCode: "NETWORK_ERROR", Error: "NETWORK_ERROR", Message: $"轻控制台鉴权请求失败：{ex.Message}"));
+        }
+    }
+
+    public async Task<(int StatusCode, AgentMetricsResponseDto Response)> GetMetricsAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/metrics";
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<AgentMetricsResponseDto>(raw);
+            if (parsed is not null)
+                return (statusCode, parsed);
+
+            return (statusCode, new AgentMetricsResponseDto(
+                false,
+                ErrorCode: $"HTTP_{statusCode}",
+                Error: $"HTTP_{statusCode}",
+                Message: ExtractErrorMessage(raw, statusCode)));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (0, new AgentMetricsResponseDto(false, ErrorCode: "NETWORK_ERROR", Error: "NETWORK_ERROR", Message: $"拉取硬件指标失败：{ex.Message}"));
+        }
+    }
+
+    public async Task<(int StatusCode, AgentThumbnailCaptureResult Result)> GetThumbnailAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        int maxWidth = LiteConsolePolicy.DefaultThumbnailMaxWidth,
+        int quality = LiteConsolePolicy.DefaultThumbnailQuality,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/preview/thumbnail";
+        var normWidth = LiteConsolePolicy.NormalizeThumbnailMaxWidth(maxWidth);
+        var normQuality = LiteConsolePolicy.NormalizeThumbnailQuality(quality);
+        var queryString = $"?maxWidth={normWidth.ToString(CultureInfo.InvariantCulture)}&quality={normQuality.ToString(CultureInfo.InvariantCulture)}";
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey, queryString);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+
+            if (resp.IsSuccessStatusCode)
+            {
+                var bytes = await resp.Content.ReadAsByteArrayAsync(reqCts.Token).ConfigureAwait(false);
+                var w = TryReadIntHeader(resp, AgentHmacAuth.HeaderThumbnailWidth);
+                var h = TryReadIntHeader(resp, AgentHmacAuth.HeaderThumbnailHeight);
+                return (statusCode, new AgentThumbnailCaptureResult(true, bytes, w, h));
+            }
+
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var blocked = TryDeserialize<AgentThumbnailBlockedDto>(raw);
+            if (blocked is not null && !string.IsNullOrWhiteSpace(blocked.BlockedReason))
+            {
+                return (statusCode, new AgentThumbnailCaptureResult(
+                    false,
+                    BlockedReason: blocked.BlockedReason,
+                    ErrorCode: string.IsNullOrWhiteSpace(blocked.ErrorCode) ? LiteConsoleErrorCodes.ThumbnailBlocked : blocked.ErrorCode,
+                    Message: blocked.Message));
+            }
+
+            var err = TryDeserialize<AgentLiteConsoleErrorDto>(raw);
+            return (statusCode, new AgentThumbnailCaptureResult(
+                false,
+                ErrorCode: err?.ErrorCode ?? err?.Error ?? $"HTTP_{statusCode}",
+                Message: err?.Message ?? ExtractErrorMessage(raw, statusCode)));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (0, new AgentThumbnailCaptureResult(false, ErrorCode: "NETWORK_ERROR", Message: $"拉取桌面缩略图失败：{ex.Message}"));
+        }
+    }
+
+    public async Task<(int StatusCode, AgentFileListResponseDto Response)> ListFilesAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string? remotePath = null,
+        string? consoleToken = null,
+        string? controllerDeviceKey = null,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/files/list";
+        var queryString = string.IsNullOrWhiteSpace(remotePath)
+            ? ""
+            : $"?path={Uri.EscapeDataString(remotePath)}";
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey, queryString, consoleToken, controllerDeviceKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<AgentFileListResponseDto>(raw);
+            if (parsed is not null)
+                return (statusCode, parsed);
+
+            return (statusCode, new AgentFileListResponseDto(
+                false,
+                ErrorCode: $"HTTP_{statusCode}",
+                Error: $"HTTP_{statusCode}",
+                Message: ExtractErrorMessage(raw, statusCode)));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (0, new AgentFileListResponseDto(false, ErrorCode: "NETWORK_ERROR", Error: "NETWORK_ERROR", Message: $"浏览远程目录失败：{ex.Message}"));
+        }
+    }
+
+    public async Task<(int StatusCode, AgentChunkedUploadInitResponseDto Response)> InitChunkedUploadAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        AgentChunkedUploadInitRequestDto request,
+        string? consoleToken = null,
+        string? controllerDeviceKey = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/files/upload/init";
+        var bodyBytes = JsonSerializer.SerializeToUtf8Bytes(request, JsonOptions);
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Post, baseUrl, path, bodyBytes, agentAuthKey, "", consoleToken, controllerDeviceKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<AgentChunkedUploadInitResponseDto>(raw);
+            if (parsed is not null)
+                return (statusCode, parsed);
+
+            return (statusCode, new AgentChunkedUploadInitResponseDto(
+                false,
+                ErrorCode: $"HTTP_{statusCode}",
+                Error: $"HTTP_{statusCode}",
+                Message: ExtractErrorMessage(raw, statusCode)));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (0, new AgentChunkedUploadInitResponseDto(false, ErrorCode: "NETWORK_ERROR", Error: "NETWORK_ERROR", Message: $"初始化分片上传失败：{ex.Message}"));
+        }
+    }
+
+    public async Task<(int StatusCode, AgentChunkedUploadChunkResponseDto Response)> UploadFileChunkAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string uploadId,
+        int chunkIndex,
+        byte[] chunkBytes,
+        string? consoleToken = null,
+        string? controllerDeviceKey = null,
+        bool sendChunkShaHeader = true,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(chunkBytes);
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/files/upload/chunk";
+        var queryString = $"?uploadId={Uri.EscapeDataString(uploadId)}&index={chunkIndex.ToString(CultureInfo.InvariantCulture)}";
+
+        try
+        {
+            var chunkSha = Convert.ToHexString(SHA256.HashData(chunkBytes)).ToLowerInvariant();
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+            var sig = AgentHmacAuth.ComputeSignatureFromBodyHash(agentAuthKey, "PUT", path, ts, nonce, chunkSha);
+
+            using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            uploadCts.CancelAfter(UploadTimeout);
+
+            using var content = new ByteArrayContent(chunkBytes);
+            content.Headers.ContentLength = chunkBytes.Length;
+            content.Headers.TryAddWithoutValidation("Content-Type", "application/octet-stream");
+
+            using var req = new HttpRequestMessage(HttpMethod.Put, baseUrl + path + queryString) { Content = content };
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderTimestamp, ts.ToString(CultureInfo.InvariantCulture));
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderNonce, nonce);
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderSignature, sig);
+            if (sendChunkShaHeader)
+                req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderChunkSha256, chunkSha);
+            AttachConsoleHeaders(req, consoleToken, controllerDeviceKey);
+
+            using var resp = await _httpClient.SendAsync(req, uploadCts.Token).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+            var raw = await resp.Content.ReadAsStringAsync(uploadCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<AgentChunkedUploadChunkResponseDto>(raw);
+            if (parsed is not null)
+                return (statusCode, parsed);
+
+            return (statusCode, new AgentChunkedUploadChunkResponseDto(
+                false,
+                uploadId,
+                chunkIndex,
+                0,
+                $"HTTP_{statusCode}",
+                $"HTTP_{statusCode}",
+                ExtractErrorMessage(raw, statusCode)));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (0, new AgentChunkedUploadChunkResponseDto(false, uploadId, chunkIndex, 0, "NETWORK_ERROR", "NETWORK_ERROR", $"上传分片 #{chunkIndex} 失败：{ex.Message}"));
+        }
+    }
+
+    public async Task<(int StatusCode, AgentChunkedUploadCommitResponseDto Response)> CommitChunkedUploadAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string uploadId,
+        string? consoleToken = null,
+        string? controllerDeviceKey = null,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/files/upload/commit";
+        var bodyBytes = JsonSerializer.SerializeToUtf8Bytes(new AgentChunkedUploadCommitRequestDto(uploadId), JsonOptions);
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(UploadTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Post, baseUrl, path, bodyBytes, agentAuthKey, "", consoleToken, controllerDeviceKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<AgentChunkedUploadCommitResponseDto>(raw);
+            if (parsed is not null)
+                return (statusCode, parsed);
+
+            return (statusCode, new AgentChunkedUploadCommitResponseDto(
+                false,
+                ErrorCode: $"HTTP_{statusCode}",
+                Error: $"HTTP_{statusCode}",
+                Message: ExtractErrorMessage(raw, statusCode)));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (0, new AgentChunkedUploadCommitResponseDto(false, ErrorCode: "NETWORK_ERROR", Error: "NETWORK_ERROR", Message: $"提交分片上传失败：{ex.Message}"));
+        }
+    }
+
+    public async Task<AgentChunkedUploadCommitResponseDto> UploadFileChunkedAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string localFilePath,
+        string? destinationDir = null,
+        bool overwrite = false,
+        string? consoleToken = null,
+        string? controllerDeviceKey = null,
+        IProgress<double>? progress = null,
+        int? chunkSizeOverride = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(localFilePath) || !File.Exists(localFilePath))
+            return new AgentChunkedUploadCommitResponseDto(false, ErrorCode: LiteConsoleErrorCodes.FileNotFound, Error: LiteConsoleErrorCodes.FileNotFound, Message: "找不到要上传的本地文件。");
+
+        var fileInfo = new FileInfo(localFilePath);
+        if (fileInfo.Length > LiteConsolePolicy.MaxChunkedUploadBytes)
+            return new AgentChunkedUploadCommitResponseDto(false, ErrorCode: LiteConsoleErrorCodes.PayloadTooLarge, Error: LiteConsoleErrorCodes.PayloadTooLarge, Message: "文件大小超出分片上传上限。");
+
+        try
+        {
+            var sanitizedLeaf = FileTransferPathHelper.SanitizeFileName(fileInfo.Name);
+            byte[] hashBytes;
+            await using (var hashStream = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true))
+            {
+                hashBytes = await SHA256.HashDataAsync(hashStream, ct).ConfigureAwait(false);
+            }
+            var sha256Hex = Convert.ToHexString(hashBytes).ToLowerInvariant();
+
+            var initReq = new AgentChunkedUploadInitRequestDto(
+                DestinationDir: destinationDir,
+                FileName: sanitizedLeaf,
+                TotalBytes: fileInfo.Length,
+                Sha256: sha256Hex,
+                ChunkSize: chunkSizeOverride ?? LiteConsolePolicy.DefaultChunkSizeBytes,
+                Overwrite: overwrite);
+
+            var (_, initResp) = await InitChunkedUploadAsync(targetHost, agentPort, agentAuthKey, initReq, consoleToken, controllerDeviceKey, ct).ConfigureAwait(false);
+            if (!initResp.Ok || string.IsNullOrWhiteSpace(initResp.UploadId))
+            {
+                return new AgentChunkedUploadCommitResponseDto(false, ErrorCode: initResp.ErrorCode ?? initResp.Error, Error: initResp.Error, Message: initResp.Message);
+            }
+
+            var receivedSet = new HashSet<int>(initResp.ReceivedChunkIndices ?? []);
+            var chunkSize = initResp.ChunkSize;
+            var totalChunks = initResp.TotalChunks;
+            long uploadedBytes = 0;
+
+            foreach (var idx in receivedSet)
+            {
+                if (idx >= 0 && idx < totalChunks)
+                {
+                    uploadedBytes += idx < totalChunks - 1
+                        ? chunkSize
+                        : fileInfo.Length - (long)idx * chunkSize;
+                }
+            }
+
+            if (fileInfo.Length > 0)
+                progress?.Report(Math.Clamp(uploadedBytes * 100.0 / fileInfo.Length, 0, 100));
+
+            await using (var fs = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true))
+            {
+                for (var i = 0; i < totalChunks; i++)
+                {
+                    if (receivedSet.Contains(i))
+                        continue;
+
+                    var offset = (long)i * chunkSize;
+                    var len = (int)Math.Min(chunkSize, fileInfo.Length - offset);
+                    fs.Seek(offset, SeekOrigin.Begin);
+                    var chunkBuf = new byte[len];
+                    var filled = 0;
+                    while (filled < len)
+                    {
+                        var read = await fs.ReadAsync(chunkBuf.AsMemory(filled, len - filled), ct).ConfigureAwait(false);
+                        if (read == 0)
+                            break;
+                        filled += read;
+                    }
+                    if (filled != len)
+                        return new AgentChunkedUploadCommitResponseDto(false, ErrorCode: LiteConsoleErrorCodes.InvalidChunk, Error: LiteConsoleErrorCodes.InvalidChunk, Message: "读取本地文件分片失败。");
+
+                    var (_, chunkResp) = await UploadFileChunkAsync(
+                        targetHost,
+                        agentPort,
+                        agentAuthKey,
+                        initResp.UploadId,
+                        i,
+                        chunkBuf,
+                        consoleToken,
+                        controllerDeviceKey,
+                        sendChunkShaHeader: true,
+                        ct).ConfigureAwait(false);
+
+                    if (!chunkResp.Ok)
+                    {
+                        return new AgentChunkedUploadCommitResponseDto(false, ErrorCode: chunkResp.ErrorCode ?? chunkResp.Error, Error: chunkResp.Error, Message: chunkResp.Message);
+                    }
+
+                    uploadedBytes += len;
+                    if (fileInfo.Length > 0)
+                        progress?.Report(Math.Clamp(uploadedBytes * 100.0 / fileInfo.Length, 0, 100));
+                }
+            }
+
+            if (fileInfo.Length == 0)
+                progress?.Report(100);
+
+            var (_, commitResp) = await CommitChunkedUploadAsync(
+                targetHost,
+                agentPort,
+                agentAuthKey,
+                initResp.UploadId,
+                consoleToken,
+                controllerDeviceKey,
+                ct).ConfigureAwait(false);
+            return commitResp;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException)
+        {
+            return new AgentChunkedUploadCommitResponseDto(false, ErrorCode: "UPLOAD_FAILED", Error: "UPLOAD_FAILED", Message: $"分片上传失败：{ex.Message}");
+        }
+    }
+
+    public async Task<(bool Ok, int StatusCode, byte[]? Bytes, string? ContentRange, long TotalSize, string? ErrorCode, string? Message)> DownloadFileRangeAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string remotePath,
+        long? rangeStart = null,
+        long? rangeEnd = null,
+        string? consoleToken = null,
+        string? controllerDeviceKey = null,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/files/download";
+        var queryString = $"?path={Uri.EscapeDataString(remotePath ?? "")}";
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(UploadTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey, queryString, consoleToken, controllerDeviceKey);
+            if (rangeStart.HasValue || rangeEnd.HasValue)
+                req.Headers.Range = new RangeHeaderValue(rangeStart, rangeEnd);
+
+            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, reqCts.Token).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+            var contentRange = resp.Content.Headers.ContentRange?.ToString();
+            var totalSize = TryReadLongHeader(resp, AgentHmacAuth.HeaderFileSize);
+            if (totalSize == 0 && resp.Content.Headers.ContentRange?.Length is long crLen)
+                totalSize = crLen;
+            if (totalSize == 0 && resp.Content.Headers.ContentLength is long cl)
+                totalSize = cl;
+
+            if (resp.IsSuccessStatusCode)
+            {
+                var bytes = await resp.Content.ReadAsByteArrayAsync(reqCts.Token).ConfigureAwait(false);
+                return (true, statusCode, bytes, contentRange, totalSize, null, null);
+            }
+
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var err = TryDeserialize<AgentLiteConsoleErrorDto>(raw);
+            return (false, statusCode, null, contentRange, totalSize, err?.ErrorCode ?? err?.Error ?? $"HTTP_{statusCode}", err?.Message ?? ExtractErrorMessage(raw, statusCode));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+        {
+            return (false, 0, null, null, 0, "NETWORK_ERROR", $"下载远程文件失败：{ex.Message}");
+        }
+    }
+
+    public async Task<(bool Ok, int StatusCode, long DownloadedBytes, string? ErrorCode, string? Message)> DownloadFileToPathAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string remotePath,
+        string localDestinationPath,
+        bool resumeExisting = true,
+        string? consoleToken = null,
+        string? controllerDeviceKey = null,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(localDestinationPath))
+            return (false, 0, 0, LiteConsoleErrorCodes.InvalidPath, "本地保存路径不能为空。");
+
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/files/download";
+        var queryString = $"?path={Uri.EscapeDataString(remotePath ?? "")}";
+
+        try
+        {
+            var dir = Path.GetDirectoryName(Path.GetFullPath(localDestinationPath));
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            long existingLen = 0;
+            if (resumeExisting && File.Exists(localDestinationPath))
+                existingLen = new FileInfo(localDestinationPath).Length;
+
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey, queryString, consoleToken, controllerDeviceKey);
+            if (existingLen > 0)
+                req.Headers.Range = new RangeHeaderValue(existingLen, null);
+
+            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+
+            if (resp.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && existingLen > 0)
+            {
+                // Already downloaded fully if existing length matches total size reported in Content-Range.
+                if (resp.Content.Headers.ContentRange?.Length is long fullLen && existingLen == fullLen)
+                {
+                    progress?.Report(100);
+                    return (true, 200, existingLen, null, null);
+                }
+            }
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var err = TryDeserialize<AgentLiteConsoleErrorDto>(raw);
+                return (false, statusCode, existingLen, err?.ErrorCode ?? err?.Error ?? $"HTTP_{statusCode}", err?.Message ?? ExtractErrorMessage(raw, statusCode));
+            }
+
+            var isPartial = resp.StatusCode == HttpStatusCode.PartialContent && existingLen > 0;
+            var totalSize = TryReadLongHeader(resp, AgentHmacAuth.HeaderFileSize);
+            if (totalSize == 0 && resp.Content.Headers.ContentRange?.Length is long crLen)
+                totalSize = crLen;
+            if (totalSize == 0 && resp.Content.Headers.ContentLength is long cl)
+                totalSize = isPartial ? existingLen + cl : cl;
+
+            await using var remoteStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using var fs = new FileStream(
+                localDestinationPath,
+                isPartial ? FileMode.Append : FileMode.Create,
+                FileAccess.Write,
+                FileShare.None,
+                64 * 1024,
+                useAsync: true);
+
+            long written = isPartial ? existingLen : 0;
+            var buffer = new byte[64 * 1024];
+            while (true)
+            {
+                var read = await remoteStream.ReadAsync(buffer, ct).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                written += read;
+                if (totalSize > 0)
+                    progress?.Report(Math.Clamp(written * 100.0 / totalSize, 0, 100));
+            }
+
+            await fs.FlushAsync(ct).ConfigureAwait(false);
+            if (totalSize == 0)
+                progress?.Report(100);
+            return (true, statusCode, written, null, null);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException)
+        {
+            return (false, 0, 0, "DOWNLOAD_FAILED", $"下载远程文件失败：{ex.Message}");
+        }
+    }
+
+    public async Task<(int StatusCode, AgentProcessListResponseDto Response)> ListProcessesAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        string? consoleToken = null,
+        string? controllerDeviceKey = null,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/processes";
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey, "", consoleToken, controllerDeviceKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<AgentProcessListResponseDto>(raw);
+            if (parsed is not null)
+                return (statusCode, parsed);
+
+            return (statusCode, new AgentProcessListResponseDto(
+                false,
+                ErrorCode: $"HTTP_{statusCode}",
+                Error: $"HTTP_{statusCode}",
+                Message: ExtractErrorMessage(raw, statusCode)));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (0, new AgentProcessListResponseDto(false, ErrorCode: "NETWORK_ERROR", Error: "NETWORK_ERROR", Message: $"获取远程进程列表失败：{ex.Message}"));
+        }
+    }
+
+    public async Task<(int StatusCode, AgentProcessKillResponseDto Response)> KillProcessAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        int pid,
+        bool force = false,
+        string? consoleToken = null,
+        string? controllerDeviceKey = null,
+        CancellationToken ct = default)
+    {
+        var baseUrl = BuildBaseUrl(targetHost, agentPort);
+        const string path = "/agent/v1/processes/kill";
+        var bodyBytes = JsonSerializer.SerializeToUtf8Bytes(new AgentProcessKillRequestDto(pid, force), JsonOptions);
+
+        try
+        {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(RequestTimeout);
+            using var req = BuildSignedRequest(HttpMethod.Post, baseUrl, path, bodyBytes, agentAuthKey, "", consoleToken, controllerDeviceKey);
+            using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            var statusCode = (int)resp.StatusCode;
+            var raw = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
+            var parsed = TryDeserialize<AgentProcessKillResponseDto>(raw);
+            if (parsed is not null)
+                return (statusCode, parsed);
+
+            return (statusCode, new AgentProcessKillResponseDto(
+                false,
+                pid,
+                $"HTTP_{statusCode}",
+                $"HTTP_{statusCode}",
+                ExtractErrorMessage(raw, statusCode)));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (0, new AgentProcessKillResponseDto(false, pid, "NETWORK_ERROR", "NETWORK_ERROR", $"结束远程进程失败：{ex.Message}"));
+        }
+    }
+
+    public async Task<(bool Ok, int StatusCode, string? ErrorCode, string? Message, AgentTerminalClientSession? Session)> ConnectTerminalAsync(
+        string targetHost,
+        int agentPort,
+        string agentAuthKey,
+        int cols = LiteConsolePolicy.DefaultTerminalCols,
+        int rows = LiteConsolePolicy.DefaultTerminalRows,
+        string? consoleToken = null,
+        string? controllerDeviceKey = null,
+        bool useQueryAuth = false,
+        CancellationToken ct = default)
+    {
+        var validatedHost = DeviceProfile.ValidateHostAddress(targetHost, nameof(targetHost));
+        var formattedHost = validatedHost.Contains(':') ? $"[{validatedHost}]" : validatedHost;
+        var (normCols, normRows) = LiteConsolePolicy.NormalizeTerminalSize(cols, rows);
+        const string path = "/agent/v1/terminal/ws";
+
+        var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+        var sig = AgentHmacAuth.ComputeSignature(agentAuthKey, "GET", path, ts, nonce, []);
+
+        var queryParts = new List<string>
+        {
+            $"cols={normCols.ToString(CultureInfo.InvariantCulture)}",
+            $"rows={normRows.ToString(CultureInfo.InvariantCulture)}",
+        };
+
+        var ws = new ClientWebSocket();
+        ws.Options.Proxy = null;
+        ws.Options.CollectHttpResponseDetails = true;
+
+        if (useQueryAuth)
+        {
+            queryParts.Add($"ts={ts.ToString(CultureInfo.InvariantCulture)}");
+            queryParts.Add($"nonce={Uri.EscapeDataString(nonce)}");
+            queryParts.Add($"sig={Uri.EscapeDataString(sig)}");
+            if (!string.IsNullOrWhiteSpace(consoleToken))
+                queryParts.Add($"consoleToken={Uri.EscapeDataString(consoleToken.Trim())}");
+            if (!string.IsNullOrWhiteSpace(controllerDeviceKey))
+                queryParts.Add($"deviceKey={Uri.EscapeDataString(controllerDeviceKey.Trim())}");
+        }
+        else
+        {
+            ws.Options.SetRequestHeader(AgentHmacAuth.HeaderTimestamp, ts.ToString(CultureInfo.InvariantCulture));
+            ws.Options.SetRequestHeader(AgentHmacAuth.HeaderNonce, nonce);
+            ws.Options.SetRequestHeader(AgentHmacAuth.HeaderSignature, sig);
+            if (!string.IsNullOrWhiteSpace(consoleToken))
+                ws.Options.SetRequestHeader(AgentHmacAuth.HeaderConsoleToken, consoleToken.Trim());
+            if (!string.IsNullOrWhiteSpace(controllerDeviceKey))
+                ws.Options.SetRequestHeader(AgentHmacAuth.HeaderDeviceKey, controllerDeviceKey.Trim());
+        }
+
+        var wsUri = new Uri($"ws://{formattedHost}:{agentPort}{path}?{string.Join('&', queryParts)}");
+        try
+        {
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connectCts.CancelAfter(RequestTimeout);
+            await ws.ConnectAsync(wsUri, connectCts.Token).ConfigureAwait(false);
+            return (true, 101, null, null, new AgentTerminalClientSession(ws));
+        }
+        catch (WebSocketException ex)
+        {
+            var statusCode = (int)ws.HttpStatusCode;
+            ws.Dispose();
+            var errorCode = statusCode switch
+            {
+                401 => LiteConsoleErrorCodes.ConsolePinRequired,
+                403 => LiteConsoleErrorCodes.FeatureDisabled,
+                501 => LiteConsoleErrorCodes.NotImplemented,
+                503 => LiteConsoleErrorCodes.TooManySessions,
+                _ => statusCode > 0 ? $"HTTP_{statusCode}" : "WEBSOCKET_ERROR",
+            };
+            return (false, statusCode, errorCode, $"连接远程迷你终端失败（HTTP {statusCode}）：{ex.Message}", null);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+        {
+            ws.Dispose();
+            return (false, 0, "NETWORK_ERROR", $"连接远程迷你终端失败：{ex.Message}", null);
+        }
+    }
+
     private async Task<(bool Ok, T? Data, string? Error)> SendSignedJsonAsync<T>(
         HttpMethod method,
         string targetHost,
@@ -993,16 +1751,20 @@ internal sealed class AgentPeerClient : IDisposable
         string baseUrl,
         string path,
         byte[] bodyBytes,
-        string authKey)
+        string authKey,
+        string queryString = "",
+        string? consoleToken = null,
+        string? controllerDeviceKey = null)
     {
         var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
         var sig = AgentHmacAuth.ComputeSignature(authKey, method.Method, path, ts, nonce, bodyBytes);
 
-        var req = new HttpRequestMessage(method, baseUrl + path);
+        var req = new HttpRequestMessage(method, baseUrl + path + queryString);
         req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderTimestamp, ts.ToString(CultureInfo.InvariantCulture));
         req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderNonce, nonce);
         req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderSignature, sig);
+        AttachConsoleHeaders(req, consoleToken, controllerDeviceKey);
 
         if (bodyBytes.Length > 0)
         {
@@ -1011,6 +1773,34 @@ internal sealed class AgentPeerClient : IDisposable
         }
 
         return req;
+    }
+
+    private static void AttachConsoleHeaders(HttpRequestMessage req, string? consoleToken, string? controllerDeviceKey)
+    {
+        if (!string.IsNullOrWhiteSpace(consoleToken))
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderConsoleToken, consoleToken.Trim());
+        if (!string.IsNullOrWhiteSpace(controllerDeviceKey))
+            req.Headers.TryAddWithoutValidation(AgentHmacAuth.HeaderDeviceKey, controllerDeviceKey.Trim());
+    }
+
+    private static int TryReadIntHeader(HttpResponseMessage resp, string name)
+    {
+        if (resp.Headers.TryGetValues(name, out var values) &&
+            int.TryParse(values.FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return parsed;
+        }
+        return 0;
+    }
+
+    private static long TryReadLongHeader(HttpResponseMessage resp, string name)
+    {
+        if (resp.Headers.TryGetValues(name, out var values) &&
+            long.TryParse(values.FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return parsed;
+        }
+        return 0;
     }
 
     private static AgentPairResponseDto? TryDeserializePairResponse(string raw)
@@ -1032,5 +1822,106 @@ internal sealed class AgentPeerClient : IDisposable
     {
         var parsed = TryDeserializePairResponse(raw);
         return parsed?.Message ?? $"目标节点返回错误（HTTP {statusCode}）。";
+    }
+}
+
+internal sealed class AgentTerminalClientSession : IAsyncDisposable
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly ClientWebSocket _socket;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+
+    internal AgentTerminalClientSession(ClientWebSocket socket)
+    {
+        _socket = socket;
+    }
+
+    public WebSocketState State => _socket.State;
+
+    public Task SendInputAsync(string data, CancellationToken ct = default) =>
+        SendMessageAsync(new AgentTerminalMessageDto(TerminalMessageTypes.Input, Data: data), ct);
+
+    public Task ResizeAsync(int cols, int rows, CancellationToken ct = default) =>
+        SendMessageAsync(new AgentTerminalMessageDto(TerminalMessageTypes.Resize, Cols: cols, Rows: rows), ct);
+
+    public Task SendSignalAsync(string signal = "SIGINT", CancellationToken ct = default) =>
+        SendMessageAsync(new AgentTerminalMessageDto(TerminalMessageTypes.Signal, Signal: signal), ct);
+
+    public async Task CloseAsync(CancellationToken ct = default)
+    {
+        if (_socket.State == WebSocketState.Open)
+        {
+            try
+            {
+                await SendMessageAsync(new AgentTerminalMessageDto(TerminalMessageTypes.Close), ct).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                await _socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "client_close", ct).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public async Task<AgentTerminalMessageDto?> ReceiveMessageAsync(CancellationToken ct = default)
+    {
+        var buffer = new byte[16 * 1024];
+        using var ms = new MemoryStream();
+
+        while (true)
+        {
+            var result = await _socket.ReceiveAsync(buffer, ct).ConfigureAwait(false);
+            if (result.MessageType == WebSocketMessageType.Close)
+                return null;
+
+            if (result.Count > 0)
+                ms.Write(buffer, 0, result.Count);
+
+            if (result.EndOfMessage)
+            {
+                if (result.MessageType != WebSocketMessageType.Text || ms.Length == 0)
+                    return null;
+
+                return JsonSerializer.Deserialize<AgentTerminalMessageDto>(ms.ToArray(), JsonOptions);
+            }
+        }
+    }
+
+    private async Task SendMessageAsync(AgentTerminalMessageDto message, CancellationToken ct)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(message, JsonOptions);
+        await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _socket.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_socket.State == WebSocketState.Open)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+                await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "dispose", cts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+
+        _socket.Dispose();
+        _sendLock.Dispose();
     }
 }

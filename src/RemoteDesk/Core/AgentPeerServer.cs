@@ -19,7 +19,11 @@ internal sealed record AgentPeerServerState(
     bool SecurityPinRequired,
     string? SecurityPinSalt,
     string? SecurityPinHash,
-    string? AgentVersion = null);
+    string? AgentVersion = null,
+    bool LiteConsoleFilesEnabled = LiteConsolePolicy.DefaultFilesEnabled,
+    bool LiteConsoleProcessesEnabled = LiteConsolePolicy.DefaultProcessesEnabled,
+    bool LiteConsoleTerminalEnabled = LiteConsolePolicy.DefaultTerminalEnabled,
+    bool LiveThumbnailEnabled = LiteConsolePolicy.DefaultLiveThumbnailEnabled);
 
 internal sealed record AgentPeerFeatureHandlers(
     Func<CancellationToken, Task<AgentClipboardDto>>? GetClipboardAsync = null,
@@ -37,7 +41,8 @@ internal sealed record AgentPeerFeatureHandlers(
     Func<CancellationToken, Task<PrivacyThemeConfigDto>>? GetPrivacyThemeAsync = null,
     Func<PrivacyThemeUpdateRequestDto, CancellationToken, Task<PrivacyThemeResultDto>>? SetPrivacyThemeAsync = null,
     Func<CancellationToken, Task<PrivacySecuritySettingsDto>>? GetPrivacySecurityAsync = null,
-    Func<PrivacySecurityUpdateRequestDto, CancellationToken, Task<PrivacySecurityResultDto>>? SetPrivacySecurityAsync = null);
+    Func<PrivacySecurityUpdateRequestDto, CancellationToken, Task<PrivacySecurityResultDto>>? SetPrivacySecurityAsync = null,
+    IAgentLiteConsoleBackend? LiteConsole = null);
 
 internal sealed class AgentPeerServer : IDisposable
 {
@@ -47,17 +52,22 @@ internal sealed class AgentPeerServer : IDisposable
     private const long MaxUploadBytes = 200L * 1024 * 1024;
     private const int MaxEventSubscribers = 32;
     private const int EventSubscriberQueueCapacity = 64;
+    private const int MaxTerminalSessions = 8;
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan UploadTimeout = TimeSpan.FromSeconds(120);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly IReadOnlyDictionary<string, string> EmptyQuery = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     private readonly Func<AgentPeerServerState> _getState;
     private readonly Func<string, string, string?, CancellationToken, Task<(bool Success, string Message, string? ErrorCode)>> _submitPinCallback;
     private readonly AgentPeerFeatureHandlers _featureHandlers;
     private readonly PeerSessionLeaseTracker _sessionTracker;
+    private readonly ConsoleAuthManager _consoleAuth;
+    private readonly Lazy<ChunkedUploadManager> _chunkedUploads;
     private readonly AgentHmacAuth _hmacAuth = new();
     private readonly ConcurrentDictionary<Guid, Channel<AgentEventEnvelopeDto>> _eventSubscribers = new();
     private long _eventSequence;
+    private int _activeTerminalSessions;
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -67,7 +77,9 @@ internal sealed class AgentPeerServer : IDisposable
         Func<AgentPeerServerState> getState,
         Func<string, string, CancellationToken, Task<(bool Success, string Message)>> submitPinCallback,
         AgentPeerFeatureHandlers? featureHandlers = null,
-        PeerSessionLeaseTracker? sessionTracker = null)
+        PeerSessionLeaseTracker? sessionTracker = null,
+        ConsoleAuthManager? consoleAuthManager = null,
+        ChunkedUploadManager? chunkedUploadManager = null)
         : this(
             getState,
             async (pin, clientName, _, ct) =>
@@ -76,7 +88,9 @@ internal sealed class AgentPeerServer : IDisposable
                 return (ok, msg, ok ? null : "SUNSHINE_PAIR_FAILED");
             },
             featureHandlers,
-            sessionTracker)
+            sessionTracker,
+            consoleAuthManager,
+            chunkedUploadManager)
     {
         ArgumentNullException.ThrowIfNull(submitPinCallback);
     }
@@ -85,17 +99,26 @@ internal sealed class AgentPeerServer : IDisposable
         Func<AgentPeerServerState> getState,
         Func<string, string, string?, CancellationToken, Task<(bool Success, string Message, string? ErrorCode)>> submitPinCallbackWithIp,
         AgentPeerFeatureHandlers? featureHandlers = null,
-        PeerSessionLeaseTracker? sessionTracker = null)
+        PeerSessionLeaseTracker? sessionTracker = null,
+        ConsoleAuthManager? consoleAuthManager = null,
+        ChunkedUploadManager? chunkedUploadManager = null)
     {
         _getState = getState ?? throw new ArgumentNullException(nameof(getState));
         _submitPinCallback = submitPinCallbackWithIp ?? throw new ArgumentNullException(nameof(submitPinCallbackWithIp));
         _featureHandlers = featureHandlers ?? new AgentPeerFeatureHandlers();
         _sessionTracker = sessionTracker ?? new PeerSessionLeaseTracker();
+        _consoleAuth = consoleAuthManager ?? new ConsoleAuthManager();
+        _chunkedUploads = chunkedUploadManager is not null
+            ? new Lazy<ChunkedUploadManager>(() => chunkedUploadManager)
+            : new Lazy<ChunkedUploadManager>(() => new ChunkedUploadManager());
     }
 
     public int BoundPort { get; private set; }
     public PeerSessionLeaseTracker SessionTracker => _sessionTracker;
+    public ConsoleAuthManager ConsoleAuth => _consoleAuth;
+    public ChunkedUploadManager ChunkedUploads => _chunkedUploads.Value;
     public int EventSubscriberCount => _eventSubscribers.Count;
+    public int ActiveTerminalSessionCount => Volatile.Read(ref _activeTerminalSessions);
     internal TimeSpan EventHeartbeatInterval { get; set; } = TimeSpan.FromSeconds(15);
 
     public AgentEventEnvelopeDto PublishEvent(
@@ -249,6 +272,7 @@ internal sealed class AgentPeerServer : IDisposable
         var rawTarget = requestParts[1];
         var queryIndex = rawTarget.IndexOf('?');
         var path = queryIndex >= 0 ? rawTarget[..queryIndex] : rawTarget;
+        var query = queryIndex >= 0 ? ParseQueryString(rawTarget[(queryIndex + 1)..]) : EmptyQuery;
 
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 1; i < lines.Length; i++)
@@ -275,9 +299,27 @@ internal sealed class AgentPeerServer : IDisposable
             return;
         }
 
+        if (method == "GET" && path == "/agent/v1/terminal/ws")
+        {
+            await HandleTerminalWebSocketAsync(stream, headers, query, state, path, headerCt, ct).ConfigureAwait(false);
+            return;
+        }
+
         if (method == "POST" && path == "/agent/v1/files/upload")
         {
             await HandleFileUploadAsync(stream, headers, state, path, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "PUT" && path == "/agent/v1/files/upload/chunk")
+        {
+            await HandleChunkedUploadChunkAsync(stream, headers, query, state, path, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "GET" && path == "/agent/v1/files/download")
+        {
+            await HandleFileDownloadAsync(stream, headers, query, state, path, headerCt, ct).ConfigureAwait(false);
             return;
         }
 
@@ -304,9 +346,11 @@ internal sealed class AgentPeerServer : IDisposable
         }
 
         using var ioTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var ioTimeout = (method == "POST" && path == "/agent/v1/pair")
-            ? TimeSpan.FromSeconds(24)
-            : (method == "POST" && path == "/agent/v1/clipboard" ? TimeSpan.FromSeconds(20) : IoTimeout);
+        var ioTimeout = (method == "POST" && path == "/agent/v1/files/upload/commit")
+            ? UploadTimeout
+            : (method == "POST" && path == "/agent/v1/pair")
+                ? TimeSpan.FromSeconds(24)
+                : (method == "POST" && path == "/agent/v1/clipboard" ? TimeSpan.FromSeconds(20) : IoTimeout);
         ioTimeoutCts.CancelAfter(ioTimeout);
         var effectiveCt = ioTimeoutCts.Token;
 
@@ -323,7 +367,7 @@ internal sealed class AgentPeerServer : IDisposable
             return;
         }
 
-        if (method == "GET" && path == "/agent/v1/info")
+        if (method == "GET" && (path == "/agent/v1/info" || path == "/agent/v1/status"))
         {
             var snap = _sessionTracker.GetSnapshot();
             var info = new AgentPeerInfoDto(
@@ -335,8 +379,89 @@ internal sealed class AgentPeerServer : IDisposable
                 AgentVersion: state.AgentVersion ?? typeof(AgentPeerServer).Assembly.GetName().Version?.ToString(3),
                 IsBeingControlled: snap.IsBeingControlled,
                 IsControllingOther: snap.IsControllingOther,
-                ControlledByName: snap.ControlledByName);
+                ControlledByName: snap.ControlledByName,
+                SupportsLiteConsole: true,
+                LiteConsoleFilesEnabled: state.LiteConsoleFilesEnabled,
+                LiteConsoleProcessesEnabled: state.LiteConsoleProcessesEnabled,
+                LiteConsoleTerminalEnabled: state.LiteConsoleTerminalEnabled,
+                LiveThumbnailEnabled: state.LiveThumbnailEnabled,
+                ConsolePinRequired: state.SecurityPinRequired);
             await WriteJsonResponseAsync(stream, 200, "OK", info, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "POST" && path == "/agent/v1/console/auth")
+        {
+            var authReq = TryDeserialize<AgentConsoleAuthRequestDto>(body);
+            var (statusCode, authResp) = _consoleAuth.Authenticate(
+                state.SecurityPinRequired,
+                state.SecurityPinSalt,
+                state.SecurityPinHash,
+                authReq);
+            await WriteJsonResponseAsync(stream, statusCode, GetReasonPhrase(statusCode), authResp, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "GET" && path == "/agent/v1/metrics")
+        {
+            if (_featureHandlers.LiteConsole is null)
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    501,
+                    "Not Implemented",
+                    new AgentMetricsResponseDto(false, ErrorCode: LiteConsoleErrorCodes.NotImplemented, Error: LiteConsoleErrorCodes.NotImplemented, Message: "当前节点未启用实时硬件指标采集。"),
+                    effectiveCt).ConfigureAwait(false);
+                return;
+            }
+
+            var metricsResp = await _featureHandlers.LiteConsole.GetMetricsAsync(effectiveCt).ConfigureAwait(false);
+            if (metricsResp.Ok)
+            {
+                var sanitized = metricsResp with { Metrics = LiteConsolePolicy.SanitizeHardwareMetrics(metricsResp.Metrics) };
+                await WriteJsonResponseAsync(stream, 200, "OK", sanitized, effectiveCt).ConfigureAwait(false);
+            }
+            else
+            {
+                var code = MapLiteConsoleErrorStatusCode(metricsResp.ErrorCode ?? metricsResp.Error);
+                await WriteJsonResponseAsync(stream, code, GetReasonPhrase(code), metricsResp, effectiveCt).ConfigureAwait(false);
+            }
+            return;
+        }
+
+        if (method == "GET" && path == "/agent/v1/preview/thumbnail")
+        {
+            await HandleThumbnailPreviewAsync(stream, query, state, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "GET" && path == "/agent/v1/files/list")
+        {
+            await HandleFilesListAsync(stream, headers, query, state, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "POST" && path == "/agent/v1/files/upload/init")
+        {
+            await HandleChunkedUploadInitAsync(stream, headers, query, state, body, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "POST" && path == "/agent/v1/files/upload/commit")
+        {
+            await HandleChunkedUploadCommitAsync(stream, headers, query, state, body, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "GET" && path == "/agent/v1/processes")
+        {
+            await HandleProcessesListAsync(stream, headers, query, state, effectiveCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "POST" && path == "/agent/v1/processes/kill")
+        {
+            await HandleProcessKillAsync(stream, headers, query, state, body, effectiveCt).ConfigureAwait(false);
             return;
         }
 
@@ -1261,5 +1386,997 @@ internal sealed class AgentPeerServer : IDisposable
         await stream.WriteAsync(header, ct).ConfigureAwait(false);
         await stream.WriteAsync(jsonBytes, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleThumbnailPreviewAsync(
+        Stream stream,
+        IReadOnlyDictionary<string, string> query,
+        AgentPeerServerState state,
+        CancellationToken ct)
+    {
+        if (!state.LiveThumbnailEnabled)
+        {
+            await WriteThumbnailBlockedAsync(
+                stream,
+                ThumbnailBlockedReasons.Disabled,
+                "被控端已关闭桌面实时缩略图。",
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (_featureHandlers.LiteConsole is null)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 501, LiteConsoleErrorCodes.NotImplemented, "当前节点未启用桌面微型缩略图。", ct).ConfigureAwait(false);
+            return;
+        }
+
+        int? rawWidth = query.TryGetValue("maxWidth", out var wStr) && int.TryParse(wStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wVal)
+            ? wVal
+            : null;
+        int? rawQuality = query.TryGetValue("quality", out var qStr) && int.TryParse(qStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var qVal)
+            ? qVal
+            : null;
+
+        var maxWidth = LiteConsolePolicy.NormalizeThumbnailMaxWidth(rawWidth);
+        var quality = LiteConsolePolicy.NormalizeThumbnailQuality(rawQuality);
+
+        var result = await _featureHandlers.LiteConsole.CaptureThumbnailAsync(maxWidth, quality, ct).ConfigureAwait(false);
+        if (!result.Ok)
+        {
+            if (!string.IsNullOrWhiteSpace(result.BlockedReason) ||
+                string.Equals(result.ErrorCode, LiteConsoleErrorCodes.ThumbnailBlocked, StringComparison.OrdinalIgnoreCase))
+            {
+                await WriteThumbnailBlockedAsync(
+                    stream,
+                    string.IsNullOrWhiteSpace(result.BlockedReason) ? ThumbnailBlockedReasons.Disabled : result.BlockedReason.Trim(),
+                    result.Message ?? "当前状态不允许截取桌面缩略图。",
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            var errCode = result.ErrorCode ?? LiteConsoleErrorCodes.BadRequest;
+            var statusCode = MapLiteConsoleErrorStatusCode(errCode);
+            await WriteLiteConsoleErrorAsync(stream, statusCode, errCode, result.Message ?? "截取桌面缩略图失败。", ct).ConfigureAwait(false);
+            return;
+        }
+
+        var jpeg = result.JpegBytes ?? [];
+        if (jpeg.Length == 0)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 500, "THUMBNAIL_EMPTY", "截取到的桌面缩略图为空。", ct).ConfigureAwait(false);
+            return;
+        }
+
+        var header = Encoding.ASCII.GetBytes(
+            "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: image/jpeg\r\n" +
+            "Cache-Control: no-store\r\n" +
+            $"{AgentHmacAuth.HeaderThumbnailWidth}: {Math.Max(0, result.Width)}\r\n" +
+            $"{AgentHmacAuth.HeaderThumbnailHeight}: {Math.Max(0, result.Height)}\r\n" +
+            $"Content-Length: {jpeg.Length}\r\n" +
+            "Connection: close\r\n\r\n");
+        await stream.WriteAsync(header, ct).ConfigureAwait(false);
+        await stream.WriteAsync(jpeg, ct).ConfigureAwait(false);
+        await stream.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleFilesListAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        IReadOnlyDictionary<string, string> query,
+        AgentPeerServerState state,
+        CancellationToken ct)
+    {
+        if (!state.LiteConsoleFilesEnabled)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 403, LiteConsoleErrorCodes.FeatureDisabled, "被控端未开启轻控制台文件管理功能。", ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await EnsureConsoleAuthorizedAsync(stream, headers, query, state, ct).ConfigureAwait(false))
+            return;
+
+        query.TryGetValue("path", out var rawPath);
+        if (!LiteConsolePolicy.TryValidateRequestedPath(rawPath, out var normalizedPath, out var pathErr))
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                400,
+                "Bad Request",
+                new AgentFileListResponseDto(false, ErrorCode: LiteConsoleErrorCodes.InvalidPath, Error: LiteConsoleErrorCodes.InvalidPath, Message: pathErr ?? "目录路径无效。"),
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (_featureHandlers.LiteConsole is null)
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                501,
+                "Not Implemented",
+                new AgentFileListResponseDto(false, ErrorCode: LiteConsoleErrorCodes.NotImplemented, Error: LiteConsoleErrorCodes.NotImplemented, Message: "当前节点未实现远程文件浏览。"),
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        var res = await _featureHandlers.LiteConsole.ListFilesAsync(normalizedPath, ct).ConfigureAwait(false);
+        var code = res.Ok ? 200 : MapLiteConsoleErrorStatusCode(res.ErrorCode ?? res.Error);
+        await WriteJsonResponseAsync(stream, code, GetReasonPhrase(code), res, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleChunkedUploadInitAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        IReadOnlyDictionary<string, string> query,
+        AgentPeerServerState state,
+        byte[] body,
+        CancellationToken ct)
+    {
+        if (!state.LiteConsoleFilesEnabled)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 403, LiteConsoleErrorCodes.FeatureDisabled, "被控端未开启轻控制台文件管理功能。", ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await EnsureConsoleAuthorizedAsync(stream, headers, query, state, ct).ConfigureAwait(false))
+            return;
+
+        var req = TryDeserialize<AgentChunkedUploadInitRequestDto>(body);
+        string? defaultDir = null;
+        if (req is not null &&
+            string.IsNullOrWhiteSpace(req.DestinationDir) &&
+            _featureHandlers.ResolveUploadDirectoryAsync is not null)
+        {
+            defaultDir = await _featureHandlers.ResolveUploadDirectoryAsync(ct).ConfigureAwait(false);
+        }
+
+        var (statusCode, resp) = _chunkedUploads.Value.InitUpload(req, defaultDir);
+        await WriteJsonResponseAsync(stream, statusCode, GetReasonPhrase(statusCode), resp, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleChunkedUploadChunkAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        IReadOnlyDictionary<string, string> query,
+        AgentPeerServerState state,
+        string path,
+        CancellationToken ct)
+    {
+        using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        uploadCts.CancelAfter(UploadTimeout);
+        var uploadCt = uploadCts.Token;
+
+        if (!headers.TryGetValue("Content-Length", out var rawLen) ||
+            !long.TryParse(rawLen, NumberStyles.Integer, CultureInfo.InvariantCulture, out var contentLength) ||
+            contentLength < 0)
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                400,
+                "Bad Request",
+                new AgentChunkedUploadChunkResponseDto(false, ErrorCode: LiteConsoleErrorCodes.InvalidChunk, Error: LiteConsoleErrorCodes.InvalidChunk, Message: "缺少有效的 Content-Length 请求头。"),
+                uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (contentLength > LiteConsolePolicy.MaxChunkSizeBytes)
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                413,
+                "Payload Too Large",
+                new AgentChunkedUploadChunkResponseDto(false, ErrorCode: LiteConsoleErrorCodes.PayloadTooLarge, Error: LiteConsoleErrorCodes.PayloadTooLarge, Message: "单分片大小不能超过 4 MB。"),
+                uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        headers.TryGetValue(AgentHmacAuth.HeaderChunkSha256, out var rawChunkSha);
+        string? normalizedChunkSha = null;
+        byte[]? bufferedChunk = null;
+
+        if (!string.IsNullOrWhiteSpace(rawChunkSha))
+        {
+            if (!LiteConsolePolicy.IsValidSha256Hex(rawChunkSha, out normalizedChunkSha))
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    400,
+                    "Bad Request",
+                    new AgentChunkedUploadChunkResponseDto(false, ErrorCode: LiteConsoleErrorCodes.InvalidChunk, Error: LiteConsoleErrorCodes.InvalidChunk, Message: "分片 SHA-256 校验头格式无效。"),
+                    uploadCt).ConfigureAwait(false);
+                return;
+            }
+
+            if (!TryVerifySignature(headers, state.AgentAuthKey, "PUT", path, normalizedChunkSha, body: null))
+            {
+                await WriteJsonResponseAsync(stream, 401, "Unauthorized", new { error = "INVALID_SIGNATURE", errorCode = "INVALID_SIGNATURE", message = "分片上传签名校验失败。" }, uploadCt).ConfigureAwait(false);
+                return;
+            }
+        }
+        else
+        {
+            bufferedChunk = contentLength > 0 ? await ReadExactAsync(stream, (int)contentLength, uploadCt).ConfigureAwait(false) : [];
+            if (bufferedChunk is null)
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    400,
+                    "Bad Request",
+                    new AgentChunkedUploadChunkResponseDto(false, ErrorCode: LiteConsoleErrorCodes.InvalidChunk, Error: LiteConsoleErrorCodes.InvalidChunk, Message: "分片数据读取不完整。"),
+                    uploadCt).ConfigureAwait(false);
+                return;
+            }
+
+            if (!TryVerifySignature(headers, state.AgentAuthKey, "PUT", path, bodyHashHex: null, body: bufferedChunk))
+            {
+                await WriteJsonResponseAsync(stream, 401, "Unauthorized", new { error = "INVALID_SIGNATURE", errorCode = "INVALID_SIGNATURE", message = "分片上传签名校验失败。" }, uploadCt).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        if (!state.LiteConsoleFilesEnabled)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 403, LiteConsoleErrorCodes.FeatureDisabled, "被控端未开启轻控制台文件管理功能。", uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await EnsureConsoleAuthorizedAsync(stream, headers, query, state, uploadCt).ConfigureAwait(false))
+            return;
+
+        query.TryGetValue("uploadId", out var uploadId);
+        if (!query.TryGetValue("index", out var indexStr) ||
+            !int.TryParse(indexStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var chunkIndex))
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                400,
+                "Bad Request",
+                new AgentChunkedUploadChunkResponseDto(false, uploadId, 0, 0, LiteConsoleErrorCodes.InvalidChunk, LiteConsoleErrorCodes.InvalidChunk, "缺少或无效的分片索引 (index)。"),
+                uploadCt).ConfigureAwait(false);
+            return;
+        }
+
+        ChunkWriteOutcome outcome;
+        if (bufferedChunk is not null)
+        {
+            using var ms = new MemoryStream(bufferedChunk, writable: false);
+            outcome = await _chunkedUploads.Value.WriteChunkAsync(uploadId, chunkIndex, ms, bufferedChunk.Length, expectedChunkSha256: null, uploadCt).ConfigureAwait(false);
+        }
+        else
+        {
+            outcome = await _chunkedUploads.Value.WriteChunkAsync(uploadId, chunkIndex, stream, contentLength, normalizedChunkSha, uploadCt).ConfigureAwait(false);
+        }
+
+        if (outcome.Ok)
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                200,
+                "OK",
+                new AgentChunkedUploadChunkResponseDto(true, uploadId, chunkIndex, outcome.ReceivedBytes),
+                uploadCt).ConfigureAwait(false);
+        }
+        else
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                outcome.StatusCode,
+                GetReasonPhrase(outcome.StatusCode),
+                new AgentChunkedUploadChunkResponseDto(false, uploadId, chunkIndex, 0, outcome.ErrorCode, outcome.ErrorCode, outcome.Message),
+                uploadCt).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleChunkedUploadCommitAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        IReadOnlyDictionary<string, string> query,
+        AgentPeerServerState state,
+        byte[] body,
+        CancellationToken ct)
+    {
+        if (!state.LiteConsoleFilesEnabled)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 403, LiteConsoleErrorCodes.FeatureDisabled, "被控端未开启轻控制台文件管理功能。", ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await EnsureConsoleAuthorizedAsync(stream, headers, query, state, ct).ConfigureAwait(false))
+            return;
+
+        var req = TryDeserialize<AgentChunkedUploadCommitRequestDto>(body);
+        if (req is null || string.IsNullOrWhiteSpace(req.UploadId))
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                400,
+                "Bad Request",
+                new AgentChunkedUploadCommitResponseDto(false, ErrorCode: LiteConsoleErrorCodes.InvalidRequest, Error: LiteConsoleErrorCodes.InvalidRequest, Message: "缺少 uploadId。"),
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (_featureHandlers.LiteConsole is null)
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                501,
+                "Not Implemented",
+                new AgentChunkedUploadCommitResponseDto(false, ErrorCode: LiteConsoleErrorCodes.NotImplemented, Error: LiteConsoleErrorCodes.NotImplemented, Message: "当前节点未实现分片文件落盘。"),
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        var assembly = await _chunkedUploads.Value.AssembleAndVerifyAsync(req.UploadId.Trim(), ct).ConfigureAwait(false);
+        if (!assembly.Ok || assembly.AssembledFilePath is null || assembly.Meta is null)
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                assembly.StatusCode,
+                GetReasonPhrase(assembly.StatusCode),
+                new AgentChunkedUploadCommitResponseDto(false, ErrorCode: assembly.ErrorCode, Error: assembly.ErrorCode, Message: assembly.Message),
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        var meta = assembly.Meta;
+        try
+        {
+            var commitResp = await _featureHandlers.LiteConsole.CommitUploadedFileAsync(
+                assembly.AssembledFilePath,
+                meta.DestinationDir,
+                meta.SanitizedFileName,
+                meta.Sha256,
+                meta.TotalBytes,
+                meta.Overwrite,
+                ct).ConfigureAwait(false);
+
+            if (commitResp.Ok)
+            {
+                _chunkedUploads.Value.CleanupSession(meta.UploadId);
+                await WriteJsonResponseAsync(stream, 200, "OK", commitResp, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                var code = MapLiteConsoleErrorStatusCode(commitResp.ErrorCode ?? commitResp.Error);
+                await WriteJsonResponseAsync(stream, code, GetReasonPhrase(code), commitResp, ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (File.Exists(assembly.AssembledFilePath))
+            {
+                try { File.Delete(assembly.AssembledFilePath); } catch { }
+            }
+        }
+    }
+
+    private async Task HandleFileDownloadAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        IReadOnlyDictionary<string, string> query,
+        AgentPeerServerState state,
+        string path,
+        CancellationToken headerCt,
+        CancellationToken serverCt)
+    {
+        if (!TryVerifySignature(headers, state.AgentAuthKey, "GET", path, bodyHashHex: null, body: []))
+        {
+            await WriteJsonResponseAsync(stream, 401, "Unauthorized", new { error = "INVALID_SIGNATURE", errorCode = "INVALID_SIGNATURE", message = "同账号签名校验失败或已过期。" }, headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (!state.LiteConsoleFilesEnabled)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 403, LiteConsoleErrorCodes.FeatureDisabled, "被控端未开启轻控制台文件管理功能。", headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await EnsureConsoleAuthorizedAsync(stream, headers, query, state, headerCt).ConfigureAwait(false))
+            return;
+
+        string? pathErr = null;
+        if (!query.TryGetValue("path", out var rawPath) ||
+            string.IsNullOrWhiteSpace(rawPath) ||
+            !LiteConsolePolicy.TryValidateRequestedPath(rawPath, out var normalizedPath, out pathErr) ||
+            string.IsNullOrWhiteSpace(normalizedPath))
+        {
+            await WriteLiteConsoleErrorAsync(stream, 400, LiteConsoleErrorCodes.InvalidPath, pathErr ?? "缺少有效的文件下载路径。", headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (_featureHandlers.LiteConsole is null)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 501, LiteConsoleErrorCodes.NotImplemented, "当前节点未实现远程文件下载。", headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        await using var handle = await _featureHandlers.LiteConsole.OpenFileForDownloadAsync(normalizedPath, headerCt).ConfigureAwait(false);
+        if (!handle.Ok || handle.ContentStream is null)
+        {
+            var errCode = handle.ErrorCode ?? LiteConsoleErrorCodes.FileNotFound;
+            var statusCode = MapLiteConsoleErrorStatusCode(errCode);
+            await WriteLiteConsoleErrorAsync(stream, statusCode, errCode, handle.Message ?? "无法读取目标文件。", headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        var totalBytes = Math.Max(0, handle.SizeBytes);
+        var hasRange = headers.TryGetValue("Range", out var rawRange) && !string.IsNullOrWhiteSpace(rawRange);
+        HttpByteRange byteRange = default;
+
+        if (hasRange)
+        {
+            if (!LiteConsolePolicy.TryParseHttpRange(rawRange, totalBytes, out byteRange))
+            {
+                var errJson = JsonSerializer.SerializeToUtf8Bytes(
+                    new AgentLiteConsoleErrorDto(false, LiteConsoleErrorCodes.RangeNotSatisfiable, LiteConsoleErrorCodes.RangeNotSatisfiable, "请求的字节范围超出文件大小或格式无效。"),
+                    JsonOptions);
+                var hdr416 = Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    $"Content-Range: bytes */{totalBytes.ToString(CultureInfo.InvariantCulture)}\r\n" +
+                    $"Content-Length: {errJson.Length}\r\n" +
+                    "Connection: close\r\n\r\n");
+                await stream.WriteAsync(hdr416, headerCt).ConfigureAwait(false);
+                await stream.WriteAsync(errJson, headerCt).ConfigureAwait(false);
+                await stream.FlushAsync(headerCt).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        var startOffset = hasRange ? byteRange.Start : 0L;
+        var bytesToSend = hasRange ? byteRange.Length : totalBytes;
+        var fileName = string.IsNullOrWhiteSpace(handle.FileName) ? Path.GetFileName(normalizedPath) : handle.FileName;
+        var asciiFallback = BuildAsciiFileNameFallback(fileName);
+        var encodedUtf8Name = Uri.EscapeDataString(fileName);
+        var contentType = string.IsNullOrWhiteSpace(handle.ContentType) ? "application/octet-stream" : handle.ContentType.Trim();
+
+        if (startOffset > 0)
+        {
+            if (handle.ContentStream.CanSeek)
+            {
+                handle.ContentStream.Seek(startOffset, SeekOrigin.Begin);
+            }
+            else
+            {
+                var skipBuf = new byte[64 * 1024];
+                var remainingSkip = startOffset;
+                while (remainingSkip > 0)
+                {
+                    var skipped = await handle.ContentStream.ReadAsync(skipBuf.AsMemory(0, (int)Math.Min(skipBuf.Length, remainingSkip)), serverCt).ConfigureAwait(false);
+                    if (skipped == 0)
+                        break;
+                    remainingSkip -= skipped;
+                }
+            }
+        }
+
+        var sb = new StringBuilder(256);
+        sb.Append(hasRange ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+        sb.Append("Content-Type: ").Append(contentType).Append("\r\n");
+        sb.Append("Accept-Ranges: bytes\r\n");
+        if (hasRange)
+        {
+            sb.Append("Content-Range: bytes ")
+                .Append(byteRange.Start.ToString(CultureInfo.InvariantCulture))
+                .Append('-')
+                .Append(byteRange.End.ToString(CultureInfo.InvariantCulture))
+                .Append('/')
+                .Append(totalBytes.ToString(CultureInfo.InvariantCulture))
+                .Append("\r\n");
+        }
+        sb.Append("Content-Length: ").Append(bytesToSend.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+        sb.Append(AgentHmacAuth.HeaderFileSize).Append(": ").Append(totalBytes.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+        sb.Append("Content-Disposition: attachment; filename=\"").Append(asciiFallback).Append("\"; filename*=UTF-8''").Append(encodedUtf8Name).Append("\r\n");
+        sb.Append("Connection: close\r\n\r\n");
+
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), headerCt).ConfigureAwait(false);
+
+        var buffer = new byte[64 * 1024];
+        var remaining = bytesToSend;
+        while (remaining > 0)
+        {
+            var toRead = (int)Math.Min(buffer.Length, remaining);
+            var read = await handle.ContentStream.ReadAsync(buffer.AsMemory(0, toRead), serverCt).ConfigureAwait(false);
+            if (read == 0)
+                break;
+
+            using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+            writeCts.CancelAfter(UploadTimeout);
+            await stream.WriteAsync(buffer.AsMemory(0, read), writeCts.Token).ConfigureAwait(false);
+            remaining -= read;
+        }
+
+        await stream.FlushAsync(serverCt).ConfigureAwait(false);
+    }
+
+    private async Task HandleProcessesListAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        IReadOnlyDictionary<string, string> query,
+        AgentPeerServerState state,
+        CancellationToken ct)
+    {
+        if (!state.LiteConsoleProcessesEnabled)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 403, LiteConsoleErrorCodes.FeatureDisabled, "被控端未开启轻控制台进程管理功能。", ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await EnsureConsoleAuthorizedAsync(stream, headers, query, state, ct).ConfigureAwait(false))
+            return;
+
+        if (_featureHandlers.LiteConsole is null)
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                501,
+                "Not Implemented",
+                new AgentProcessListResponseDto(false, ErrorCode: LiteConsoleErrorCodes.NotImplemented, Error: LiteConsoleErrorCodes.NotImplemented, Message: "当前节点未实现远程进程列表。"),
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        var res = await _featureHandlers.LiteConsole.ListProcessesAsync(ct).ConfigureAwait(false);
+        if (res.Ok && res.Processes is not null)
+        {
+            var selfPid = Environment.ProcessId;
+            var enriched = res.Processes
+                .Select(p => p with { IsProtected = p.IsProtected || LiteConsolePolicy.IsProtectedProcess(p.Name, p.Pid, selfPid) })
+                .ToArray();
+            await WriteJsonResponseAsync(stream, 200, "OK", res with { Processes = enriched }, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var code = res.Ok ? 200 : MapLiteConsoleErrorStatusCode(res.ErrorCode ?? res.Error);
+        await WriteJsonResponseAsync(stream, code, GetReasonPhrase(code), res, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleProcessKillAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        IReadOnlyDictionary<string, string> query,
+        AgentPeerServerState state,
+        byte[] body,
+        CancellationToken ct)
+    {
+        if (!state.LiteConsoleProcessesEnabled)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 403, LiteConsoleErrorCodes.FeatureDisabled, "被控端未开启轻控制台进程管理功能。", ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await EnsureConsoleAuthorizedAsync(stream, headers, query, state, ct).ConfigureAwait(false))
+            return;
+
+        var req = TryDeserialize<AgentProcessKillRequestDto>(body);
+        if (req is null || req.Pid <= 0)
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                400,
+                "Bad Request",
+                new AgentProcessKillResponseDto(false, req?.Pid ?? 0, LiteConsoleErrorCodes.InvalidRequest, LiteConsoleErrorCodes.InvalidRequest, "进程 PID 无效。"),
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        var selfPid = Environment.ProcessId;
+        if (LiteConsolePolicy.IsProtectedPid(req.Pid, selfPid))
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                403,
+                "Forbidden",
+                new AgentProcessKillResponseDto(false, req.Pid, LiteConsoleErrorCodes.ProtectedProcess, LiteConsoleErrorCodes.ProtectedProcess, "该进程受系统核心保护白名单保护，禁止远程结束。"),
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (_featureHandlers.LiteConsole is null)
+        {
+            await WriteJsonResponseAsync(
+                stream,
+                501,
+                "Not Implemented",
+                new AgentProcessKillResponseDto(false, req.Pid, LiteConsoleErrorCodes.NotImplemented, LiteConsoleErrorCodes.NotImplemented, "当前节点未实现远程进程结束。"),
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        // Defense-in-depth: look up target process name before delegating kill.
+        var snapshot = await _featureHandlers.LiteConsole.ListProcessesAsync(ct).ConfigureAwait(false);
+        if (snapshot.Ok && snapshot.Processes is not null)
+        {
+            var target = snapshot.Processes.FirstOrDefault(p => p.Pid == req.Pid);
+            if (target is not null && (target.IsProtected || LiteConsolePolicy.IsProtectedProcess(target.Name, target.Pid, selfPid)))
+            {
+                await WriteJsonResponseAsync(
+                    stream,
+                    403,
+                    "Forbidden",
+                    new AgentProcessKillResponseDto(false, req.Pid, LiteConsoleErrorCodes.ProtectedProcess, LiteConsoleErrorCodes.ProtectedProcess, $"进程「{target.Name}」受关键进程保护白名单保护，禁止远程结束。"),
+                    ct).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        var res = await _featureHandlers.LiteConsole.KillProcessAsync(req.Pid, req.Force, ct).ConfigureAwait(false);
+        var code = res.Ok ? 200 : MapLiteConsoleErrorStatusCode(res.ErrorCode ?? res.Error);
+        await WriteJsonResponseAsync(stream, code, GetReasonPhrase(code), res, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleTerminalWebSocketAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        IReadOnlyDictionary<string, string> query,
+        AgentPeerServerState state,
+        string path,
+        CancellationToken headerCt,
+        CancellationToken serverCt)
+    {
+        if (!TryVerifySignatureFromHeadersOrQuery(headers, query, state.AgentAuthKey, "GET", path))
+        {
+            await WriteJsonResponseAsync(stream, 401, "Unauthorized", new { error = "INVALID_SIGNATURE", errorCode = "INVALID_SIGNATURE", message = "同账号签名校验失败或已过期。" }, headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (!state.LiteConsoleTerminalEnabled)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 403, LiteConsoleErrorCodes.FeatureDisabled, "被控端未开启远程迷你终端（默认关闭，需在主机本地主动开启）。", headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await EnsureConsoleAuthorizedAsync(stream, headers, query, state, headerCt).ConfigureAwait(false))
+            return;
+
+        if (!AgentWebSocketFrame.TryValidateUpgradeHeaders(headers, out var secWebSocketKey))
+        {
+            await WriteLiteConsoleErrorAsync(stream, 400, LiteConsoleErrorCodes.BadRequest, "缺少有效的 WebSocket 升级请求头。", headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        if (_featureHandlers.LiteConsole is null)
+        {
+            await WriteLiteConsoleErrorAsync(stream, 501, LiteConsoleErrorCodes.NotImplemented, "当前节点未实现远程迷你终端。", headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        var currentSessions = Interlocked.Increment(ref _activeTerminalSessions);
+        if (currentSessions > MaxTerminalSessions)
+        {
+            Interlocked.Decrement(ref _activeTerminalSessions);
+            await WriteLiteConsoleErrorAsync(stream, 503, LiteConsoleErrorCodes.TooManySessions, "远程迷你终端并发会话数已达上限。", headerCt).ConfigureAwait(false);
+            return;
+        }
+
+        IAgentTerminalSession? terminalSession = null;
+        try
+        {
+            int? rawCols = query.TryGetValue("cols", out var cStr) && int.TryParse(cStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var cVal) ? cVal : null;
+            int? rawRows = query.TryGetValue("rows", out var rStr) && int.TryParse(rStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rVal) ? rVal : null;
+            var (cols, rows) = LiteConsolePolicy.NormalizeTerminalSize(rawCols, rawRows);
+
+            var openResult = await _featureHandlers.LiteConsole.OpenTerminalSessionAsync(cols, rows, headerCt).ConfigureAwait(false);
+            if (!openResult.Ok || openResult.Session is null)
+            {
+                var errCode = openResult.ErrorCode ?? LiteConsoleErrorCodes.BadRequest;
+                var code = MapLiteConsoleErrorStatusCode(errCode);
+                await WriteLiteConsoleErrorAsync(stream, code, errCode, openResult.Message ?? "启动远程迷你终端失败。", headerCt).ConfigureAwait(false);
+                return;
+            }
+
+            terminalSession = openResult.Session;
+
+            if (stream is NetworkStream netStream)
+            {
+                try
+                {
+                    netStream.ReadTimeout = Timeout.Infinite;
+                    netStream.WriteTimeout = (int)IoTimeout.TotalMilliseconds;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+            }
+
+            await AgentWebSocketFrame.WriteUpgradeResponseAsync(stream, secWebSocketKey, headerCt).ConfigureAwait(false);
+
+            using var writeLock = new SemaphoreSlim(1, 1);
+            using var connCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+            var connCt = connCts.Token;
+
+            var readyMsg = new AgentTerminalMessageDto(
+                Type: TerminalMessageTypes.Ready,
+                Shell: terminalSession.ShellName,
+                Cols: terminalSession.Cols,
+                Rows: terminalSession.Rows);
+            await AgentWebSocketFrame.WriteTextAsync(stream, writeLock, JsonSerializer.Serialize(readyMsg, JsonOptions), connCt).ConfigureAwait(false);
+
+            var outputTask = Task.Run(async () =>
+            {
+                try
+                {
+                    await foreach (var msg in terminalSession.ReadOutputAsync(connCt).ConfigureAwait(false))
+                    {
+                        var json = JsonSerializer.Serialize(msg, JsonOptions);
+                        await AgentWebSocketFrame.WriteTextAsync(stream, writeLock, json, connCt).ConfigureAwait(false);
+                        if (string.Equals(msg.Type, TerminalMessageTypes.Exit, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { await AgentWebSocketFrame.WriteCloseAsync(stream, writeLock, 1000, connCt).ConfigureAwait(false); } catch { }
+                            try { connCts.Cancel(); } catch (ObjectDisposedException) { }
+                            break;
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (IOException)
+                {
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    try
+                    {
+                        var errPayload = JsonSerializer.Serialize(
+                            new AgentTerminalMessageDto(TerminalMessageTypes.Error, Code: "TERMINAL_ERROR", Message: ex.Message),
+                            JsonOptions);
+                        await AgentWebSocketFrame.WriteTextAsync(stream, writeLock, errPayload, CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                    }
+                }
+                finally
+                {
+                    try { connCts.Cancel(); } catch (ObjectDisposedException) { }
+                }
+            }, connCt);
+
+            try
+            {
+                while (!connCt.IsCancellationRequested)
+                {
+                    var frame = await AgentWebSocketFrame.ReadMessageAsync(stream, requireMasked: true, AgentWebSocketFrame.DefaultMaxMessageBytes, connCt).ConfigureAwait(false);
+                    if (frame is null)
+                        break;
+
+                    if (frame.Opcode == AgentWebSocketOpcode.Ping)
+                    {
+                        await AgentWebSocketFrame.WritePongAsync(stream, writeLock, frame.Payload, connCt).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    if (frame.Opcode == AgentWebSocketOpcode.Pong)
+                        continue;
+
+                    if (frame.Opcode == AgentWebSocketOpcode.Close)
+                    {
+                        try { await AgentWebSocketFrame.WriteCloseAsync(stream, writeLock, 1000, connCt).ConfigureAwait(false); } catch { }
+                        break;
+                    }
+
+                    if (frame.Opcode != AgentWebSocketOpcode.Text)
+                        continue;
+
+                    var clientMsg = TryDeserialize<AgentTerminalMessageDto>(frame.Payload);
+                    if (clientMsg is null || string.IsNullOrWhiteSpace(clientMsg.Type))
+                        continue;
+
+                    switch (clientMsg.Type.Trim().ToLowerInvariant())
+                    {
+                        case TerminalMessageTypes.Input:
+                            if (clientMsg.Data is not null)
+                                await terminalSession.SendInputAsync(clientMsg.Data, connCt).ConfigureAwait(false);
+                            break;
+                        case TerminalMessageTypes.Resize:
+                            var (newCols, newRows) = LiteConsolePolicy.NormalizeTerminalSize(clientMsg.Cols, clientMsg.Rows);
+                            await terminalSession.ResizeAsync(newCols, newRows, connCt).ConfigureAwait(false);
+                            break;
+                        case TerminalMessageTypes.Signal:
+                            var sig = string.IsNullOrWhiteSpace(clientMsg.Signal) ? "SIGINT" : clientMsg.Signal.Trim().ToUpperInvariant();
+                            await terminalSession.SendSignalAsync(sig, connCt).ConfigureAwait(false);
+                            break;
+                        case TerminalMessageTypes.Close:
+                            await terminalSession.CloseAsync(connCt).ConfigureAwait(false);
+                            try { await AgentWebSocketFrame.WriteCloseAsync(stream, writeLock, 1000, connCt).ConfigureAwait(false); } catch { }
+                            connCts.Cancel();
+                            break;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (IOException)
+            {
+            }
+            catch (InvalidDataException)
+            {
+                try { await AgentWebSocketFrame.WriteCloseAsync(stream, writeLock, 1002, CancellationToken.None).ConfigureAwait(false); } catch { }
+            }
+            finally
+            {
+                try { connCts.Cancel(); } catch (ObjectDisposedException) { }
+                try { await outputTask.WaitAsync(TimeSpan.FromMilliseconds(400)).ConfigureAwait(false); } catch { }
+            }
+        }
+        finally
+        {
+            if (terminalSession is not null)
+            {
+                try { await terminalSession.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                try { await terminalSession.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+
+            Interlocked.Decrement(ref _activeTerminalSessions);
+        }
+    }
+
+    private async Task<bool> EnsureConsoleAuthorizedAsync(
+        Stream stream,
+        Dictionary<string, string> headers,
+        IReadOnlyDictionary<string, string> query,
+        AgentPeerServerState state,
+        CancellationToken ct)
+    {
+        headers.TryGetValue(AgentHmacAuth.HeaderConsoleToken, out var token);
+        if (string.IsNullOrWhiteSpace(token))
+            query.TryGetValue("consoleToken", out token);
+
+        headers.TryGetValue(AgentHmacAuth.HeaderDeviceKey, out var deviceKey);
+        if (string.IsNullOrWhiteSpace(deviceKey))
+            query.TryGetValue("deviceKey", out deviceKey);
+
+        var decision = _consoleAuth.Validate(state.SecurityPinRequired, state.SecurityPinHash, token, deviceKey);
+        if (decision.Allowed)
+            return true;
+
+        var errCode = decision.ErrorCode ?? LiteConsoleErrorCodes.ConsolePinRequired;
+        await WriteLiteConsoleErrorAsync(stream, 401, errCode, decision.Message ?? "轻控制台安全密码验证未通过。", ct).ConfigureAwait(false);
+        return false;
+    }
+
+    private bool TryVerifySignatureFromHeadersOrQuery(
+        Dictionary<string, string> headers,
+        IReadOnlyDictionary<string, string> query,
+        string? authKey,
+        string method,
+        string path)
+    {
+        if (headers.ContainsKey(AgentHmacAuth.HeaderTimestamp) &&
+            headers.ContainsKey(AgentHmacAuth.HeaderNonce) &&
+            headers.ContainsKey(AgentHmacAuth.HeaderSignature))
+        {
+            return TryVerifySignature(headers, authKey, method, path, bodyHashHex: null, body: []);
+        }
+
+        if (!query.TryGetValue("ts", out var rawTs) ||
+            !long.TryParse(rawTs, NumberStyles.Integer, CultureInfo.InvariantCulture, out var timestamp) ||
+            !query.TryGetValue("nonce", out var nonce) ||
+            !query.TryGetValue("sig", out var signature))
+        {
+            return false;
+        }
+
+        return _hmacAuth.VerifySignature(authKey, method, path, timestamp, nonce, [], signature);
+    }
+
+    private static Task WriteThumbnailBlockedAsync(Stream stream, string blockedReason, string message, CancellationToken ct) =>
+        WriteJsonResponseAsync(
+            stream,
+            423,
+            "Locked",
+            new AgentThumbnailBlockedDto(
+                Ok: false,
+                ErrorCode: LiteConsoleErrorCodes.ThumbnailBlocked,
+                Error: LiteConsoleErrorCodes.ThumbnailBlocked,
+                BlockedReason: blockedReason,
+                Message: message),
+            ct);
+
+    private static Task WriteLiteConsoleErrorAsync(Stream stream, int statusCode, string errorCode, string message, CancellationToken ct) =>
+        WriteJsonResponseAsync(
+            stream,
+            statusCode,
+            GetReasonPhrase(statusCode),
+            new AgentLiteConsoleErrorDto(false, errorCode, errorCode, message),
+            ct);
+
+    private static int MapLiteConsoleErrorStatusCode(string? errorCode) => errorCode switch
+    {
+        LiteConsoleErrorCodes.NotImplemented => 501,
+        LiteConsoleErrorCodes.FeatureDisabled => 403,
+        LiteConsoleErrorCodes.ProtectedProcess => 403,
+        LiteConsoleErrorCodes.AccessDenied => 403,
+        LiteConsoleErrorCodes.ConsolePinRequired => 401,
+        LiteConsoleErrorCodes.ConsoleTokenInvalid => 401,
+        LiteConsoleErrorCodes.InvalidSecurityPin => 401,
+        LiteConsoleErrorCodes.PathNotFound => 404,
+        LiteConsoleErrorCodes.FileNotFound => 404,
+        LiteConsoleErrorCodes.UploadNotFound => 404,
+        LiteConsoleErrorCodes.ProcessNotFound => 404,
+        LiteConsoleErrorCodes.UploadIncomplete => 409,
+        LiteConsoleErrorCodes.PayloadTooLarge => 413,
+        LiteConsoleErrorCodes.RangeNotSatisfiable => 416,
+        LiteConsoleErrorCodes.ThumbnailBlocked => 423,
+        LiteConsoleErrorCodes.TooManySessions => 503,
+        _ => 400,
+    };
+
+    private static string GetReasonPhrase(int statusCode) => statusCode switch
+    {
+        200 => "OK",
+        206 => "Partial Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        416 => "Range Not Satisfiable",
+        423 => "Locked",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        503 => "Service Unavailable",
+        _ => "Error",
+    };
+
+    private static Dictionary<string, string> ParseQueryString(string rawQuery)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(rawQuery))
+            return map;
+
+        foreach (var part in rawQuery.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = part.IndexOf('=');
+            if (eq < 0)
+            {
+                var k = SafeUnescape(part);
+                if (!string.IsNullOrEmpty(k))
+                    map[k] = "";
+            }
+            else
+            {
+                var k = SafeUnescape(part[..eq]);
+                var v = SafeUnescape(part[(eq + 1)..]);
+                if (!string.IsNullOrEmpty(k))
+                    map[k] = v;
+            }
+        }
+
+        return map;
+    }
+
+    private static string SafeUnescape(string raw)
+    {
+        try
+        {
+            return Uri.UnescapeDataString(raw);
+        }
+        catch (UriFormatException)
+        {
+            return raw;
+        }
+    }
+
+    private static string BuildAsciiFileNameFallback(string fileName)
+    {
+        var sb = new StringBuilder(fileName.Length);
+        foreach (var ch in fileName)
+        {
+            if (ch >= 0x20 && ch <= 0x7E && ch is not ('"' or '\\' or ';'))
+                sb.Append(ch);
+            else
+                sb.Append('_');
+        }
+        var res = sb.ToString().Trim();
+        return string.IsNullOrEmpty(res) ? "download.bin" : res;
     }
 }
