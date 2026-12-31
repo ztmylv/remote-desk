@@ -20,6 +20,8 @@ public protocol HostSystemOperationsProtocol: AnyObject, Sendable {
     func setPrivacySecurity(_ request: PrivacySecurityUpdateRequestDto) async -> PrivacySecurityResultDto
     func setPrivacyIntrusionEventHandler(_ handler: (@Sendable (PrivacyIntrusionEventDto) -> Void)?)
     func executePowerAction(_ action: String) async -> AgentPowerResultDto
+    func sampleHardwareMetrics() async -> HardwareMetricsSnapshot?
+    var liteConsoleBackend: (any AgentLiteConsoleBackendProtocol)? { get }
     func detectGpuEncoders() -> [GpuEncoderInfo]
     func checkPermissions() -> MacPermissionStatus
     func cleanupOnStop() async
@@ -89,6 +91,10 @@ public extension HostSystemOperationsProtocol {
     }
 
     func setPrivacyIntrusionEventHandler(_ handler: (@Sendable (PrivacyIntrusionEventDto) -> Void)?) {}
+
+    func sampleHardwareMetrics() async -> HardwareMetricsSnapshot? { nil }
+
+    var liteConsoleBackend: (any AgentLiteConsoleBackendProtocol)? { nil }
 
     func createPeerFeatureHandlers(onSessionEnded: (@Sendable (String) async -> Void)? = nil) -> AgentPeerFeatureHandlers {
         AgentPeerFeatureHandlers(
@@ -186,7 +192,8 @@ public extension HostSystemOperationsProtocol {
                 }
                 return await self.executePowerAction(action)
             },
-            onSessionEnded: onSessionEnded
+            onSessionEnded: onSessionEnded,
+            liteConsoleBackend: self.liteConsoleBackend
         )
     }
 }

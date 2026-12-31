@@ -186,6 +186,12 @@ public final class AppViewModel: ObservableObject {
     @Published public var sunshineExecutablePath: String?
     @Published public var hostModeEnabled: Bool = false
     @Published public var securityPinRequired: Bool = false
+    @Published public var liteConsoleFilesEnabled: Bool = LiteConsolePolicy.defaultFilesEnabled
+    @Published public var liteConsoleProcessesEnabled: Bool = LiteConsolePolicy.defaultProcessesEnabled
+    @Published public var liteConsoleTerminalEnabled: Bool = LiteConsolePolicy.defaultTerminalEnabled
+    @Published public var liveThumbnailEnabled: Bool = LiteConsolePolicy.defaultLiveThumbnailEnabled
+    @Published public var activeLiteConsoleTarget: MacLiteConsoleTarget?
+    @Published public var isOpeningLiteConsole: Bool = false
     @Published public var hostSecurityPinInput: String = ""
     @Published public var hostQuickPinInput: String = ""
     @Published public var isRenamingLocalHost: Bool = false
@@ -441,6 +447,10 @@ public final class AppViewModel: ObservableObject {
 
         hostModeEnabled = settings.hostModeEnabled
         securityPinRequired = settings.securityPinRequired
+        liteConsoleFilesEnabled = settings.liteConsoleFilesEnabled
+        liteConsoleProcessesEnabled = settings.liteConsoleProcessesEnabled
+        liteConsoleTerminalEnabled = settings.liteConsoleTerminalEnabled
+        liveThumbnailEnabled = settings.liveThumbnailEnabled
         activeStreamOptions = StreamOptions.normalize(settings.defaultStream)
         mirrorPrefixInput = settings.downloadMirrorPrefix ?? ""
         updateRepoInput = (settings.updateRepository?.isEmpty == false)
@@ -2799,12 +2809,107 @@ public final class AppViewModel: ObservableObject {
             securityPinHash: settings.securityPinHash,
             syncServerUrl: settings.account?.serverUrl,
             syncServerCertThumbprint: settings.account?.serverCertThumbprint,
-            syncSessionToken: token
+            syncSessionToken: token,
+            liteConsoleFilesEnabled: liteConsoleFilesEnabled,
+            liteConsoleProcessesEnabled: liteConsoleProcessesEnabled,
+            liteConsoleTerminalEnabled: liteConsoleTerminalEnabled,
+            liveThumbnailEnabled: liveThumbnailEnabled
         )
         let res = await agentIpc.applyConfig(payload)
         if let status = res.status {
             daemonStatus = status
         }
+    }
+
+    public func updateLiteConsoleToggles(
+        files: Bool? = nil,
+        processes: Bool? = nil,
+        terminal: Bool? = nil,
+        liveThumbnail: Bool? = nil
+    ) async {
+        if let files {
+            liteConsoleFilesEnabled = files
+            settings.liteConsoleFilesEnabled = files
+        }
+        if let processes {
+            liteConsoleProcessesEnabled = processes
+            settings.liteConsoleProcessesEnabled = processes
+        }
+        if let terminal {
+            liteConsoleTerminalEnabled = terminal
+            settings.liteConsoleTerminalEnabled = terminal
+        }
+        if let liveThumbnail {
+            liveThumbnailEnabled = liveThumbnail
+            settings.liveThumbnailEnabled = liveThumbnail
+        }
+        persistSettingsQuietly()
+        await pushConfigToDaemonIfRunning()
+        showBanner("已更新本机轻控制台权限开关。", tone: .ready)
+    }
+
+    public func openLiteConsole(for device: UnifiedDeviceItem) async {
+        guard !isOpeningLiteConsole else { return }
+        guard let authKey = settings.account?.meshConfig?.agentAuthKey, !authKey.isEmpty else {
+            showBanner("轻控制台需要登录同账号云同步以获取节点 HMAC 认证密钥。", tone: .warning)
+            return
+        }
+
+        isOpeningLiteConsole = true
+        defer { isOpeningLiteConsole = false }
+
+        var resolvedHost = device.primaryHost
+        var agentPort = AgentIpcConstants.defaultAgentPort
+        var peerInfo: AgentPeerInfoDto? = nil
+
+        if device.isCloudSynced, let synced = device.syncedDevice {
+            agentPort = synced.agentPort > 0 ? synced.agentPort : AgentIpcConstants.defaultAgentPort
+            await ensureEasyTierPeersFreshForConnect(targetVirtualIp: synced.virtualIpv4)
+            let res = await TargetHostResolver.resolve(
+                synced: synced,
+                easyTierPeers: easyTierStatus.peers,
+                agentPort: agentPort,
+                agentAuthKey: authKey,
+                peerClient: peerClient,
+                routeMode: easyTierRouteMode
+            )
+            if res.succeeded, let host = res.resolvedHost {
+                resolvedHost = host
+                peerInfo = res.peerInfo
+            } else {
+                showBanner(res.failureMessage ?? "无法直连目标节点 \(device.displayName) 的控制服务。", tone: .warning)
+                return
+            }
+        } else {
+            let infoRes = await peerClient.getInfo(
+                targetHost: resolvedHost,
+                agentPort: agentPort,
+                agentAuthKey: authKey,
+                timeoutOverride: 5.0
+            )
+            guard infoRes.ok else {
+                showBanner(infoRes.error ?? "无法连接目标节点 \(device.displayName) 的控制服务。", tone: .warning)
+                return
+            }
+            peerInfo = infoRes.info
+        }
+
+        if peerInfo?.supportsLiteConsole == false {
+            showBanner("目标设备版本较旧，尚未支持 v2.4 轻控制台。", tone: .warning)
+            return
+        }
+
+        activeLiteConsoleTarget = MacLiteConsoleTarget(
+            deviceName: device.displayName,
+            deviceKey: device.deviceKey,
+            targetHost: resolvedHost,
+            agentPort: agentPort,
+            agentAuthKey: authKey,
+            controllerDeviceKey: localDeviceKey,
+            controllerDeviceName: localDisplayName,
+            peerInfo: peerInfo,
+            initialMetrics: device.syncedDevice?.hardwareMetrics
+        )
     }
 
     private func persistSettingsQuietly() {

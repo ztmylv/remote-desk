@@ -119,6 +119,64 @@ public struct TlsFingerprintMismatchPrompt: Identifiable, Equatable, Sendable {
     public let actualThumbprint: String
 }
 
+public struct IOSLiteConsoleTarget: Identifiable, Sendable {
+    public let id: String = UUID().uuidString
+    public let deviceName: String
+    public let deviceKey: String?
+    public let targetHost: String
+    public let linkHint: String
+    public let agentPort: Int
+    public let agentAuthKey: String
+    public let controllerDeviceKey: String
+    public let controllerDeviceName: String
+    public let peerInfo: AgentPeerInfoDto?
+    public let initialMetrics: HardwareMetricsSnapshot?
+
+    public init(
+        deviceName: String,
+        deviceKey: String?,
+        targetHost: String,
+        linkHint: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        controllerDeviceKey: String,
+        controllerDeviceName: String,
+        peerInfo: AgentPeerInfoDto?,
+        initialMetrics: HardwareMetricsSnapshot?
+    ) {
+        self.deviceName = deviceName
+        self.deviceKey = deviceKey
+        self.targetHost = targetHost
+        self.linkHint = linkHint
+        self.agentPort = agentPort
+        self.agentAuthKey = agentAuthKey
+        self.controllerDeviceKey = controllerDeviceKey
+        self.controllerDeviceName = controllerDeviceName
+        self.peerInfo = peerInfo
+        self.initialMetrics = initialMetrics
+    }
+}
+
+public struct IOSPendingQuickSendFile: Identifiable, Equatable, Sendable {
+    public let id: String = UUID().uuidString
+    public let localFileURL: URL
+    public let fileName: String
+    public let sizeBytes: Int64
+    public let isTemporaryCopy: Bool
+
+    public init(
+        localFileURL: URL,
+        fileName: String,
+        sizeBytes: Int64,
+        isTemporaryCopy: Bool = true
+    ) {
+        self.localFileURL = localFileURL
+        self.fileName = fileName
+        self.sizeBytes = sizeBytes
+        self.isTemporaryCopy = isTemporaryCopy
+    }
+}
+
 // MARK: - Main iOS App ViewModel
 
 @MainActor
@@ -247,6 +305,11 @@ public final class MobileAppViewModel: ObservableObject {
     @Published public var manualPairDeviceName: String?
     @Published public var isConnectingOrPairing: Bool = false
     @Published public var connectingStatusMessage: String?
+
+    // MARK: - Phase 2 Lite Console & Zero-.appex Quick Send
+    @Published public var activeLiteConsoleTarget: IOSLiteConsoleTarget?
+    @Published public var isOpeningLiteConsole: Bool = false
+    @Published public var pendingQuickSendFile: IOSPendingQuickSendFile?
 
     @Published public var activeSessionLaunch: ActiveMobileSessionLaunch? {
         didSet {
@@ -2408,5 +2471,190 @@ public final class MobileAppViewModel: ObservableObject {
             }
         }
         return (synced.sunshineReady ? "在线就绪" : "在线", synced.sunshineReady ? .ready : .accent, false, nil)
+    }
+
+    // MARK: - Phase 2 Lite Console & Zero-.appex Open-In Quick Send
+
+    public func openLiteConsole(for dev: UnifiedDeviceItem) async {
+        guard !isOpeningLiteConsole else { return }
+        guard let authKey = settings.account?.meshConfig?.agentAuthKey, !authKey.isEmpty else {
+            showBanner("轻控制台需要登录同账号云同步以获取节点 HMAC 认证密钥。", tone: .warning)
+            return
+        }
+
+        isOpeningLiteConsole = true
+        lastRouteFailureReason = nil
+        defer {
+            isOpeningLiteConsole = false
+            connectingStatusMessage = nil
+        }
+
+        guard let route = await resolveRouteForDevice(dev) else {
+            showBanner(lastRouteFailureReason ?? "无法直连「\(dev.displayName)」的轻控制台服务。", tone: .danger)
+            return
+        }
+
+        var peerInfo = route.peerInfo
+        if peerInfo == nil {
+            let infoRes = await peerClient.getInfo(
+                targetHost: route.targetHost,
+                agentPort: route.agentPort,
+                agentAuthKey: authKey,
+                timeoutOverride: 5.0
+            )
+            if infoRes.ok {
+                peerInfo = infoRes.info
+            } else {
+                showBanner(infoRes.error ?? "无法连接「\(dev.displayName)」的守护端口。", tone: .warning)
+                return
+            }
+        }
+
+        if peerInfo?.supportsLiteConsole == false {
+            showBanner("目标设备版本较旧，尚未支持 v2.4 轻控制台。", tone: .warning)
+            return
+        }
+
+        activeLiteConsoleTarget = IOSLiteConsoleTarget(
+            deviceName: dev.displayName,
+            deviceKey: dev.deviceKey,
+            targetHost: route.targetHost,
+            linkHint: route.linkHint,
+            agentPort: route.agentPort,
+            agentAuthKey: authKey,
+            controllerDeviceKey: localDeviceKey,
+            controllerDeviceName: localDisplayName,
+            peerInfo: peerInfo,
+            initialMetrics: dev.syncedDevice?.hardwareMetrics
+        )
+    }
+
+    public func handleIncomingOpenURL(_ url: URL) {
+        guard url.isFileURL else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let fm = FileManager.default
+        let stagingDir = fm.temporaryDirectory
+            .appendingPathComponent("RemoteDesk-QuickSend", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+
+        do {
+            try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+            let rawName = url.lastPathComponent.isEmpty ? "shared-file.bin" : url.lastPathComponent
+            let cleanName = (try? FileTransferPathHelper.sanitizeFileName(rawName)) ?? "shared-file.bin"
+            let stagedURL = stagingDir.appendingPathComponent(cleanName)
+            try fm.copyItem(at: url, to: stagedURL)
+            let attrs = try fm.attributesOfItem(atPath: stagedURL.path)
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+
+            clearPendingQuickSend()
+            pendingQuickSendFile = IOSPendingQuickSendFile(
+                localFileURL: stagedURL,
+                fileName: cleanName,
+                sizeBytes: size,
+                isTemporaryCopy: true
+            )
+        } catch {
+            showBanner("读取传入文件失败：\(error.localizedDescription)", tone: .danger)
+        }
+    }
+
+    public func clearPendingQuickSend() {
+        if let existing = pendingQuickSendFile, existing.isTemporaryCopy {
+            try? FileManager.default.removeItem(at: existing.localFileURL.deletingLastPathComponent())
+        }
+        pendingQuickSendFile = nil
+    }
+
+    public func quickSendFile(
+        _ pending: IOSPendingQuickSendFile,
+        to dev: UnifiedDeviceItem,
+        securityPin: String?,
+        progress: @escaping @Sendable (LiteConsoleTransferProgress) -> Void
+    ) async -> (ok: Bool, needsPin: Bool, message: String) {
+        guard let authKey = settings.account?.meshConfig?.agentAuthKey, !authKey.isEmpty else {
+            return (false, false, "请先登录同账号云同步以获取节点 HMAC 认证密钥。")
+        }
+
+        guard let route = await resolveRouteForDevice(dev) else {
+            return (false, false, lastRouteFailureReason ?? "无法连接到目标电脑「\(dev.displayName)」。")
+        }
+
+        var peerInfo = route.peerInfo
+        if peerInfo == nil {
+            let infoRes = await peerClient.getInfo(
+                targetHost: route.targetHost,
+                agentPort: route.agentPort,
+                agentAuthKey: authKey,
+                timeoutOverride: 5.0
+            )
+            peerInfo = infoRes.info
+        }
+
+        // Legacy v2.3 host fallback: single-request upload
+        if peerInfo?.supportsLiteConsole == nil || peerInfo?.supportsLiteConsole == false {
+            let legacyRes = await peerClient.uploadFile(
+                targetHost: route.targetHost,
+                agentPort: route.agentPort,
+                agentAuthKey: authKey,
+                localFileURL: pending.localFileURL
+            ) { pct in
+                let bytes = Int64(Double(pending.sizeBytes) * (pct / 100.0))
+                progress(LiteConsoleTransferProgress(bytesTransferred: bytes, totalBytes: pending.sizeBytes))
+            }
+            if legacyRes.ok {
+                return (true, false, "已发送至「\(dev.displayName)」：\(legacyRes.savedPath ?? pending.fileName)")
+            }
+            return (false, false, legacyRes.message ?? "发送文件失败。")
+        }
+
+        let pinRequired = peerInfo?.consolePinRequired ?? peerInfo?.securityPinRequired ?? false
+        var consoleToken: String? = nil
+
+        if pinRequired {
+            guard let pin = securityPin, !pin.isEmpty else {
+                return (false, true, "目标电脑启用了独立安全密码，请输入密码后继续快传。")
+            }
+            let authRes = await peerClient.authenticateConsole(
+                targetHost: route.targetHost,
+                agentPort: route.agentPort,
+                agentAuthKey: authKey,
+                securityPin: pin,
+                controllerDeviceKey: localDeviceKey,
+                controllerDeviceName: localDisplayName
+            )
+            guard authRes.ok else {
+                return (false, true, authRes.message ?? "独立安全密码验证失败。")
+            }
+            consoleToken = authRes.token
+        }
+
+        let creds = AgentConsoleCredentials(
+            consoleToken: consoleToken,
+            controllerDeviceKey: localDeviceKey
+        )
+        let commitRes = await peerClient.uploadFileChunked(
+            targetHost: route.targetHost,
+            agentPort: route.agentPort,
+            agentAuthKey: authKey,
+            localFileURL: pending.localFileURL,
+            destinationDir: nil,
+            fileNameOverride: pending.fileName,
+            credentials: creds,
+            progress: progress
+        )
+        if commitRes.ok {
+            return (true, false, "已快传至「\(dev.displayName)」：\(commitRes.savedPath ?? pending.fileName)")
+        }
+        let errCode = commitRes.errorCode ?? commitRes.error
+        if errCode == LiteConsoleErrorCodes.consolePinRequired || errCode == LiteConsoleErrorCodes.consoleTokenInvalid {
+            return (false, true, commitRes.message ?? "需要独立安全密码。")
+        }
+        return (false, false, commitRes.message ?? "分片快传失败。")
     }
 }

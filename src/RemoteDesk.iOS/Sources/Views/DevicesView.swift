@@ -81,6 +81,11 @@ public struct DevicesView: View {
                 .environmentObject(vm)
                 .environment(\.palette, palette)
         }
+        .sheet(item: $vm.activeLiteConsoleTarget) { target in
+            LiteConsoleSheetView(target: target)
+                .environment(\.palette, palette)
+                .environment(\.layoutMetrics, metrics)
+        }
         .alert(
             "确认移除设备",
             isPresented: Binding(
@@ -207,6 +212,22 @@ public struct DevicesView: View {
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.warning)
                     }
+
+                    if item.isOnline, let m = item.syncedDevice?.hardwareMetrics, m.hasDisplayableMetrics {
+                        HStack(spacing: 6) {
+                            if let cpu = m.cpuPercent {
+                                RDStatusBadge(String(format: "CPU %.0f%%", cpu), tone: cpu >= 85 ? .warning : .accent)
+                            }
+                            if let mem = m.memoryPercent {
+                                RDStatusBadge(String(format: "RAM %.0f%%", mem), tone: mem >= 85 ? .warning : .ready)
+                            }
+                            if let gpu = m.gpuPercent {
+                                RDStatusBadge(String(format: "GPU %.0f%%", gpu), tone: .purple)
+                            } else if let temp = m.gpuTempC {
+                                RDStatusBadge(String(format: "GPU %.0f°C", temp), tone: .purple)
+                            }
+                        }
+                    }
                 }
 
                 Spacer(minLength: 4)
@@ -235,12 +256,17 @@ public struct DevicesView: View {
                     .disabled(vm.isConnectingOrPairing || item.isBusy)
 
                     Button {
-                        Task { await vm.pairDevice(item) }
+                        Task { await vm.openLiteConsole(for: item) }
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "link.badge.plus")
-                                .imageScale(.small)
-                            Text("配对")
+                        HStack(spacing: 4) {
+                            if vm.isOpeningLiteConsole {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "terminal")
+                                    .imageScale(.small)
+                            }
+                            Text("控制台")
                                 .lineLimit(1)
                         }
                         .font(.subheadline.weight(.medium))
@@ -248,9 +274,22 @@ public struct DevicesView: View {
                     .rdGlassButton()
                     .controlSize(.regular)
                     .fixedSize(horizontal: true, vertical: false)
-                    .disabled(vm.isConnectingOrPairing)
+                    .disabled(vm.isOpeningLiteConsole || !item.isOnline)
 
                     Menu {
+                        Button {
+                            Task { await vm.openLiteConsole(for: item) }
+                        } label: {
+                            Label("轻控制台与仪表盘", systemImage: "terminal")
+                        }
+                        .disabled(!item.isOnline)
+
+                        Button {
+                            Task { await vm.pairDevice(item) }
+                        } label: {
+                            Label("配对设备", systemImage: "link.badge.plus")
+                        }
+
                         Button {
                             vm.beginRenameDevice(item)
                         } label: {

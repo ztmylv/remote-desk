@@ -1,0 +1,414 @@
+import XCTest
+import CryptoKit
+@testable import RemoteDeskCore
+
+final class LiteConsoleTests: XCTestCase {
+    private var tempDir: URL!
+
+    override func setUpWithError() throws {
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RemoteDeskLiteConsoleTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    // MARK: - 1. hardwareMetrics JSON Backward Compatibility
+
+    func testHardwareMetricsSyncModelsBackwardCompatibility() throws {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+
+        // Legacy v2.3 device payload omitting hardwareMetrics must decode cleanly with nil.
+        let legacyJson = """
+        {
+          "id": "dev-1",
+          "deviceKey": "dk-legacy",
+          "name": "Office Mac",
+          "hostname": "office-mac",
+          "virtualIpv4": "10.144.0.10",
+          "sunshineReady": true,
+          "sunshinePort": 47989,
+          "agentPort": 47999,
+          "securityPinRequired": false,
+          "lastSeenAtUtc": 1735600000,
+          "isOnline": true
+        }
+        """
+        let legacyDevice = try decoder.decode(SyncedDeviceInfo.self, from: Data(legacyJson.utf8))
+        XCTAssertNil(legacyDevice.hardwareMetrics)
+        XCTAssertEqual(legacyDevice.deviceKey, "dk-legacy")
+
+        // v2.4 payload with full camelCase hardwareMetrics
+        let modernJson = """
+        {
+          "id": "dev-2",
+          "deviceKey": "dk-v24",
+          "name": "Workstation",
+          "hostname": "workstation",
+          "virtualIpv4": "10.144.0.11",
+          "sunshineReady": true,
+          "sunshinePort": 47989,
+          "agentPort": 47999,
+          "securityPinRequired": true,
+          "lastSeenAtUtc": 1735600100,
+          "isOnline": true,
+          "hardwareMetrics": {
+            "cpuPercent": 24.5,
+            "memoryUsedMb": 12480,
+            "memoryTotalMb": 32768,
+            "memoryPercent": 38.1,
+            "gpuPercent": 15.0,
+            "gpuMemoryUsedMb": 2100,
+            "gpuMemoryTotalMb": 12288,
+            "gpuTempC": 49.0,
+            "gpuName": "NVIDIA GeForce RTX 4070",
+            "sampledAtUtc": 1735600099
+          }
+        }
+        """
+        let modernDevice = try decoder.decode(SyncedDeviceInfo.self, from: Data(modernJson.utf8))
+        XCTAssertEqual(modernDevice.hardwareMetrics?.cpuPercent, 24.5)
+        XCTAssertEqual(modernDevice.hardwareMetrics?.memoryUsedMb, 12480)
+        XCTAssertEqual(modernDevice.hardwareMetrics?.memoryTotalMb, 32768)
+        XCTAssertEqual(modernDevice.hardwareMetrics?.gpuTempC, 49.0)
+        XCTAssertEqual(modernDevice.hardwareMetrics?.gpuName, "NVIDIA GeForce RTX 4070")
+        XCTAssertTrue(modernDevice.hardwareMetrics?.hasDisplayableMetrics == true)
+
+        // SyncHealthResponse supportsHardwareMetrics optional compatibility
+        let healthJson = #"{"ok":true,"version":"1.2.0","registrationMode":"invite","supportsControllerNodes":true,"supportsHardwareMetrics":true}"#
+        let health = try decoder.decode(SyncHealthResponse.self, from: Data(healthJson.utf8))
+        XCTAssertEqual(health.supportsHardwareMetrics, true)
+
+        // Round-trip SyncCheckinRequest with hardwareMetrics
+        let req = SyncCheckinRequest(
+            deviceKey: "dk-mac",
+            name: "MacBook Pro",
+            hostname: "mbp",
+            sunshineReady: true,
+            hardwareMetrics: HardwareMetricsSnapshot(cpuPercent: 18.2, memoryUsedMb: 8192, memoryTotalMb: 16384, memoryPercent: 50.0)
+        )
+        let encoded = try encoder.encode(req)
+        let decoded = try decoder.decode(SyncCheckinRequest.self, from: encoded)
+        XCTAssertEqual(decoded, req)
+
+        // Sanitization clamps extreme numbers and strips control chars
+        let dirty = HardwareMetricsSnapshot(
+            cpuPercent: 150.45,
+            memoryUsedMb: -5,
+            memoryTotalMb: 16384,
+            memoryPercent: -10.0,
+            gpuTempC: 999.0,
+            gpuName: "Apple\u{0007} M3\nMax"
+        )
+        let clean = LiteConsolePolicy.sanitizeHardwareMetrics(dirty)
+        XCTAssertEqual(clean?.cpuPercent, 100.0)
+        XCTAssertNil(clean?.memoryUsedMb)
+        XCTAssertEqual(clean?.memoryPercent, 0.0)
+        XCTAssertEqual(clean?.gpuTempC, 200.0)
+        XCTAssertEqual(clean?.gpuName, "Apple M3Max")
+    }
+
+    // MARK: - 2. LiteConsolePolicy Whitelist, Defaults, Thumbnail Gate & Range Parsing
+
+    func testLiteConsolePolicyWhitelistAndDefaults() throws {
+        // Terminal MUST default to false; files/processes/thumbnail default to true.
+        XCTAssertTrue(LiteConsolePolicy.defaultFilesEnabled)
+        XCTAssertTrue(LiteConsolePolicy.defaultProcessesEnabled)
+        XCTAssertFalse(LiteConsolePolicy.defaultTerminalEnabled)
+        XCTAssertTrue(LiteConsolePolicy.defaultLiveThumbnailEnabled)
+        XCTAssertEqual(LiteConsolePolicy.defaultChunkSizeBytes, 4 * 1024 * 1024)
+
+        // AppSettings & AgentConfigDocument missing Phase 2 keys decode with terminal OFF.
+        let legacySettings = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertTrue(legacySettings.liteConsoleFilesEnabled)
+        XCTAssertTrue(legacySettings.liteConsoleProcessesEnabled)
+        XCTAssertFalse(legacySettings.liteConsoleTerminalEnabled)
+        XCTAssertTrue(legacySettings.liveThumbnailEnabled)
+
+        let legacyAgentDoc = try JSONDecoder().decode(AgentConfigDocument.self, from: Data("{}".utf8))
+        XCTAssertTrue(legacyAgentDoc.liteConsoleFilesEnabled)
+        XCTAssertTrue(legacyAgentDoc.liteConsoleProcessesEnabled)
+        XCTAssertFalse(legacyAgentDoc.liteConsoleTerminalEnabled)
+        XCTAssertTrue(legacyAgentDoc.liveThumbnailEnabled)
+
+        // Protected process whitelist across all 3 desktop OSes + RemoteDesk/engines
+        XCTAssertTrue(LiteConsolePolicy.isProtectedProcess(name: "RemoteDesk.exe", pid: 4000))
+        XCTAssertTrue(LiteConsolePolicy.isProtectedProcess(name: "/usr/local/bin/sunshine", pid: 4001))
+        XCTAssertTrue(LiteConsolePolicy.isProtectedProcess(name: "easytier-core", pid: 4002))
+        XCTAssertTrue(LiteConsolePolicy.isProtectedProcess(name: "C:\\Windows\\System32\\lsass.exe", pid: 880))
+        XCTAssertTrue(LiteConsolePolicy.isProtectedProcess(name: "systemd", pid: 500))
+        XCTAssertTrue(LiteConsolePolicy.isProtectedProcess(name: "WindowServer", pid: 220))
+        XCTAssertTrue(LiteConsolePolicy.isProtectedProcess(name: "loginwindow", pid: 310))
+        XCTAssertTrue(LiteConsolePolicy.isProtectedProcess(name: "python", pid: 4))
+        XCTAssertTrue(LiteConsolePolicy.isProtectedProcess(name: "python", pid: 9999, selfPid: 9999))
+
+        XCTAssertFalse(LiteConsolePolicy.isProtectedProcess(name: "python3", pid: 14520, selfPid: 9999))
+        XCTAssertFalse(LiteConsolePolicy.isProtectedProcess(name: "node.exe", pid: 20480, selfPid: 9999))
+
+        // Privacy & Lock thumbnail gate
+        let gDisabled = LiteConsolePolicy.evaluateThumbnailGate(
+            liveThumbnailEnabled: false, privacyScreenActive: false, desktopLocked: false, hasInteractiveUserSession: true
+        )
+        XCTAssertFalse(gDisabled.allowed)
+        XCTAssertEqual(gDisabled.blockedReason, ThumbnailBlockedReasons.disabled)
+
+        let gPrivacy = LiteConsolePolicy.evaluateThumbnailGate(
+            liveThumbnailEnabled: true, privacyScreenActive: true, desktopLocked: false, hasInteractiveUserSession: true
+        )
+        XCTAssertFalse(gPrivacy.allowed)
+        XCTAssertEqual(gPrivacy.blockedReason, ThumbnailBlockedReasons.privacyActive)
+
+        let gLocked = LiteConsolePolicy.evaluateThumbnailGate(
+            liveThumbnailEnabled: true, privacyScreenActive: false, desktopLocked: true, hasInteractiveUserSession: true
+        )
+        XCTAssertFalse(gLocked.allowed)
+        XCTAssertEqual(gLocked.blockedReason, ThumbnailBlockedReasons.desktopLocked)
+
+        let gNoSession = LiteConsolePolicy.evaluateThumbnailGate(
+            liveThumbnailEnabled: true, privacyScreenActive: false, desktopLocked: false, hasInteractiveUserSession: false
+        )
+        XCTAssertFalse(gNoSession.allowed)
+        XCTAssertEqual(gNoSession.blockedReason, ThumbnailBlockedReasons.noUserSession)
+
+        let gAllowed = LiteConsolePolicy.evaluateThumbnailGate(
+            liveThumbnailEnabled: true, privacyScreenActive: false, desktopLocked: false, hasInteractiveUserSession: true
+        )
+        XCTAssertTrue(gAllowed.allowed)
+
+        // Path traversal rejection
+        XCTAssertFalse(LiteConsolePolicy.validateRequestedPath("/Users/alice/../etc/passwd").ok)
+        XCTAssertFalse(LiteConsolePolicy.validateRequestedPath("C:\\Users\\..\u{0000}").ok)
+        XCTAssertTrue(LiteConsolePolicy.validateRequestedPath("/Users/alice/Downloads").ok)
+
+        // HTTP Range parsing
+        XCTAssertEqual(LiteConsolePolicy.parseHttpRange("bytes=0-99", totalBytes: 1000), HttpByteRange(start: 0, end: 99))
+        XCTAssertEqual(LiteConsolePolicy.parseHttpRange("bytes=500-", totalBytes: 1000), HttpByteRange(start: 500, end: 999))
+        XCTAssertEqual(LiteConsolePolicy.parseHttpRange("bytes=-200", totalBytes: 1000), HttpByteRange(start: 800, end: 999))
+        XCTAssertNil(LiteConsolePolicy.parseHttpRange("bytes=1000-1200", totalBytes: 1000))
+        XCTAssertNil(LiteConsolePolicy.parseHttpRange("bytes=0-10, 20-30", totalBytes: 1000))
+    }
+
+    // MARK: - 3. ConsoleAuthManager Token Lifecycle
+
+    func testConsoleAuthManagerLifecycle() throws {
+        let lock = NSLock()
+        var currentNow: Int64 = 1_735_600_000
+        let auth = ConsoleAuthManager(tokenTtlSeconds: 600) {
+            lock.withLock { currentNow }
+        }
+
+        // No PIN configured: immediate allow without token
+        let noPinAuth = auth.authenticate(
+            securityPinRequired: false,
+            securityPinSalt: nil,
+            securityPinHash: nil,
+            request: AgentConsoleAuthRequestDto(controllerDeviceKey: "ctrl-1")
+        )
+        XCTAssertEqual(noPinAuth.statusCode, 200)
+        XCTAssertTrue(noPinAuth.response.ok)
+        XCTAssertFalse(noPinAuth.response.pinRequired)
+        XCTAssertTrue(auth.validate(securityPinRequired: false, currentSecurityPinHash: nil, providedToken: nil, controllerDeviceKey: nil).allowed)
+
+        // With Security PIN configured
+        let (salt, hash) = try SecurityPinHasher.hashPin("987654")
+
+        // Missing PIN -> 401 CONSOLE_PIN_REQUIRED
+        let missingPin = auth.authenticate(
+            securityPinRequired: true,
+            securityPinSalt: salt,
+            securityPinHash: hash,
+            request: AgentConsoleAuthRequestDto(securityPin: "", controllerDeviceKey: "ctrl-1")
+        )
+        XCTAssertEqual(missingPin.statusCode, 401)
+        XCTAssertEqual(missingPin.response.errorCode, LiteConsoleErrorCodes.consolePinRequired)
+
+        // Wrong PIN -> 401 INVALID_SECURITY_PIN
+        let wrongPin = auth.authenticate(
+            securityPinRequired: true,
+            securityPinSalt: salt,
+            securityPinHash: hash,
+            request: AgentConsoleAuthRequestDto(securityPin: "111111", controllerDeviceKey: "ctrl-1")
+        )
+        XCTAssertEqual(wrongPin.statusCode, 401)
+        XCTAssertEqual(wrongPin.response.errorCode, LiteConsoleErrorCodes.invalidSecurityPin)
+
+        // Correct PIN -> 200 + device-bound token
+        let okAuth = auth.authenticate(
+            securityPinRequired: true,
+            securityPinSalt: salt,
+            securityPinHash: hash,
+            request: AgentConsoleAuthRequestDto(securityPin: "987654", controllerDeviceKey: "ctrl-1", controllerDeviceName: "iPhone")
+        )
+        XCTAssertEqual(okAuth.statusCode, 200)
+        XCTAssertTrue(okAuth.response.ok)
+        let token = try XCTUnwrap(okAuth.response.token)
+        XCTAssertEqual(token.count, 64)
+
+        // Valid for matching device
+        XCTAssertTrue(auth.validate(securityPinRequired: true, currentSecurityPinHash: hash, providedToken: token, controllerDeviceKey: "ctrl-1").allowed)
+
+        // Rejected for different device
+        let mismatch = auth.validate(securityPinRequired: true, currentSecurityPinHash: hash, providedToken: token, controllerDeviceKey: "ctrl-other")
+        XCTAssertFalse(mismatch.allowed)
+        XCTAssertEqual(mismatch.errorCode, LiteConsoleErrorCodes.consoleTokenInvalid)
+
+        // Sliding renewal at +500s
+        lock.withLock { currentNow += 500 }
+        XCTAssertTrue(auth.validate(securityPinRequired: true, currentSecurityPinHash: hash, providedToken: token, controllerDeviceKey: "ctrl-1").allowed)
+
+        // Still valid at +900s (because sliding renewed at +500s -> expires at +1100s)
+        lock.withLock { currentNow += 400 }
+        XCTAssertTrue(auth.validate(securityPinRequired: true, currentSecurityPinHash: hash, providedToken: token, controllerDeviceKey: "ctrl-1").allowed)
+
+        // Rotating host PIN hash invalidates token immediately
+        let rotated = auth.validate(securityPinRequired: true, currentSecurityPinHash: "rotated-hash", providedToken: token, controllerDeviceKey: "ctrl-1")
+        XCTAssertFalse(rotated.allowed)
+        XCTAssertEqual(rotated.errorCode, LiteConsoleErrorCodes.consoleTokenInvalid)
+    }
+
+    // MARK: - 4. ChunkedUploadManager Resumable SHA-256 Verification
+
+    func testChunkedUploadManagerResumableAndSha256() throws {
+        let stagingDir = tempDir.appendingPathComponent("staging", isDirectory: true)
+        let manager = ChunkedUploadManager(stagingRootURL: stagingDir)
+
+        // 600 KiB payload split across 3 chunks of 256 KiB (256 KiB + 256 KiB + 88 KiB)
+        let chunkSize = LiteConsolePolicy.minChunkSizeBytes // 256 KiB
+        let totalSize = chunkSize * 2 + 88 * 1024
+        var payload = Data(count: totalSize)
+        for i in 0..<totalSize {
+            payload[i] = UInt8((i * 31 + 17) & 0xFF)
+        }
+        let expectedSha = CryptoHexHelpers.sha256Hex(payload)
+
+        let initReq = AgentChunkedUploadInitRequestDto(
+            destinationDir: "/Users/alice/Downloads",
+            fileName: "sample.bin",
+            totalBytes: Int64(totalSize),
+            sha256: expectedSha,
+            chunkSize: chunkSize,
+            overwrite: false
+        )
+
+        let firstInit = manager.initUpload(request: initReq)
+        XCTAssertEqual(firstInit.statusCode, 200)
+        XCTAssertTrue(firstInit.response.ok)
+        let uploadId = try XCTUnwrap(firstInit.response.uploadId)
+        XCTAssertEqual(firstInit.response.totalChunks, 3)
+        XCTAssertEqual(firstInit.response.receivedChunkIndices, [])
+
+        // Upload chunk 0 with valid per-chunk SHA-256
+        let chunk0 = payload.subdata(in: 0..<chunkSize)
+        let chunk0Sha = CryptoHexHelpers.sha256Hex(chunk0)
+        let w0 = manager.writeChunk(uploadId: uploadId, index: 0, data: chunk0, expectedChunkSha256: chunk0Sha)
+        XCTAssertTrue(w0.ok)
+        XCTAssertEqual(w0.statusCode, 200)
+
+        // Reject chunk 1 with corrupted SHA-256 header
+        let chunk1 = payload.subdata(in: chunkSize..<(chunkSize * 2))
+        let badW1 = manager.writeChunk(
+            uploadId: uploadId,
+            index: 1,
+            data: chunk1,
+            expectedChunkSha256: String(repeating: "0", count: 64)
+        )
+        XCTAssertFalse(badW1.ok)
+        XCTAssertEqual(badW1.errorCode, LiteConsoleErrorCodes.chunkChecksumMismatch)
+
+        // Re-init after interruption returns same uploadId with chunk 0 already received!
+        let resumeInit = manager.initUpload(request: initReq)
+        XCTAssertEqual(resumeInit.response.uploadId, uploadId)
+        XCTAssertEqual(resumeInit.response.receivedChunkIndices, [0])
+
+        // Commit before all chunks exist -> 409 UPLOAD_INCOMPLETE
+        let incomplete = manager.assembleAndVerify(uploadId: uploadId)
+        XCTAssertFalse(incomplete.ok)
+        XCTAssertEqual(incomplete.statusCode, 409)
+        XCTAssertEqual(incomplete.errorCode, LiteConsoleErrorCodes.uploadIncomplete)
+
+        // Upload remaining chunks 1 & 2
+        let w1 = manager.writeChunk(uploadId: uploadId, index: 1, data: chunk1, expectedChunkSha256: CryptoHexHelpers.sha256Hex(chunk1))
+        XCTAssertTrue(w1.ok)
+        let chunk2 = payload.subdata(in: (chunkSize * 2)..<totalSize)
+        let w2 = manager.writeChunk(uploadId: uploadId, index: 2, data: chunk2, expectedChunkSha256: CryptoHexHelpers.sha256Hex(chunk2))
+        XCTAssertTrue(w2.ok)
+
+        // Assemble & full-file SHA-256 verification succeeds
+        let assembled = manager.assembleAndVerify(uploadId: uploadId)
+        XCTAssertTrue(assembled.ok)
+        let assembledURL = try XCTUnwrap(assembled.assembledFileURL)
+        let assembledData = try Data(contentsOf: assembledURL)
+        XCTAssertEqual(assembledData, payload)
+
+        manager.cleanupUpload(uploadId: uploadId)
+        XCTAssertNil(manager.getSessionMeta(uploadId: uploadId))
+    }
+
+    // MARK: - 5. AgentWebSocketFrame RFC 6455 Roundtrip
+
+    func testAgentWebSocketFrameRoundtrip() throws {
+        // RFC 6455 Section 4.2.2 canonical accept key vector
+        XCTAssertEqual(
+            AgentWebSocketFrame.computeAcceptKey("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        )
+
+        // Upgrade header validation
+        let validHeaders = [
+            "upgrade": "websocket",
+            "connection": "Upgrade",
+            "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+            "sec-websocket-version": "13",
+        ]
+        XCTAssertEqual(AgentWebSocketFrame.validateUpgradeHeaders(validHeaders), "dGhlIHNhbXBsZSBub25jZQ==")
+        XCTAssertNil(AgentWebSocketFrame.validateUpgradeHeaders(["upgrade": "websocket"]))
+
+        // Helper to read sequentially from an in-memory Data buffer
+        func readFrom(_ data: Data, requireMasked: Bool) throws -> AgentWebSocketMessage? {
+            var offset = 0
+            return try AgentWebSocketFrame.readMessage(
+                readExact: { count in
+                    guard offset + count <= data.count else { return nil }
+                    let slice = data.subdata(in: offset..<(offset + count))
+                    offset += count
+                    return slice
+                },
+                requireMasked: requireMasked
+            )
+        }
+
+        // 1. Masked client text frame (short payload)
+        let clientText = #"{"type":"input","data":"git status\r"}"#
+        let maskedFrame = AgentWebSocketFrame.buildTextFrame(clientText, mask: true)
+        let decodedClient = try readFrom(maskedFrame, requireMasked: true)
+        XCTAssertEqual(decodedClient?.opcode, .text)
+        XCTAssertEqual(String(data: decodedClient?.payload ?? Data(), encoding: .utf8), clientText)
+
+        // 2. Unmasked client frame must throw when requireMasked == true
+        let unmaskedFrame = AgentWebSocketFrame.buildTextFrame(clientText, mask: false)
+        XCTAssertThrowsError(try readFrom(unmaskedFrame, requireMasked: true))
+
+        // 3. Extended 126-byte length (> 125 bytes) server frame roundtrip
+        let largeOutput = String(repeating: "RemoteDesk-PTY-Output-0123456789\n", count: 40)
+        let largeFrame = AgentWebSocketFrame.buildTextFrame(largeOutput, mask: false)
+        let decodedLarge = try readFrom(largeFrame, requireMasked: false)
+        XCTAssertEqual(decodedLarge?.opcode, .text)
+        XCTAssertEqual(String(data: decodedLarge?.payload ?? Data(), encoding: .utf8), largeOutput)
+
+        // 4. Fragmented message reassembly
+        var fragmented = Data()
+        fragmented.append(AgentWebSocketFrame.buildFrame(opcode: .text, payload: Data("Hello, ".utf8), mask: true, fin: false))
+        fragmented.append(AgentWebSocketFrame.buildFrame(opcode: .continuation, payload: Data("LiteConsole!".utf8), mask: true, fin: true))
+        let decodedFrag = try readFrom(fragmented, requireMasked: true)
+        XCTAssertEqual(decodedFrag?.opcode, .text)
+        XCTAssertEqual(String(data: decodedFrag?.payload ?? Data(), encoding: .utf8), "Hello, LiteConsole!")
+
+        // 5. Close frame roundtrip
+        let closeFrame = AgentWebSocketFrame.buildCloseFrame(code: 1000, reason: "done", mask: false)
+        let decodedClose = try readFrom(closeFrame, requireMasked: false)
+        XCTAssertEqual(decodedClose?.opcode, .close)
+    }
+}

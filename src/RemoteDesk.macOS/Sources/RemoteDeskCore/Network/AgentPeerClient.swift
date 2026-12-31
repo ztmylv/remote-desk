@@ -1032,7 +1032,720 @@ public final class AgentPeerClient: @unchecked Sendable {
         }
     }
 
+    // MARK: - Phase 2 Lite Console Endpoints
+
+    public func getMetrics(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        timeoutOverride: TimeInterval? = nil
+    ) async -> AgentMetricsResponseDto {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let req = try buildSignedRequest(
+                method: "GET",
+                baseUrl: baseUrl,
+                path: "/agent/v1/metrics",
+                bodyData: Data(),
+                authKey: agentAuthKey,
+                timeout: timeoutOverride ?? Self.defaultRequestTimeout
+            )
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if statusCode == 404 {
+                return AgentMetricsResponseDto(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.notFound,
+                    error: LiteConsoleErrorCodes.notFound,
+                    message: "目标节点版本较旧，不支持实时硬件指标。"
+                )
+            }
+            if let parsed = try? decoder.decode(AgentMetricsResponseDto.self, from: data) {
+                return parsed
+            }
+            return AgentMetricsResponseDto(
+                ok: false,
+                errorCode: "HTTP_\(statusCode)",
+                error: "HTTP_\(statusCode)",
+                message: extractErrorMessage(from: data, statusCode: statusCode)
+            )
+        } catch {
+            return AgentMetricsResponseDto(
+                ok: false,
+                errorCode: "NETWORK_ERROR",
+                error: "NETWORK_ERROR",
+                message: "获取实时硬件指标失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func getThumbnail(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        maxWidth: Int = LiteConsolePolicy.defaultThumbnailMaxWidth,
+        quality: Int = LiteConsolePolicy.defaultThumbnailQuality,
+        timeoutOverride: TimeInterval? = nil
+    ) async -> AgentThumbnailCaptureResult {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let w = LiteConsolePolicy.normalizeThumbnailMaxWidth(maxWidth)
+            let q = LiteConsolePolicy.normalizeThumbnailQuality(quality)
+            let req = try buildSignedRequest(
+                method: "GET",
+                baseUrl: baseUrl,
+                path: "/agent/v1/preview/thumbnail",
+                query: "maxWidth=\(w)&quality=\(q)",
+                bodyData: Data(),
+                authKey: agentAuthKey,
+                timeout: timeoutOverride ?? Self.defaultRequestTimeout
+            )
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return AgentThumbnailCaptureResult(ok: false, errorCode: "INVALID_RESPONSE", message: "无效的缩略图响应。")
+            }
+            if (200...299).contains(http.statusCode) {
+                let width = Int(http.value(forHTTPHeaderField: LiteConsoleHeaders.thumbnailWidth) ?? "") ?? 0
+                let height = Int(http.value(forHTTPHeaderField: LiteConsoleHeaders.thumbnailHeight) ?? "") ?? 0
+                return AgentThumbnailCaptureResult(ok: true, jpegBytes: data, width: width, height: height)
+            }
+            if http.statusCode == 423 || http.statusCode == 409 {
+                if let blocked = try? decoder.decode(AgentThumbnailBlockedDto.self, from: data) {
+                    return AgentThumbnailCaptureResult(
+                        ok: false,
+                        blockedReason: blocked.blockedReason,
+                        errorCode: blocked.errorCode,
+                        message: blocked.message
+                    )
+                }
+                return AgentThumbnailCaptureResult(
+                    ok: false,
+                    blockedReason: ThumbnailBlockedReasons.privacyActive,
+                    errorCode: LiteConsoleErrorCodes.thumbnailBlocked,
+                    message: "被控端当前拒绝提供桌面缩略图。"
+                )
+            }
+            if http.statusCode == 404 {
+                return AgentThumbnailCaptureResult(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.notFound,
+                    message: "目标节点版本较旧，不支持桌面实时缩略图。"
+                )
+            }
+            return AgentThumbnailCaptureResult(
+                ok: false,
+                errorCode: "HTTP_\(http.statusCode)",
+                message: extractErrorMessage(from: data, statusCode: http.statusCode)
+            )
+        } catch {
+            return AgentThumbnailCaptureResult(
+                ok: false,
+                errorCode: "NETWORK_ERROR",
+                message: "拉取桌面缩略图失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func authenticateConsole(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        securityPin: String?,
+        controllerDeviceKey: String,
+        controllerDeviceName: String? = nil
+    ) async -> AgentConsoleAuthResponseDto {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let payload = AgentConsoleAuthRequestDto(
+                securityPin: securityPin,
+                controllerDeviceKey: controllerDeviceKey,
+                controllerDeviceName: controllerDeviceName
+            )
+            let bodyData = try encoder.encode(payload)
+            let req = try buildSignedRequest(
+                method: "POST",
+                baseUrl: baseUrl,
+                path: "/agent/v1/console/auth",
+                bodyData: bodyData,
+                authKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout
+            )
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if statusCode == 404 {
+                return AgentConsoleAuthResponseDto(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.notFound,
+                    error: LiteConsoleErrorCodes.notFound,
+                    message: "目标节点版本较旧，不支持轻控制台。"
+                )
+            }
+            if let parsed = try? decoder.decode(AgentConsoleAuthResponseDto.self, from: data) {
+                return parsed
+            }
+            return AgentConsoleAuthResponseDto(
+                ok: false,
+                errorCode: "HTTP_\(statusCode)",
+                error: "HTTP_\(statusCode)",
+                message: extractErrorMessage(from: data, statusCode: statusCode)
+            )
+        } catch {
+            return AgentConsoleAuthResponseDto(
+                ok: false,
+                errorCode: "NETWORK_ERROR",
+                error: "NETWORK_ERROR",
+                message: "轻控制台安全认证请求失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func listFiles(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        path: String? = nil,
+        credentials: AgentConsoleCredentials? = nil
+    ) async -> AgentFileListResponseDto {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let query: String?
+            if let path, !path.isEmpty {
+                query = "path=\(Self.percentEncodeQueryValue(path))"
+            } else {
+                query = nil
+            }
+            var req = try buildSignedRequest(
+                method: "GET",
+                baseUrl: baseUrl,
+                path: "/agent/v1/files/list",
+                query: query,
+                bodyData: Data(),
+                authKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout
+            )
+            applyConsoleCredentials(&req, credentials: credentials)
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if statusCode == 404 && (try? decoder.decode(AgentFileListResponseDto.self, from: data)) == nil {
+                return AgentFileListResponseDto(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.notFound,
+                    error: LiteConsoleErrorCodes.notFound,
+                    message: "目标节点版本较旧，不支持远程文件管理。"
+                )
+            }
+            if let parsed = try? decoder.decode(AgentFileListResponseDto.self, from: data) {
+                return parsed
+            }
+            return AgentFileListResponseDto(
+                ok: false,
+                errorCode: "HTTP_\(statusCode)",
+                error: "HTTP_\(statusCode)",
+                message: extractErrorMessage(from: data, statusCode: statusCode)
+            )
+        } catch {
+            return AgentFileListResponseDto(
+                ok: false,
+                errorCode: "NETWORK_ERROR",
+                error: "NETWORK_ERROR",
+                message: "浏览远程目录失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func uploadFileChunked(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        localFileURL: URL,
+        destinationDir: String? = nil,
+        fileNameOverride: String? = nil,
+        chunkSize: Int = LiteConsolePolicy.defaultChunkSizeBytes,
+        overwrite: Bool = false,
+        credentials: AgentConsoleCredentials? = nil,
+        progress: (@Sendable (LiteConsoleTransferProgress) -> Void)? = nil
+    ) async -> AgentChunkedUploadCommitResponseDto {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: localFileURL.path) else {
+            return AgentChunkedUploadCommitResponseDto(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.fileNotFound,
+                error: LiteConsoleErrorCodes.fileNotFound,
+                message: "找不到要上传的本地文件。"
+            )
+        }
+
+        do {
+            let attrs = try fm.attributesOfItem(atPath: localFileURL.path)
+            let totalBytes = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            if totalBytes > LiteConsolePolicy.maxChunkedUploadBytes {
+                return AgentChunkedUploadCommitResponseDto(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.payloadTooLarge,
+                    error: LiteConsoleErrorCodes.payloadTooLarge,
+                    message: "文件大小超过 64 GiB 限制。"
+                )
+            }
+
+            let rawName = (fileNameOverride?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? fileNameOverride!
+                : localFileURL.lastPathComponent
+            let sanitizedLeaf = try FileTransferPathHelper.sanitizeFileName(rawName)
+            let fullSha256 = try computeStreamingSha256(fileURL: localFileURL)
+            let resolvedChunkSize = LiteConsolePolicy.normalizeChunkSize(chunkSize)
+
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let initBody = try encoder.encode(AgentChunkedUploadInitRequestDto(
+                destinationDir: destinationDir,
+                fileName: sanitizedLeaf,
+                totalBytes: totalBytes,
+                sha256: fullSha256,
+                chunkSize: resolvedChunkSize,
+                overwrite: overwrite
+            ))
+            var initReq = try buildSignedRequest(
+                method: "POST",
+                baseUrl: baseUrl,
+                path: "/agent/v1/files/upload/init",
+                bodyData: initBody,
+                authKey: agentAuthKey,
+                timeout: 15.0
+            )
+            applyConsoleCredentials(&initReq, credentials: credentials)
+
+            let (initData, initResp) = try await session.data(for: initReq)
+            let initStatus = (initResp as? HTTPURLResponse)?.statusCode ?? 0
+            guard let initParsed = try? decoder.decode(AgentChunkedUploadInitResponseDto.self, from: initData),
+                  (200...299).contains(initStatus),
+                  initParsed.ok,
+                  let uploadId = initParsed.uploadId else {
+                let parsedErr = try? decoder.decode(AgentChunkedUploadInitResponseDto.self, from: initData)
+                return AgentChunkedUploadCommitResponseDto(
+                    ok: false,
+                    errorCode: parsedErr?.errorCode ?? parsedErr?.error ?? "HTTP_\(initStatus)",
+                    error: parsedErr?.error ?? "HTTP_\(initStatus)",
+                    message: parsedErr?.message ?? extractErrorMessage(from: initData, statusCode: initStatus)
+                )
+            }
+
+            let actualChunkSize = max(LiteConsolePolicy.minChunkSizeBytes, initParsed.chunkSize)
+            let totalChunks = initParsed.totalChunks
+            let receivedSet = Set(initParsed.receivedChunkIndices ?? [])
+
+            var transferredBytes: Int64 = 0
+            for idx in receivedSet where idx >= 0 && idx < totalChunks {
+                let isLast = idx == totalChunks - 1
+                let len = isLast ? (totalBytes - Int64(idx) * Int64(actualChunkSize)) : Int64(actualChunkSize)
+                transferredBytes += max(0, len)
+            }
+            progress?(LiteConsoleTransferProgress(
+                bytesTransferred: transferredBytes,
+                totalBytes: totalBytes,
+                currentChunk: receivedSet.count,
+                totalChunks: totalChunks
+            ))
+
+            if totalChunks > 0 {
+                let handle = try FileHandle(forReadingFrom: localFileURL)
+                defer { try? handle.close() }
+
+                for idx in 0..<totalChunks {
+                    if Task.isCancelled {
+                        return AgentChunkedUploadCommitResponseDto(
+                            ok: false,
+                            errorCode: "CANCELLED",
+                            error: "CANCELLED",
+                            message: "上传已取消（保留已传分片，下次可断点续传）。"
+                        )
+                    }
+                    if receivedSet.contains(idx) { continue }
+
+                    let offset = UInt64(idx) * UInt64(actualChunkSize)
+                    let expectedLen = Int(min(Int64(actualChunkSize), totalBytes - Int64(offset)))
+                    try handle.seek(toOffset: offset)
+                    let chunkData = try handle.read(upToCount: expectedLen) ?? Data()
+                    let chunkSha = CryptoHexHelpers.sha256Hex(chunkData)
+
+                    let ts = Int64(Date().timeIntervalSince1970)
+                    let nonce = CryptoHexHelpers.toLowerHex(CryptoHexHelpers.randomBytes(12))
+                    let path = "/agent/v1/files/upload/chunk"
+                    let sig = AgentHmacAuth.computeSignatureFromBodyHash(
+                        authKey: agentAuthKey,
+                        method: "PUT",
+                        path: path,
+                        timestamp: ts,
+                        nonce: nonce,
+                        bodySha256Hex: chunkSha
+                    )
+
+                    let query = "uploadId=\(Self.percentEncodeQueryValue(uploadId))&index=\(idx)"
+                    guard let url = URL(string: "\(baseUrl)\(path)?\(query)") else {
+                        throw RemoteDeskError.validationError("无效的分片上传 URL。")
+                    }
+
+                    var putReq = URLRequest(url: url, timeoutInterval: Self.defaultUploadTimeout)
+                    putReq.httpMethod = "PUT"
+                    putReq.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                    putReq.setValue("\(chunkData.count)", forHTTPHeaderField: "Content-Length")
+                    putReq.setValue("\(ts)", forHTTPHeaderField: AgentHmacAuth.headerTimestamp)
+                    putReq.setValue(nonce, forHTTPHeaderField: AgentHmacAuth.headerNonce)
+                    putReq.setValue(sig, forHTTPHeaderField: AgentHmacAuth.headerSignature)
+                    putReq.setValue(chunkSha, forHTTPHeaderField: LiteConsoleHeaders.chunkSha256)
+                    applyConsoleCredentials(&putReq, credentials: credentials)
+
+                    let (chunkRespData, chunkResp) = try await session.upload(for: putReq, from: chunkData)
+                    let chunkStatus = (chunkResp as? HTTPURLResponse)?.statusCode ?? 0
+                    let parsedChunk = try? decoder.decode(AgentChunkedUploadChunkResponseDto.self, from: chunkRespData)
+                    guard (200...299).contains(chunkStatus), parsedChunk?.ok == true else {
+                        return AgentChunkedUploadCommitResponseDto(
+                            ok: false,
+                            errorCode: parsedChunk?.errorCode ?? parsedChunk?.error ?? "HTTP_\(chunkStatus)",
+                            error: parsedChunk?.error ?? "HTTP_\(chunkStatus)",
+                            message: parsedChunk?.message ?? extractErrorMessage(from: chunkRespData, statusCode: chunkStatus)
+                        )
+                    }
+
+                    transferredBytes += Int64(chunkData.count)
+                    progress?(LiteConsoleTransferProgress(
+                        bytesTransferred: transferredBytes,
+                        totalBytes: totalBytes,
+                        currentChunk: idx + 1,
+                        totalChunks: totalChunks
+                    ))
+                }
+            }
+
+            let commitBody = try encoder.encode(AgentChunkedUploadCommitRequestDto(uploadId: uploadId))
+            var commitReq = try buildSignedRequest(
+                method: "POST",
+                baseUrl: baseUrl,
+                path: "/agent/v1/files/upload/commit",
+                bodyData: commitBody,
+                authKey: agentAuthKey,
+                timeout: Self.defaultUploadTimeout
+            )
+            applyConsoleCredentials(&commitReq, credentials: credentials)
+
+            let (commitData, commitResp) = try await session.data(for: commitReq)
+            let commitStatus = (commitResp as? HTTPURLResponse)?.statusCode ?? 0
+            if let parsed = try? decoder.decode(AgentChunkedUploadCommitResponseDto.self, from: commitData) {
+                return parsed
+            }
+            return AgentChunkedUploadCommitResponseDto(
+                ok: false,
+                errorCode: "HTTP_\(commitStatus)",
+                error: "HTTP_\(commitStatus)",
+                message: extractErrorMessage(from: commitData, statusCode: commitStatus)
+            )
+        } catch is CancellationError {
+            return AgentChunkedUploadCommitResponseDto(
+                ok: false,
+                errorCode: "CANCELLED",
+                error: "CANCELLED",
+                message: "上传已取消。"
+            )
+        } catch {
+            return AgentChunkedUploadCommitResponseDto(
+                ok: false,
+                errorCode: "UPLOAD_FAILED",
+                error: "UPLOAD_FAILED",
+                message: "分片上传失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func downloadFile(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        remotePath: String,
+        destinationURL: URL,
+        credentials: AgentConsoleCredentials? = nil,
+        progress: (@Sendable (LiteConsoleTransferProgress) -> Void)? = nil
+    ) async -> (ok: Bool, savedURL: URL?, sizeBytes: Int64, errorCode: String?, message: String?) {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let fm = FileManager.default
+            try fm.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+            let partURL = URL(fileURLWithPath: destinationURL.path + ".rdpart")
+            var existingBytes: Int64 = 0
+            if fm.fileExists(atPath: partURL.path),
+               let attrs = try? fm.attributesOfItem(atPath: partURL.path),
+               let size = (attrs[.size] as? NSNumber)?.int64Value, size > 0 {
+                existingBytes = size
+            }
+
+            let query = "path=\(Self.percentEncodeQueryValue(remotePath))"
+            var req = try buildSignedRequest(
+                method: "GET",
+                baseUrl: baseUrl,
+                path: "/agent/v1/files/download",
+                query: query,
+                bodyData: Data(),
+                authKey: agentAuthKey,
+                timeout: Self.defaultUploadTimeout
+            )
+            applyConsoleCredentials(&req, credentials: credentials)
+            if existingBytes > 0 {
+                req.setValue("bytes=\(existingBytes)-", forHTTPHeaderField: "Range")
+            }
+
+            let (asyncBytes, resp) = try await session.bytes(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return (false, nil, 0, "INVALID_RESPONSE", "无效的下载响应。")
+            }
+
+            if http.statusCode == 416 && existingBytes > 0 {
+                // Stale partial file larger than remote file; clear and restart cleanly.
+                try? fm.removeItem(at: partURL)
+                return await downloadFile(
+                    targetHost: targetHost,
+                    agentPort: agentPort,
+                    agentAuthKey: agentAuthKey,
+                    remotePath: remotePath,
+                    destinationURL: destinationURL,
+                    credentials: credentials,
+                    progress: progress
+                )
+            }
+
+            guard http.statusCode == 200 || http.statusCode == 206 else {
+                var errData = Data()
+                for try await byte in asyncBytes {
+                    errData.append(byte)
+                    if errData.count >= 4096 { break }
+                }
+                let parsedErr = try? decoder.decode(AgentLiteConsoleErrorDto.self, from: errData)
+                return (
+                    false,
+                    nil,
+                    0,
+                    parsedErr?.errorCode ?? "HTTP_\(http.statusCode)",
+                    parsedErr?.message ?? extractErrorMessage(from: errData, statusCode: http.statusCode)
+                )
+            }
+
+            let isPartial = http.statusCode == 206 && existingBytes > 0
+            let headerFileSize = Int64(http.value(forHTTPHeaderField: LiteConsoleHeaders.fileSize) ?? "") ?? 0
+            let contentLength = Int64(http.value(forHTTPHeaderField: "Content-Length") ?? "") ?? 0
+            let totalBytes = headerFileSize > 0 ? headerFileSize : (isPartial ? existingBytes + contentLength : contentLength)
+
+            if !isPartial {
+                try? fm.removeItem(at: partURL)
+                fm.createFile(atPath: partURL.path, contents: nil)
+                existingBytes = 0
+            } else if !fm.fileExists(atPath: partURL.path) {
+                fm.createFile(atPath: partURL.path, contents: nil)
+                existingBytes = 0
+            }
+
+            let handle = try FileHandle(forWritingTo: partURL)
+            defer { try? handle.close() }
+            if isPartial {
+                _ = try handle.seekToEnd()
+            }
+
+            var received = existingBytes
+            var buffer = Data()
+            buffer.reserveCapacity(64 * 1024)
+            var lastProgressEmit = Date()
+
+            progress?(LiteConsoleTransferProgress(bytesTransferred: received, totalBytes: totalBytes))
+
+            for try await byte in asyncBytes {
+                if Task.isCancelled {
+                    if !buffer.isEmpty {
+                        try? handle.write(contentsOf: buffer)
+                    }
+                    return (false, nil, received, "CANCELLED", "下载已暂停（支持断点续传）。")
+                }
+                buffer.append(byte)
+                if buffer.count >= 64 * 1024 {
+                    try handle.write(contentsOf: buffer)
+                    received += Int64(buffer.count)
+                    buffer.removeAll(keepingCapacity: true)
+                    let now = Date()
+                    if now.timeIntervalSince(lastProgressEmit) >= 0.1 {
+                        lastProgressEmit = now
+                        progress?(LiteConsoleTransferProgress(bytesTransferred: received, totalBytes: totalBytes))
+                    }
+                }
+            }
+
+            if !buffer.isEmpty {
+                try handle.write(contentsOf: buffer)
+                received += Int64(buffer.count)
+                buffer.removeAll(keepingCapacity: false)
+            }
+            try handle.close()
+
+            if fm.fileExists(atPath: destinationURL.path) {
+                _ = try fm.replaceItemAt(destinationURL, withItemAt: partURL)
+            } else {
+                try fm.moveItem(at: partURL, to: destinationURL)
+            }
+
+            progress?(LiteConsoleTransferProgress(bytesTransferred: received, totalBytes: max(totalBytes, received)))
+            return (true, destinationURL, received, nil, "文件下载完成。")
+        } catch is CancellationError {
+            return (false, nil, 0, "CANCELLED", "下载已暂停。")
+        } catch {
+            return (false, nil, 0, "DOWNLOAD_FAILED", "下载文件失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func listProcesses(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        credentials: AgentConsoleCredentials? = nil
+    ) async -> AgentProcessListResponseDto {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            var req = try buildSignedRequest(
+                method: "GET",
+                baseUrl: baseUrl,
+                path: "/agent/v1/processes",
+                bodyData: Data(),
+                authKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout
+            )
+            applyConsoleCredentials(&req, credentials: credentials)
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let parsed = try? decoder.decode(AgentProcessListResponseDto.self, from: data) {
+                return parsed
+            }
+            return AgentProcessListResponseDto(
+                ok: false,
+                errorCode: statusCode == 404 ? LiteConsoleErrorCodes.notFound : "HTTP_\(statusCode)",
+                error: statusCode == 404 ? LiteConsoleErrorCodes.notFound : "HTTP_\(statusCode)",
+                message: extractErrorMessage(from: data, statusCode: statusCode)
+            )
+        } catch {
+            return AgentProcessListResponseDto(
+                ok: false,
+                errorCode: "NETWORK_ERROR",
+                error: "NETWORK_ERROR",
+                message: "获取进程列表失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func killProcess(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        pid: Int,
+        force: Bool = false,
+        credentials: AgentConsoleCredentials? = nil
+    ) async -> AgentProcessKillResponseDto {
+        do {
+            let baseUrl = try buildBaseUrl(targetHost: targetHost, agentPort: agentPort)
+            let bodyData = try encoder.encode(AgentProcessKillRequestDto(pid: pid, force: force))
+            var req = try buildSignedRequest(
+                method: "POST",
+                baseUrl: baseUrl,
+                path: "/agent/v1/processes/kill",
+                bodyData: bodyData,
+                authKey: agentAuthKey,
+                timeout: Self.defaultRequestTimeout
+            )
+            applyConsoleCredentials(&req, credentials: credentials)
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let parsed = try? decoder.decode(AgentProcessKillResponseDto.self, from: data) {
+                return parsed
+            }
+            return AgentProcessKillResponseDto(
+                ok: false,
+                pid: pid,
+                errorCode: "HTTP_\(statusCode)",
+                error: "HTTP_\(statusCode)",
+                message: extractErrorMessage(from: data, statusCode: statusCode)
+            )
+        } catch {
+            return AgentProcessKillResponseDto(
+                ok: false,
+                pid: pid,
+                errorCode: "NETWORK_ERROR",
+                error: "NETWORK_ERROR",
+                message: "终止进程失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func openTerminalWebSocket(
+        targetHost: String,
+        agentPort: Int,
+        agentAuthKey: String,
+        cols: Int = LiteConsolePolicy.defaultTerminalCols,
+        rows: Int = LiteConsolePolicy.defaultTerminalRows,
+        credentials: AgentConsoleCredentials? = nil
+    ) throws -> AgentTerminalWebSocketClient {
+        let formattedHost = try DeviceProfile.formatHostForUri(targetHost)
+        let path = "/agent/v1/terminal/ws"
+        let ts = Int64(Date().timeIntervalSince1970)
+        let nonce = CryptoHexHelpers.toLowerHex(CryptoHexHelpers.randomBytes(12))
+        let emptySha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        let sig = AgentHmacAuth.computeSignatureFromBodyHash(
+            authKey: agentAuthKey,
+            method: "GET",
+            path: path,
+            timestamp: ts,
+            nonce: nonce,
+            bodySha256Hex: emptySha
+        )
+        let (normCols, normRows) = LiteConsolePolicy.normalizeTerminalSize(cols: cols, rows: rows)
+        var queryItems: [String] = [
+            "cols=\(normCols)",
+            "rows=\(normRows)",
+            "ts=\(ts)",
+            "nonce=\(Self.percentEncodeQueryValue(nonce))",
+            "sig=\(sig)",
+        ]
+        if let creds = credentials {
+            if let token = creds.consoleToken, !token.isEmpty {
+                queryItems.append("consoleToken=\(Self.percentEncodeQueryValue(token))")
+            }
+            if !creds.controllerDeviceKey.isEmpty {
+                queryItems.append("deviceKey=\(Self.percentEncodeQueryValue(creds.controllerDeviceKey))")
+            }
+        }
+
+        let wsUrlString = "ws://\(formattedHost):\(agentPort)\(path)?\(queryItems.joined(separator: "&"))"
+        guard let wsUrl = URL(string: wsUrlString) else {
+            throw RemoteDeskError.validationError("无效的微型终端 WebSocket URL。")
+        }
+
+        var req = URLRequest(url: wsUrl, timeoutInterval: 15.0)
+        req.setValue("\(ts)", forHTTPHeaderField: AgentHmacAuth.headerTimestamp)
+        req.setValue(nonce, forHTTPHeaderField: AgentHmacAuth.headerNonce)
+        req.setValue(sig, forHTTPHeaderField: AgentHmacAuth.headerSignature)
+        applyConsoleCredentials(&req, credentials: credentials)
+
+        let task = sseSession.webSocketTask(with: req)
+        return AgentTerminalWebSocketClient(task: task)
+    }
+
     // MARK: - Helpers
+
+    private func applyConsoleCredentials(_ request: inout URLRequest, credentials: AgentConsoleCredentials?) {
+        guard let credentials else { return }
+        if let token = credentials.consoleToken, !token.isEmpty {
+            request.setValue(token, forHTTPHeaderField: LiteConsoleHeaders.consoleToken)
+        }
+        if !credentials.controllerDeviceKey.isEmpty {
+            request.setValue(credentials.controllerDeviceKey, forHTTPHeaderField: LiteConsoleHeaders.deviceKey)
+        }
+    }
+
+    private static func percentEncodeQueryValue(_ raw: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "+&=%#?/")
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+    }
 
     private struct EmptyBody: Encodable {}
 
@@ -1081,6 +1794,7 @@ public final class AgentPeerClient: @unchecked Sendable {
         method: String,
         baseUrl: String,
         path: String,
+        query: String? = nil,
         bodyData: Data,
         authKey: String,
         timeout: TimeInterval
@@ -1096,8 +1810,9 @@ public final class AgentPeerClient: @unchecked Sendable {
             body: bodyData
         )
 
-        guard let url = URL(string: baseUrl + path) else {
-            throw RemoteDeskError.validationError("无效的节点接口 URL：\(baseUrl + path)")
+        let fullUrlStr = (query?.isEmpty == false) ? "\(baseUrl)\(path)?\(query!)" : "\(baseUrl)\(path)"
+        guard let url = URL(string: fullUrlStr) else {
+            throw RemoteDeskError.validationError("无效的节点接口 URL：\(fullUrlStr)")
         }
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
@@ -1129,5 +1844,110 @@ public final class AgentPeerClient: @unchecked Sendable {
             hasher.update(data: chunk)
         }
         return CryptoHexHelpers.toLowerHex(Data(hasher.finalize()))
+    }
+}
+
+/// WebSocket mini-terminal client backed by `URLSessionWebSocketTask` (macOS 13+ / iOS 16+).
+public final class AgentTerminalWebSocketClient: @unchecked Sendable {
+    private let task: URLSessionWebSocketTask
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+    private let lock = NSLock()
+    private var isClosed = false
+    private var receiveTask: Task<Void, Never>?
+
+    public let messages: AsyncStream<AgentTerminalMessageDto>
+    private let continuation: AsyncStream<AgentTerminalMessageDto>.Continuation
+
+    public init(task: URLSessionWebSocketTask) {
+        self.task = task
+        var cont: AsyncStream<AgentTerminalMessageDto>.Continuation!
+        self.messages = AsyncStream<AgentTerminalMessageDto>(bufferingPolicy: .bufferingNewest(256)) { c in
+            cont = c
+        }
+        self.continuation = cont
+    }
+
+    deinit {
+        close()
+    }
+
+    public func connect() {
+        task.resume()
+        receiveTask = Task.detached { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                do {
+                    let wsMsg = try await self.task.receive()
+                    switch wsMsg {
+                    case .string(let text):
+                        if let data = text.data(using: .utf8),
+                           let dto = try? self.decoder.decode(AgentTerminalMessageDto.self, from: data) {
+                            self.continuation.yield(dto)
+                            if dto.type == TerminalMessageTypes.exit {
+                                self.continuation.finish()
+                                return
+                            }
+                        }
+                    case .data(let data):
+                        if let dto = try? self.decoder.decode(AgentTerminalMessageDto.self, from: data) {
+                            self.continuation.yield(dto)
+                        }
+                    @unknown default:
+                        break
+                    }
+                } catch {
+                    let closedAlready = self.lock.withLock { self.isClosed }
+                    if !closedAlready {
+                        self.continuation.yield(AgentTerminalMessageDto(
+                            type: TerminalMessageTypes.error,
+                            code: "WS_DISCONNECTED",
+                            message: error.localizedDescription
+                        ))
+                    }
+                    self.continuation.finish()
+                    return
+                }
+            }
+            self.continuation.finish()
+        }
+    }
+
+    public func sendInput(_ data: String) async {
+        await send(AgentTerminalMessageDto(type: TerminalMessageTypes.input, data: data))
+    }
+
+    public func resize(cols: Int, rows: Int) async {
+        let (c, r) = LiteConsolePolicy.normalizeTerminalSize(cols: cols, rows: rows)
+        await send(AgentTerminalMessageDto(type: TerminalMessageTypes.resize, cols: c, rows: r))
+    }
+
+    public func sendSignal(_ signal: String) async {
+        await send(AgentTerminalMessageDto(type: TerminalMessageTypes.signal, signal: signal))
+    }
+
+    public func sendCloseAndDisconnect() async {
+        await send(AgentTerminalMessageDto(type: TerminalMessageTypes.close))
+        close()
+    }
+
+    public func close() {
+        let shouldClose: Bool = lock.withLock {
+            if isClosed { return false }
+            isClosed = true
+            return true
+        }
+        guard shouldClose else { return }
+        receiveTask?.cancel()
+        task.cancel(with: .normalClosure, reason: nil)
+        continuation.finish()
+    }
+
+    private func send(_ msg: AgentTerminalMessageDto) async {
+        guard let data = try? encoder.encode(msg),
+              let text = String(data: data, encoding: .utf8) else {
+            return
+        }
+        try? await task.send(.string(text))
     }
 }

@@ -114,6 +114,7 @@ public struct SyncedDeviceInfo: Codable, Equatable, Sendable, Identifiable {
     public var controlledByDeviceName: String?
     public var controllingTargetDeviceKey: String?
     public var controllingTargetDeviceName: String?
+    public var hardwareMetrics: HardwareMetricsSnapshot?
 
     public var isControllableDevice: Bool {
         DeviceIdentityHelper.isControllableDevice(self)
@@ -141,7 +142,8 @@ public struct SyncedDeviceInfo: Codable, Equatable, Sendable, Identifiable {
         controlledByDeviceKey: String? = nil,
         controlledByDeviceName: String? = nil,
         controllingTargetDeviceKey: String? = nil,
-        controllingTargetDeviceName: String? = nil
+        controllingTargetDeviceName: String? = nil,
+        hardwareMetrics: HardwareMetricsSnapshot? = nil
     ) {
         self.id = id
         self.deviceKey = deviceKey
@@ -165,6 +167,7 @@ public struct SyncedDeviceInfo: Codable, Equatable, Sendable, Identifiable {
         self.controlledByDeviceName = controlledByDeviceName
         self.controllingTargetDeviceKey = controllingTargetDeviceKey
         self.controllingTargetDeviceName = controllingTargetDeviceName
+        self.hardwareMetrics = hardwareMetrics
     }
 
     enum CodingKeys: String, CodingKey {
@@ -173,6 +176,7 @@ public struct SyncedDeviceInfo: Codable, Equatable, Sendable, Identifiable {
         case gpuEncoder, osVersion, controllable, deviceRole, lastSeenAtUtc, isOnline
         case remoteControlState, controlledByDeviceKey, controlledByDeviceName
         case controllingTargetDeviceKey, controllingTargetDeviceName
+        case hardwareMetrics
     }
 
     public init(from decoder: Decoder) throws {
@@ -199,6 +203,7 @@ public struct SyncedDeviceInfo: Codable, Equatable, Sendable, Identifiable {
         self.controlledByDeviceName = try c.decodeIfPresent(String.self, forKey: .controlledByDeviceName)
         self.controllingTargetDeviceKey = try c.decodeIfPresent(String.self, forKey: .controllingTargetDeviceKey)
         self.controllingTargetDeviceName = try c.decodeIfPresent(String.self, forKey: .controllingTargetDeviceName)
+        self.hardwareMetrics = try c.decodeIfPresent(HardwareMetricsSnapshot.self, forKey: .hardwareMetrics)
     }
 }
 
@@ -207,12 +212,20 @@ public struct SyncHealthResponse: Codable, Equatable, Sendable {
     public var version: String
     public var registrationMode: String
     public var supportsControllerNodes: Bool?
+    public var supportsHardwareMetrics: Bool?
 
-    public init(ok: Bool, version: String, registrationMode: String, supportsControllerNodes: Bool? = nil) {
+    public init(
+        ok: Bool,
+        version: String,
+        registrationMode: String,
+        supportsControllerNodes: Bool? = nil,
+        supportsHardwareMetrics: Bool? = nil
+    ) {
         self.ok = ok
         self.version = version
         self.registrationMode = registrationMode
         self.supportsControllerNodes = supportsControllerNodes
+        self.supportsHardwareMetrics = supportsHardwareMetrics
     }
 }
 
@@ -256,6 +269,7 @@ public struct SyncCheckinRequest: Codable, Equatable, Sendable {
     public var osVersion: String?
     public var controllable: Bool?
     public var deviceRole: String?
+    public var hardwareMetrics: HardwareMetricsSnapshot?
 
     public init(
         deviceKey: String,
@@ -270,7 +284,8 @@ public struct SyncCheckinRequest: Codable, Equatable, Sendable {
         gpuEncoder: String? = nil,
         osVersion: String? = nil,
         controllable: Bool? = nil,
-        deviceRole: String? = nil
+        deviceRole: String? = nil,
+        hardwareMetrics: HardwareMetricsSnapshot? = nil
     ) {
         self.deviceKey = deviceKey
         self.name = name
@@ -285,6 +300,7 @@ public struct SyncCheckinRequest: Codable, Equatable, Sendable {
         self.osVersion = osVersion
         self.controllable = controllable
         self.deviceRole = deviceRole
+        self.hardwareMetrics = hardwareMetrics
     }
 }
 

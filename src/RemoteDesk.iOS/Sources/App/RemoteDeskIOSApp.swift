@@ -12,6 +12,9 @@ public struct RemoteDeskIOSApp: App {
         WindowGroup {
             MainTabView()
                 .environmentObject(vm)
+                .onOpenURL { url in
+                    vm.handleIncomingOpenURL(url)
+                }
                 .task {
                     await vm.handleInitialSceneReady()
                 }

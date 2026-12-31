@@ -133,6 +133,12 @@ public struct MainTabView: View {
                 .environment(\.palette, palette)
                 .environment(\.layoutMetrics, metrics)
         }
+        .sheet(item: $vm.pendingQuickSendFile) { pending in
+            QuickSendSheetView(pendingFile: pending)
+                .environmentObject(vm)
+                .environment(\.palette, palette)
+                .environment(\.layoutMetrics, metrics)
+        }
     }
 
     // MARK: - iPhone Native Liquid Glass TabView

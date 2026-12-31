@@ -30,6 +30,8 @@ REQUIRED_FRAMEWORKS = [
     "Security",
     "CryptoKit",
     "Photos",
+    "PhotosUI",
+    "UniformTypeIdentifiers",
     "SystemConfiguration",
 ]
 

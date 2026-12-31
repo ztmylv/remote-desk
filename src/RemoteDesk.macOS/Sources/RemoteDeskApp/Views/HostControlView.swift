@@ -14,6 +14,7 @@ public struct HostControlView: View {
                 daemonServiceCard
                 hostSunshineCard
                 privacyBackgroundCard
+                liteConsoleSettingsCard
                 securityPinAndQuickPairCard
                 localNetworkAndGpuCard
             }
@@ -625,6 +626,94 @@ public struct HostControlView: View {
             .rdSubtleCard()
         }
         .rdCard()
+    }
+
+    // MARK: - Phase 2 Lite Console Host Toggles
+
+    private var liteConsoleSettingsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("轻控制台与实时仪表盘权限（v2.4）")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(palette.ink)
+                    Text("控制同账号手机/电脑免开串流直连本机 TCP 47999 时可执行的操作范围")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.muted)
+                }
+                Spacer()
+                RDStatusBadge("最小权限边界", tone: .accent)
+            }
+
+            VStack(spacing: 8) {
+                liteConsoleToggleRow(
+                    title: "远程文件管理与断点续传",
+                    subtitle: "允许浏览当前登录用户目录、4 MiB 分片上传及 Range 断点下载",
+                    badgeText: nil,
+                    isOn: Binding(
+                        get: { vm.liteConsoleFilesEnabled },
+                        set: { val in Task { await vm.updateLiteConsoleToggles(files: val) } }
+                    )
+                )
+                liteConsoleToggleRow(
+                    title: "远程进程管理（含核心进程白名单保护）",
+                    subtitle: "允许查看进程列表并安全终止非系统/非远控核心进程",
+                    badgeText: nil,
+                    isOn: Binding(
+                        get: { vm.liteConsoleProcessesEnabled },
+                        set: { val in Task { await vm.updateLiteConsoleToggles(processes: val) } }
+                    )
+                )
+                liteConsoleToggleRow(
+                    title: "防窥门控桌面实时缩略图",
+                    subtitle: "轻控制台打开时每 2 秒低分辨率预览；防窥或锁屏期间自动强制拒绝（423）",
+                    badgeText: nil,
+                    isOn: Binding(
+                        get: { vm.liveThumbnailEnabled },
+                        set: { val in Task { await vm.updateLiteConsoleToggles(liveThumbnail: val) } }
+                    )
+                )
+                liteConsoleToggleRow(
+                    title: "微型交互终端 (WebSocket PTY)",
+                    subtitle: "在登录桌面用户上下文中提供交互式 Shell；建议仅按需开启",
+                    badgeText: "默认关闭",
+                    isOn: Binding(
+                        get: { vm.liteConsoleTerminalEnabled },
+                        set: { val in Task { await vm.updateLiteConsoleToggles(terminal: val) } }
+                    )
+                )
+            }
+        }
+        .rdCard()
+    }
+
+    @ViewBuilder
+    private func liteConsoleToggleRow(
+        title: String,
+        subtitle: String,
+        badgeText: String?,
+        isOn: Binding<Bool>
+    ) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                    if let badgeText {
+                        RDStatusBadge(badgeText, tone: .warning)
+                    }
+                }
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.muted)
+            }
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+        }
+        .rdSubtleCard()
     }
 
     // MARK: - Local Display Name, LAN IPs & Metal/VideoToolbox GPUs

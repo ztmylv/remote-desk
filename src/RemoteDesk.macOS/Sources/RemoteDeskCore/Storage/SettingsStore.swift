@@ -52,6 +52,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var replayDurationSeconds: Int
     public var replayMaxMemoryMb: Int
     public var screenshotCopyToClipboard: Bool
+    public var liteConsoleFilesEnabled: Bool
+    public var liteConsoleProcessesEnabled: Bool
+    public var liteConsoleTerminalEnabled: Bool
+    public var liveThumbnailEnabled: Bool
 
     enum CodingKeys: String, CodingKey {
         case devices
@@ -79,6 +83,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case replayDurationSeconds
         case replayMaxMemoryMb
         case screenshotCopyToClipboard
+        case liteConsoleFilesEnabled
+        case liteConsoleProcessesEnabled
+        case liteConsoleTerminalEnabled
+        case liveThumbnailEnabled
     }
 
     public init(
@@ -106,7 +114,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         replayBufferEnabled: Bool = false,
         replayDurationSeconds: Int = AppSettings.defaultReplayDurationSeconds,
         replayMaxMemoryMb: Int = AppSettings.defaultReplayMaxMemoryMb,
-        screenshotCopyToClipboard: Bool = true
+        screenshotCopyToClipboard: Bool = true,
+        liteConsoleFilesEnabled: Bool = LiteConsolePolicy.defaultFilesEnabled,
+        liteConsoleProcessesEnabled: Bool = LiteConsolePolicy.defaultProcessesEnabled,
+        liteConsoleTerminalEnabled: Bool = LiteConsolePolicy.defaultTerminalEnabled,
+        liveThumbnailEnabled: Bool = LiteConsolePolicy.defaultLiveThumbnailEnabled
     ) {
         self.devices = devices
         self.sunshinePath = sunshinePath
@@ -134,6 +146,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.replayDurationSeconds = Self.normalizeReplayDurationSeconds(replayDurationSeconds)
         self.replayMaxMemoryMb = Self.normalizeReplayMaxMemoryMb(replayMaxMemoryMb)
         self.screenshotCopyToClipboard = screenshotCopyToClipboard
+        self.liteConsoleFilesEnabled = liteConsoleFilesEnabled
+        self.liteConsoleProcessesEnabled = liteConsoleProcessesEnabled
+        self.liteConsoleTerminalEnabled = liteConsoleTerminalEnabled
+        self.liveThumbnailEnabled = liveThumbnailEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -167,6 +183,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         let rawReplayMaxMem = try c.decodeIfPresent(Int.self, forKey: .replayMaxMemoryMb)
         self.replayMaxMemoryMb = Self.normalizeReplayMaxMemoryMb(rawReplayMaxMem)
         self.screenshotCopyToClipboard = try c.decodeIfPresent(Bool.self, forKey: .screenshotCopyToClipboard) ?? true
+        self.liteConsoleFilesEnabled = try c.decodeIfPresent(Bool.self, forKey: .liteConsoleFilesEnabled) ?? LiteConsolePolicy.defaultFilesEnabled
+        self.liteConsoleProcessesEnabled = try c.decodeIfPresent(Bool.self, forKey: .liteConsoleProcessesEnabled) ?? LiteConsolePolicy.defaultProcessesEnabled
+        self.liteConsoleTerminalEnabled = try c.decodeIfPresent(Bool.self, forKey: .liteConsoleTerminalEnabled) ?? LiteConsolePolicy.defaultTerminalEnabled
+        self.liveThumbnailEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveThumbnailEnabled) ?? LiteConsolePolicy.defaultLiveThumbnailEnabled
     }
 }
 
@@ -222,6 +242,10 @@ public final class SettingsStore: @unchecked Sendable {
         let replayDurationSeconds: Int?
         let replayMaxMemoryMb: Int?
         let screenshotCopyToClipboard: Bool?
+        let liteConsoleFilesEnabled: Bool?
+        let liteConsoleProcessesEnabled: Bool?
+        let liteConsoleTerminalEnabled: Bool?
+        let liveThumbnailEnabled: Bool?
         let device: StoredDeviceEntry?
     }
 
@@ -323,7 +347,11 @@ public final class SettingsStore: @unchecked Sendable {
             replayBufferEnabled: stored.replayBufferEnabled ?? false,
             replayDurationSeconds: AppSettings.normalizeReplayDurationSeconds(stored.replayDurationSeconds),
             replayMaxMemoryMb: AppSettings.normalizeReplayMaxMemoryMb(stored.replayMaxMemoryMb),
-            screenshotCopyToClipboard: stored.screenshotCopyToClipboard ?? true
+            screenshotCopyToClipboard: stored.screenshotCopyToClipboard ?? true,
+            liteConsoleFilesEnabled: stored.liteConsoleFilesEnabled ?? LiteConsolePolicy.defaultFilesEnabled,
+            liteConsoleProcessesEnabled: stored.liteConsoleProcessesEnabled ?? LiteConsolePolicy.defaultProcessesEnabled,
+            liteConsoleTerminalEnabled: stored.liteConsoleTerminalEnabled ?? LiteConsolePolicy.defaultTerminalEnabled,
+            liveThumbnailEnabled: stored.liveThumbnailEnabled ?? LiteConsolePolicy.defaultLiveThumbnailEnabled
         )
     }
 

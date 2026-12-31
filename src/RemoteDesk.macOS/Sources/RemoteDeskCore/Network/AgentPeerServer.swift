@@ -12,6 +12,10 @@ public struct AgentPeerServerState: Equatable, Sendable {
     public var securityPinSalt: String?
     public var securityPinHash: String?
     public var agentVersion: String?
+    public var liteConsoleFilesEnabled: Bool
+    public var liteConsoleProcessesEnabled: Bool
+    public var liteConsoleTerminalEnabled: Bool
+    public var liveThumbnailEnabled: Bool
 
     public init(
         deviceKey: String,
@@ -22,7 +26,11 @@ public struct AgentPeerServerState: Equatable, Sendable {
         securityPinRequired: Bool = false,
         securityPinSalt: String? = nil,
         securityPinHash: String? = nil,
-        agentVersion: String? = AgentIpcConstants.agentVersion
+        agentVersion: String? = AgentIpcConstants.agentVersion,
+        liteConsoleFilesEnabled: Bool = LiteConsolePolicy.defaultFilesEnabled,
+        liteConsoleProcessesEnabled: Bool = LiteConsolePolicy.defaultProcessesEnabled,
+        liteConsoleTerminalEnabled: Bool = LiteConsolePolicy.defaultTerminalEnabled,
+        liveThumbnailEnabled: Bool = LiteConsolePolicy.defaultLiveThumbnailEnabled
     ) {
         self.deviceKey = deviceKey
         self.hostname = hostname
@@ -33,6 +41,10 @@ public struct AgentPeerServerState: Equatable, Sendable {
         self.securityPinSalt = securityPinSalt
         self.securityPinHash = securityPinHash
         self.agentVersion = agentVersion
+        self.liteConsoleFilesEnabled = liteConsoleFilesEnabled
+        self.liteConsoleProcessesEnabled = liteConsoleProcessesEnabled
+        self.liteConsoleTerminalEnabled = liteConsoleTerminalEnabled
+        self.liveThumbnailEnabled = liveThumbnailEnabled
     }
 }
 
@@ -53,6 +65,7 @@ public struct AgentPeerFeatureHandlers: Sendable {
     public var setPrivacySecurity: (@Sendable (PrivacySecurityUpdateRequestDto) async -> PrivacySecurityResultDto)?
     public var executePowerAction: (@Sendable (String) async -> AgentPowerResultDto)?
     public var onSessionEnded: (@Sendable (String) async -> Void)?
+    public var liteConsoleBackend: (any AgentLiteConsoleBackendProtocol)?
 
     public init(
         getClipboard: (@Sendable () async -> AgentClipboardDto)? = nil,
@@ -70,7 +83,8 @@ public struct AgentPeerFeatureHandlers: Sendable {
         getPrivacySecurity: (@Sendable () async -> PrivacySecuritySettingsDto)? = nil,
         setPrivacySecurity: (@Sendable (PrivacySecurityUpdateRequestDto) async -> PrivacySecurityResultDto)? = nil,
         executePowerAction: (@Sendable (String) async -> AgentPowerResultDto)? = nil,
-        onSessionEnded: (@Sendable (String) async -> Void)? = nil
+        onSessionEnded: (@Sendable (String) async -> Void)? = nil,
+        liteConsoleBackend: (any AgentLiteConsoleBackendProtocol)? = nil
     ) {
         self.getClipboard = getClipboard
         self.setClipboard = setClipboard
@@ -88,6 +102,7 @@ public struct AgentPeerFeatureHandlers: Sendable {
         self.setPrivacySecurity = setPrivacySecurity
         self.executePowerAction = executePowerAction
         self.onSessionEnded = onSessionEnded
+        self.liteConsoleBackend = liteConsoleBackend
     }
 }
 
@@ -102,6 +117,8 @@ public final class AgentPeerServer: @unchecked Sendable {
     private static let maxUploadBytes: Int64 = 200 * 1024 * 1024
     private static let maxEventSubscribers = 16
     private static let eventSubscriberQueueCapacity = 64
+    private static let maxTerminalSessions = 4
+    private static let emptyBodySha256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
     private struct EventSubscriberEntry: Sendable {
         let id: UUID
@@ -113,6 +130,8 @@ public final class AgentPeerServer: @unchecked Sendable {
     private let submitPinCallback: AgentSubmitPinHandler
     private let featureHandlers: AgentPeerFeatureHandlers
     public let sessionTracker: PeerSessionLeaseTracker
+    public let consoleAuth: ConsoleAuthManager
+    public let chunkedUploadManager: ChunkedUploadManager
     private let hmacAuth = AgentHmacAuth()
 
     private let stateLock = NSLock()
@@ -121,6 +140,7 @@ public final class AgentPeerServer: @unchecked Sendable {
     private var isRunning = false
     private var eventSubscribers: [UUID: EventSubscriberEntry] = [:]
     private var eventSequence: Int64 = 0
+    private var activeTerminalSessions: Int = 0
     private var _eventHeartbeatInterval: TimeInterval = 15.0
     private let acceptQueue = DispatchQueue(label: "com.remotedesk.agentpeerserver.accept", qos: .userInitiated)
 
@@ -197,12 +217,16 @@ public final class AgentPeerServer: @unchecked Sendable {
         getState: @escaping @Sendable () -> AgentPeerServerState,
         submitPinCallback: @escaping AgentSubmitPinHandler,
         featureHandlers: AgentPeerFeatureHandlers = AgentPeerFeatureHandlers(),
-        sessionTracker: PeerSessionLeaseTracker = PeerSessionLeaseTracker()
+        sessionTracker: PeerSessionLeaseTracker = PeerSessionLeaseTracker(),
+        consoleAuth: ConsoleAuthManager = ConsoleAuthManager(),
+        chunkedUploadManager: ChunkedUploadManager = ChunkedUploadManager()
     ) {
         self.getState = getState
         self.submitPinCallback = submitPinCallback
         self.featureHandlers = featureHandlers
         self.sessionTracker = sessionTracker
+        self.consoleAuth = consoleAuth
+        self.chunkedUploadManager = chunkedUploadManager
     }
 
     deinit {
@@ -380,10 +404,13 @@ public final class AgentPeerServer: @unchecked Sendable {
         let method = String(parts[0]).uppercased()
         let rawTarget = String(parts[1])
         let path: String
+        let queryParams: [String: String]
         if let qIdx = rawTarget.firstIndex(of: "?") {
             path = String(rawTarget[..<qIdx])
+            queryParams = Self.parseQueryParams(String(rawTarget[rawTarget.index(after: qIdx)...]))
         } else {
             path = rawTarget
+            queryParams = [:]
         }
 
         var headers: [String: String] = [:]
@@ -406,8 +433,32 @@ public final class AgentPeerServer: @unchecked Sendable {
             return
         }
 
+        if method == "GET" && path == "/agent/v1/terminal/ws" {
+            await handleTerminalWebSocket(
+                fd: fd,
+                reader: reader,
+                headers: headers,
+                queryParams: queryParams,
+                authKey: authKey,
+                state: state
+            )
+            return
+        }
+
         if method == "POST" && path == "/agent/v1/files/upload" {
             await handleFileUpload(fd: fd, reader: reader, headers: headers, authKey: authKey, path: path)
+            return
+        }
+
+        if method == "PUT" && path == "/agent/v1/files/upload/chunk" {
+            await handleChunkedUploadChunk(
+                fd: fd,
+                reader: reader,
+                headers: headers,
+                queryParams: queryParams,
+                authKey: authKey,
+                state: state
+            )
             return
         }
 
@@ -447,7 +498,7 @@ public final class AgentPeerServer: @unchecked Sendable {
 
         let decoder = JSONDecoder()
 
-        if method == "GET" && path == "/agent/v1/info" {
+        if method == "GET" && (path == "/agent/v1/info" || path == "/agent/v1/status") {
             let snap = sessionTracker.getSnapshot()
             let info = AgentPeerInfoDto(
                 deviceKey: state.deviceKey,
@@ -458,7 +509,13 @@ public final class AgentPeerServer: @unchecked Sendable {
                 agentVersion: state.agentVersion ?? AgentIpcConstants.agentVersion,
                 isBeingControlled: snap.isBeingControlled,
                 isControllingOther: snap.isControllingOther,
-                controlledByName: snap.controlledByName
+                controlledByName: snap.controlledByName,
+                supportsLiteConsole: true,
+                liteConsoleFilesEnabled: state.liteConsoleFilesEnabled,
+                liteConsoleProcessesEnabled: state.liteConsoleProcessesEnabled,
+                liteConsoleTerminalEnabled: state.liteConsoleTerminalEnabled,
+                liveThumbnailEnabled: state.liveThumbnailEnabled,
+                consolePinRequired: state.securityPinRequired
             )
             writeJsonResponse(fd: fd, status: 200, reason: "OK", payload: info)
             return
@@ -797,6 +854,315 @@ public final class AgentPeerServer: @unchecked Sendable {
             }
             let res = await handler(action)
             writeJsonResponse(fd: fd, status: res.ok ? 200 : 500, reason: res.ok ? "OK" : "Internal Server Error", payload: res)
+            return
+        }
+
+        // MARK: - Phase 2 Lite Console Routes
+
+        if method == "POST" && path == "/agent/v1/console/auth" {
+            let req = try? decoder.decode(AgentConsoleAuthRequestDto.self, from: body)
+            let (status, resp) = consoleAuth.authenticate(
+                securityPinRequired: state.securityPinRequired,
+                securityPinSalt: state.securityPinSalt,
+                securityPinHash: state.securityPinHash,
+                request: req
+            )
+            writeJsonResponse(fd: fd, status: status, reason: Self.httpReason(for: status), payload: resp)
+            return
+        }
+
+        if method == "GET" && path == "/agent/v1/metrics" {
+            guard let backend = featureHandlers.liteConsoleBackend else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: AgentMetricsResponseDto(
+                        ok: false,
+                        errorCode: LiteConsoleErrorCodes.notImplemented,
+                        error: LiteConsoleErrorCodes.notImplemented,
+                        message: "当前节点未实现实时硬件指标采集。"
+                    )
+                )
+                return
+            }
+            var res = await backend.getMetrics()
+            if res.ok {
+                res.metrics = LiteConsolePolicy.sanitizeHardwareMetrics(res.metrics)
+                writeJsonResponse(fd: fd, status: 200, reason: "OK", payload: res)
+            } else {
+                let code = Self.statusCodeForLiteConsoleError(res.errorCode ?? res.error, fallback: 500)
+                writeJsonResponse(fd: fd, status: code, reason: Self.httpReason(for: code), payload: res)
+            }
+            return
+        }
+
+        if method == "GET" && path == "/agent/v1/preview/thumbnail" {
+            if !state.liveThumbnailEnabled {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 423,
+                    reason: "Locked",
+                    payload: AgentThumbnailBlockedDto(
+                        blockedReason: ThumbnailBlockedReasons.disabled,
+                        message: "被控端已关闭桌面实时缩略图。"
+                    )
+                )
+                return
+            }
+            guard let backend = featureHandlers.liteConsoleBackend else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: AgentLiteConsoleErrorDto(
+                        errorCode: LiteConsoleErrorCodes.notImplemented,
+                        message: "当前节点未实现桌面实时缩略图。"
+                    )
+                )
+                return
+            }
+            let maxWidth = LiteConsolePolicy.normalizeThumbnailMaxWidth(queryParams["maxWidth"].flatMap(Int.init))
+            let quality = LiteConsolePolicy.normalizeThumbnailQuality(queryParams["quality"].flatMap(Int.init))
+            let result = await backend.captureThumbnail(maxWidth: maxWidth, quality: quality)
+            if let reason = result.blockedReason {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 423,
+                    reason: "Locked",
+                    payload: AgentThumbnailBlockedDto(
+                        blockedReason: reason,
+                        message: result.message ?? "当前无法截取桌面实时缩略图。"
+                    )
+                )
+                return
+            }
+            if result.ok, let jpeg = result.jpegBytes, !jpeg.isEmpty {
+                let header = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: image/jpeg\r\n" +
+                    "Cache-Control: no-store\r\n" +
+                    "\(LiteConsoleHeaders.thumbnailWidth): \(result.width)\r\n" +
+                    "\(LiteConsoleHeaders.thumbnailHeight): \(result.height)\r\n" +
+                    "Content-Length: \(jpeg.count)\r\n" +
+                    "Connection: close\r\n\r\n"
+                var full = Data(header.utf8)
+                full.append(jpeg)
+                writeAll(fd: fd, data: full)
+                return
+            }
+            let code = Self.statusCodeForLiteConsoleError(result.errorCode, fallback: 500)
+            writeJsonResponse(
+                fd: fd,
+                status: code,
+                reason: Self.httpReason(for: code),
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: result.errorCode ?? "THUMBNAIL_FAILED",
+                    message: result.message ?? "截取桌面实时缩略图失败。"
+                )
+            )
+            return
+        }
+
+        if method == "GET" && path == "/agent/v1/files/list" {
+            guard enforceLiteConsoleFeature(fd: fd, enabled: state.liteConsoleFilesEnabled, featureName: "远程文件管理") else { return }
+            guard enforceConsoleToken(fd: fd, headers: headers, queryParams: queryParams, state: state) else { return }
+            guard let backend = featureHandlers.liteConsoleBackend else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: AgentFileListResponseDto(
+                        ok: false,
+                        errorCode: LiteConsoleErrorCodes.notImplemented,
+                        error: LiteConsoleErrorCodes.notImplemented,
+                        message: "当前节点未实现远程文件浏览。"
+                    )
+                )
+                return
+            }
+            let pathCheck = LiteConsolePolicy.validateRequestedPath(queryParams["path"])
+            guard pathCheck.ok else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 400,
+                    reason: "Bad Request",
+                    payload: AgentFileListResponseDto(
+                        ok: false,
+                        errorCode: LiteConsoleErrorCodes.invalidPath,
+                        error: LiteConsoleErrorCodes.invalidPath,
+                        message: pathCheck.error ?? "目录路径无效。"
+                    )
+                )
+                return
+            }
+            let res = await backend.listFiles(path: pathCheck.normalizedPath)
+            let code = res.ok ? 200 : Self.statusCodeForLiteConsoleError(res.errorCode ?? res.error, fallback: 500)
+            writeJsonResponse(fd: fd, status: code, reason: Self.httpReason(for: code), payload: res)
+            return
+        }
+
+        if method == "POST" && path == "/agent/v1/files/upload/init" {
+            guard enforceLiteConsoleFeature(fd: fd, enabled: state.liteConsoleFilesEnabled, featureName: "远程文件管理") else { return }
+            guard enforceConsoleToken(fd: fd, headers: headers, queryParams: queryParams, state: state) else { return }
+            let req = try? decoder.decode(AgentChunkedUploadInitRequestDto.self, from: body)
+            let defaultDir: String
+            if let resolver = featureHandlers.resolveUploadDirectory {
+                defaultDir = await resolver().path
+            } else {
+                defaultDir = AgentIpcConstants.getDefaultDownloadsReceiveDirectory().path
+            }
+            let (status, resp) = chunkedUploadManager.initUpload(request: req, defaultDestinationDir: defaultDir)
+            writeJsonResponse(fd: fd, status: status, reason: Self.httpReason(for: status), payload: resp)
+            return
+        }
+
+        if method == "POST" && path == "/agent/v1/files/upload/commit" {
+            guard enforceLiteConsoleFeature(fd: fd, enabled: state.liteConsoleFilesEnabled, featureName: "远程文件管理") else { return }
+            guard enforceConsoleToken(fd: fd, headers: headers, queryParams: queryParams, state: state) else { return }
+            guard let req = try? decoder.decode(AgentChunkedUploadCommitRequestDto.self, from: body),
+                  !req.uploadId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 400,
+                    reason: "Bad Request",
+                    payload: AgentChunkedUploadCommitResponseDto(
+                        ok: false,
+                        errorCode: LiteConsoleErrorCodes.invalidRequest,
+                        error: LiteConsoleErrorCodes.invalidRequest,
+                        message: "缺少有效的 uploadId。"
+                    )
+                )
+                return
+            }
+            guard let backend = featureHandlers.liteConsoleBackend else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: AgentChunkedUploadCommitResponseDto(
+                        ok: false,
+                        errorCode: LiteConsoleErrorCodes.notImplemented,
+                        error: LiteConsoleErrorCodes.notImplemented,
+                        message: "当前节点未实现分片文件落盘。"
+                    )
+                )
+                return
+            }
+            let assembly = chunkedUploadManager.assembleAndVerify(uploadId: req.uploadId)
+            guard assembly.ok, let assembledURL = assembly.assembledFileURL, let meta = assembly.meta else {
+                let code = assembly.statusCode
+                writeJsonResponse(
+                    fd: fd,
+                    status: code,
+                    reason: Self.httpReason(for: code),
+                    payload: AgentChunkedUploadCommitResponseDto(
+                        ok: false,
+                        errorCode: assembly.errorCode,
+                        error: assembly.errorCode,
+                        message: assembly.message
+                    )
+                )
+                return
+            }
+            let commitRes = await backend.commitUploadedFile(
+                stagedFilePath: assembledURL.path,
+                destinationDir: meta.destinationDir,
+                sanitizedFileName: meta.sanitizedFileName,
+                sha256Hex: meta.sha256,
+                sizeBytes: meta.totalBytes,
+                overwrite: meta.overwrite
+            )
+            if commitRes.ok {
+                chunkedUploadManager.cleanupUpload(uploadId: meta.uploadId)
+                writeJsonResponse(fd: fd, status: 200, reason: "OK", payload: commitRes)
+            } else {
+                try? FileManager.default.removeItem(at: assembledURL)
+                let code = Self.statusCodeForLiteConsoleError(commitRes.errorCode ?? commitRes.error, fallback: 500)
+                writeJsonResponse(fd: fd, status: code, reason: Self.httpReason(for: code), payload: commitRes)
+            }
+            return
+        }
+
+        if method == "GET" && path == "/agent/v1/files/download" {
+            guard enforceLiteConsoleFeature(fd: fd, enabled: state.liteConsoleFilesEnabled, featureName: "远程文件管理") else { return }
+            guard enforceConsoleToken(fd: fd, headers: headers, queryParams: queryParams, state: state) else { return }
+            await handleFileDownload(fd: fd, headers: headers, queryParams: queryParams)
+            return
+        }
+
+        if method == "GET" && path == "/agent/v1/processes" {
+            guard enforceLiteConsoleFeature(fd: fd, enabled: state.liteConsoleProcessesEnabled, featureName: "远程进程管理") else { return }
+            guard enforceConsoleToken(fd: fd, headers: headers, queryParams: queryParams, state: state) else { return }
+            guard let backend = featureHandlers.liteConsoleBackend else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: AgentProcessListResponseDto(
+                        ok: false,
+                        errorCode: LiteConsoleErrorCodes.notImplemented,
+                        error: LiteConsoleErrorCodes.notImplemented,
+                        message: "当前节点未实现远程进程列表。"
+                    )
+                )
+                return
+            }
+            let res = await backend.listProcesses()
+            let code = res.ok ? 200 : Self.statusCodeForLiteConsoleError(res.errorCode ?? res.error, fallback: 500)
+            writeJsonResponse(fd: fd, status: code, reason: Self.httpReason(for: code), payload: res)
+            return
+        }
+
+        if method == "POST" && path == "/agent/v1/processes/kill" {
+            guard enforceLiteConsoleFeature(fd: fd, enabled: state.liteConsoleProcessesEnabled, featureName: "远程进程管理") else { return }
+            guard enforceConsoleToken(fd: fd, headers: headers, queryParams: queryParams, state: state) else { return }
+            guard let req = try? decoder.decode(AgentProcessKillRequestDto.self, from: body) else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 400,
+                    reason: "Bad Request",
+                    payload: AgentProcessKillResponseDto(
+                        ok: false,
+                        errorCode: LiteConsoleErrorCodes.invalidRequest,
+                        error: LiteConsoleErrorCodes.invalidRequest,
+                        message: "终止进程请求参数无效。"
+                    )
+                )
+                return
+            }
+            if LiteConsolePolicy.isProtectedPid(req.pid, selfPid: Int(getpid())) {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 403,
+                    reason: "Forbidden",
+                    payload: AgentProcessKillResponseDto(
+                        ok: false,
+                        pid: req.pid,
+                        errorCode: LiteConsoleErrorCodes.protectedProcess,
+                        error: LiteConsoleErrorCodes.protectedProcess,
+                        message: "禁止终止受保护的系统或远控核心进程（PID \(req.pid)）。"
+                    )
+                )
+                return
+            }
+            guard let backend = featureHandlers.liteConsoleBackend else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 501,
+                    reason: "Not Implemented",
+                    payload: AgentProcessKillResponseDto(
+                        ok: false,
+                        pid: req.pid,
+                        errorCode: LiteConsoleErrorCodes.notImplemented,
+                        error: LiteConsoleErrorCodes.notImplemented,
+                        message: "当前节点未实现远程进程终止。"
+                    )
+                )
+                return
+            }
+            let res = await backend.killProcess(pid: req.pid, force: req.force)
+            let code = res.ok ? 200 : Self.statusCodeForLiteConsoleError(res.errorCode ?? res.error, fallback: 500)
+            writeJsonResponse(fd: fd, status: code, reason: Self.httpReason(for: code), payload: res)
             return
         }
 
@@ -1296,6 +1662,621 @@ public final class AgentPeerServer: @unchecked Sendable {
     private struct ErrorPayload: Encodable {
         let error: String
         let message: String
+    }
+
+    // MARK: - Phase 2 Lite Console Handlers
+
+    private func enforceLiteConsoleFeature(fd: Int32, enabled: Bool, featureName: String) -> Bool {
+        if enabled { return true }
+        writeJsonResponse(
+            fd: fd,
+            status: 403,
+            reason: "Forbidden",
+            payload: AgentLiteConsoleErrorDto(
+                errorCode: LiteConsoleErrorCodes.featureDisabled,
+                message: "被控端已关闭「\(featureName)」开关。"
+            )
+        )
+        return false
+    }
+
+    private func enforceConsoleToken(
+        fd: Int32,
+        headers: [String: String],
+        queryParams: [String: String],
+        state: AgentPeerServerState
+    ) -> Bool {
+        let token = headers[LiteConsoleHeaders.consoleToken.lowercased()] ?? queryParams["consoleToken"]
+        let deviceKey = headers[LiteConsoleHeaders.deviceKey.lowercased()] ?? queryParams["deviceKey"]
+        let check = consoleAuth.validate(
+            securityPinRequired: state.securityPinRequired,
+            currentSecurityPinHash: state.securityPinHash,
+            providedToken: token,
+            controllerDeviceKey: deviceKey
+        )
+        if check.allowed { return true }
+        writeJsonResponse(
+            fd: fd,
+            status: 401,
+            reason: "Unauthorized",
+            payload: AgentLiteConsoleErrorDto(
+                errorCode: check.errorCode ?? LiteConsoleErrorCodes.consoleTokenInvalid,
+                message: check.message ?? "轻控制台安全验证失败。"
+            )
+        )
+        return false
+    }
+
+    private func handleChunkedUploadChunk(
+        fd: Int32,
+        reader: SocketBufferedReader,
+        headers: [String: String],
+        queryParams: [String: String],
+        authKey: String,
+        state: AgentPeerServerState
+    ) async {
+        guard let rawLen = headers["content-length"], let contentLength = Int(rawLen), contentLength >= 0 else {
+            writeJsonResponse(
+                fd: fd,
+                status: 400,
+                reason: "Bad Request",
+                payload: AgentChunkedUploadChunkResponseDto(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.invalidChunk,
+                    error: LiteConsoleErrorCodes.invalidChunk,
+                    message: "缺少有效的 Content-Length 请求头。"
+                )
+            )
+            return
+        }
+
+        if contentLength > LiteConsolePolicy.maxChunkSizeBytes {
+            writeJsonResponse(
+                fd: fd,
+                status: 413,
+                reason: "Payload Too Large",
+                payload: AgentChunkedUploadChunkResponseDto(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.payloadTooLarge,
+                    error: LiteConsoleErrorCodes.payloadTooLarge,
+                    message: "单个分片大小不能超过 4 MiB。"
+                )
+            )
+            return
+        }
+
+        let chunkData: Data
+        if contentLength > 0 {
+            guard let exact = reader.readExact(count: contentLength) else {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 400,
+                    reason: "Bad Request",
+                    payload: AgentChunkedUploadChunkResponseDto(
+                        ok: false,
+                        errorCode: LiteConsoleErrorCodes.invalidChunk,
+                        error: LiteConsoleErrorCodes.invalidChunk,
+                        message: "分片数据读取不完整。"
+                    )
+                )
+                return
+            }
+            chunkData = exact
+        } else {
+            chunkData = Data()
+        }
+
+        guard verifyHeaders(
+            headers: headers,
+            authKey: authKey,
+            method: "PUT",
+            path: "/agent/v1/files/upload/chunk",
+            bodyHashHex: nil,
+            body: chunkData
+        ) else {
+            writeJsonResponse(
+                fd: fd,
+                status: 401,
+                reason: "Unauthorized",
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: LiteConsoleErrorCodes.invalidSignature,
+                    message: "同账号签名校验失败或已过期。"
+                )
+            )
+            return
+        }
+
+        guard enforceLiteConsoleFeature(fd: fd, enabled: state.liteConsoleFilesEnabled, featureName: "远程文件管理") else { return }
+        guard enforceConsoleToken(fd: fd, headers: headers, queryParams: queryParams, state: state) else { return }
+
+        guard let uploadId = queryParams["uploadId"],
+              let rawIdx = queryParams["index"],
+              let index = Int(rawIdx) else {
+            writeJsonResponse(
+                fd: fd,
+                status: 400,
+                reason: "Bad Request",
+                payload: AgentChunkedUploadChunkResponseDto(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.invalidChunk,
+                    error: LiteConsoleErrorCodes.invalidChunk,
+                    message: "缺少有效的 uploadId 或 index 查询参数。"
+                )
+            )
+            return
+        }
+
+        let expectedChunkSha = headers[LiteConsoleHeaders.chunkSha256.lowercased()]
+        let outcome = chunkedUploadManager.writeChunk(
+            uploadId: uploadId,
+            index: index,
+            data: chunkData,
+            expectedChunkSha256: expectedChunkSha
+        )
+
+        writeJsonResponse(
+            fd: fd,
+            status: outcome.statusCode,
+            reason: Self.httpReason(for: outcome.statusCode),
+            payload: AgentChunkedUploadChunkResponseDto(
+                ok: outcome.ok,
+                uploadId: uploadId,
+                index: index,
+                receivedBytes: outcome.receivedBytes,
+                errorCode: outcome.errorCode,
+                error: outcome.errorCode,
+                message: outcome.message
+            )
+        )
+    }
+
+    private func handleFileDownload(
+        fd: Int32,
+        headers: [String: String],
+        queryParams: [String: String]
+    ) async {
+        guard let backend = featureHandlers.liteConsoleBackend else {
+            writeJsonResponse(
+                fd: fd,
+                status: 501,
+                reason: "Not Implemented",
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: LiteConsoleErrorCodes.notImplemented,
+                    message: "当前节点未实现远程文件下载。"
+                )
+            )
+            return
+        }
+
+        let pathCheck = LiteConsolePolicy.validateRequestedPath(queryParams["path"])
+        guard pathCheck.ok, let targetPath = pathCheck.normalizedPath, !targetPath.isEmpty else {
+            writeJsonResponse(
+                fd: fd,
+                status: 400,
+                reason: "Bad Request",
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: LiteConsoleErrorCodes.invalidPath,
+                    message: pathCheck.error ?? "缺少有效的下载文件路径。"
+                )
+            )
+            return
+        }
+
+        let descriptor = await backend.openFileForDownload(path: targetPath)
+        guard descriptor.ok, let fileURL = descriptor.fileURL else {
+            let code = Self.statusCodeForLiteConsoleError(descriptor.errorCode, fallback: 404)
+            writeJsonResponse(
+                fd: fd,
+                status: code,
+                reason: Self.httpReason(for: code),
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: descriptor.errorCode ?? LiteConsoleErrorCodes.fileNotFound,
+                    message: descriptor.message ?? "无法打开目标文件进行下载。"
+                )
+            )
+            return
+        }
+
+        let totalBytes = descriptor.sizeBytes
+        let fileName = descriptor.fileName ?? fileURL.lastPathComponent
+        let disposition = Self.buildContentDisposition(fileName: fileName)
+        let contentType = descriptor.contentType ?? "application/octet-stream"
+
+        let rangeHeader = headers["range"]
+        var startOffset: Int64 = 0
+        var bytesToSend: Int64 = totalBytes
+        var statusLine = "HTTP/1.1 200 OK"
+        var contentRangeLine = ""
+
+        if let rangeHeader, !rangeHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let parsedRange = LiteConsolePolicy.parseHttpRange(rangeHeader, totalBytes: totalBytes) else {
+                let errPayload = AgentLiteConsoleErrorDto(
+                    errorCode: LiteConsoleErrorCodes.rangeNotSatisfiable,
+                    message: "请求的 Range 超出文件长度范围。"
+                )
+                let jsonBytes = (try? JSONEncoder().encode(errPayload)) ?? Data("{}".utf8)
+                let hdr = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Range: bytes */\(totalBytes)\r\n" +
+                    "Content-Length: \(jsonBytes.count)\r\n" +
+                    "Connection: close\r\n\r\n"
+                var full = Data(hdr.utf8)
+                full.append(jsonBytes)
+                writeAll(fd: fd, data: full)
+                return
+            }
+            startOffset = parsedRange.start
+            bytesToSend = parsedRange.length
+            statusLine = "HTTP/1.1 206 Partial Content"
+            contentRangeLine = "Content-Range: bytes \(parsedRange.start)-\(parsedRange.end)/\(totalBytes)\r\n"
+        }
+
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
+            writeJsonResponse(
+                fd: fd,
+                status: 403,
+                reason: "Forbidden",
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: LiteConsoleErrorCodes.accessDenied,
+                    message: "无权读取目标文件。"
+                )
+            )
+            return
+        }
+        defer { try? handle.close() }
+
+        if startOffset > 0 {
+            do {
+                try handle.seek(toOffset: UInt64(startOffset))
+            } catch {
+                writeJsonResponse(
+                    fd: fd,
+                    status: 500,
+                    reason: "Internal Server Error",
+                    payload: AgentLiteConsoleErrorDto(
+                        errorCode: "FILE_READ_ERROR",
+                        message: "文件定位失败。"
+                    )
+                )
+                return
+            }
+        }
+
+        let headerText = "\(statusLine)\r\n" +
+            "Content-Type: \(contentType)\r\n" +
+            "Accept-Ranges: bytes\r\n" +
+            contentRangeLine +
+            "Content-Length: \(bytesToSend)\r\n" +
+            "\(LiteConsoleHeaders.fileSize): \(totalBytes)\r\n" +
+            "Content-Disposition: \(disposition)\r\n" +
+            "Connection: close\r\n\r\n"
+
+        guard writeAll(fd: fd, data: Data(headerText.utf8)) else { return }
+
+        var remaining = bytesToSend
+        while remaining > 0 {
+            let chunkLen = Int(min(remaining, 64 * 1024))
+            guard let block = try? handle.read(upToCount: chunkLen), !block.isEmpty else {
+                break
+            }
+            if !writeAll(fd: fd, data: block) {
+                break
+            }
+            remaining -= Int64(block.count)
+        }
+    }
+
+    private func handleTerminalWebSocket(
+        fd: Int32,
+        reader: SocketBufferedReader,
+        headers: [String: String],
+        queryParams: [String: String],
+        authKey: String,
+        state: AgentPeerServerState
+    ) async {
+        guard enforceLiteConsoleFeature(fd: fd, enabled: state.liteConsoleTerminalEnabled, featureName: "轻控制台微型终端") else {
+            return
+        }
+
+        // Verify HMAC via headers OR query parameters (ts, nonce, sig).
+        let tsStr = headers[AgentHmacAuth.headerTimestamp.lowercased()] ?? queryParams["ts"]
+        let nonce = headers[AgentHmacAuth.headerNonce.lowercased()] ?? queryParams["nonce"]
+        let sig = headers[AgentHmacAuth.headerSignature.lowercased()] ?? queryParams["sig"]
+        guard let tsStr, let ts = Int64(tsStr),
+              hmacAuth.verifySignatureFromBodyHash(
+                authKey: authKey,
+                method: "GET",
+                path: "/agent/v1/terminal/ws",
+                timestamp: ts,
+                nonce: nonce,
+                bodySha256Hex: Self.emptyBodySha256Hex,
+                providedSignatureHex: sig
+              ) else {
+            writeJsonResponse(
+                fd: fd,
+                status: 401,
+                reason: "Unauthorized",
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: LiteConsoleErrorCodes.invalidSignature,
+                    message: "WebSocket 终端 HMAC 签名校验失败或已过期。"
+                )
+            )
+            return
+        }
+
+        guard enforceConsoleToken(fd: fd, headers: headers, queryParams: queryParams, state: state) else { return }
+
+        guard let backend = featureHandlers.liteConsoleBackend else {
+            writeJsonResponse(
+                fd: fd,
+                status: 501,
+                reason: "Not Implemented",
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: LiteConsoleErrorCodes.notImplemented,
+                    message: "当前节点未实现轻控制台微型终端。"
+                )
+            )
+            return
+        }
+
+        guard let wsKey = AgentWebSocketFrame.validateUpgradeHeaders(headers) else {
+            writeJsonResponse(
+                fd: fd,
+                status: 400,
+                reason: "Bad Request",
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: LiteConsoleErrorCodes.badRequest,
+                    message: "无效的 WebSocket 握手请求头。"
+                )
+            )
+            return
+        }
+
+        let acquiredSlot: Bool = stateLock.withLock {
+            if activeTerminalSessions >= Self.maxTerminalSessions {
+                return false
+            }
+            activeTerminalSessions += 1
+            return true
+        }
+        guard acquiredSlot else {
+            writeJsonResponse(
+                fd: fd,
+                status: 503,
+                reason: "Service Unavailable",
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: LiteConsoleErrorCodes.tooManySessions,
+                    message: "微型终端并发会话数已达上限。"
+                )
+            )
+            return
+        }
+        defer {
+            stateLock.withLock {
+                activeTerminalSessions = max(0, activeTerminalSessions - 1)
+            }
+        }
+
+        let (cols, rows) = LiteConsolePolicy.normalizeTerminalSize(
+            cols: queryParams["cols"].flatMap(Int.init),
+            rows: queryParams["rows"].flatMap(Int.init)
+        )
+
+        let openRes = await backend.openTerminalSession(cols: cols, rows: rows)
+        guard openRes.ok, let session = openRes.session else {
+            let code = Self.statusCodeForLiteConsoleError(openRes.errorCode, fallback: 500)
+            writeJsonResponse(
+                fd: fd,
+                status: code,
+                reason: Self.httpReason(for: code),
+                payload: AgentLiteConsoleErrorDto(
+                    errorCode: openRes.errorCode ?? LiteConsoleErrorCodes.terminalError,
+                    message: openRes.message ?? "启动远程终端会话失败。"
+                )
+            )
+            return
+        }
+
+        // Disable short receive timeout for interactive terminal socket.
+        var noTimeout = timeval(tv_sec: 0, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &noTimeout, socklen_t(MemoryLayout<timeval>.size))
+
+        let writeLock = NSLock()
+        let upgradeData = AgentWebSocketFrame.buildUpgradeResponse(secWebSocketKey: wsKey)
+        guard writeLock.withLock({ writeAll(fd: fd, data: upgradeData) }) else {
+            await session.close()
+            return
+        }
+
+        let sendJsonFrame: @Sendable (AgentTerminalMessageDto) -> Bool = { [weak self] msg in
+            guard let self,
+                  let data = try? JSONEncoder().encode(msg),
+                  let text = String(data: data, encoding: .utf8) else {
+                return false
+            }
+            let frame = AgentWebSocketFrame.buildTextFrame(text, mask: false)
+            return writeLock.withLock {
+                self.writeAll(fd: fd, data: frame)
+            }
+        }
+
+        _ = sendJsonFrame(AgentTerminalMessageDto(
+            type: TerminalMessageTypes.ready,
+            cols: session.cols,
+            rows: session.rows,
+            shell: session.shellName
+        ))
+
+        let writerTask = Task.detached { [weak self] in
+            for await msg in session.outputStream {
+                if Task.isCancelled { break }
+                if !sendJsonFrame(msg) { break }
+                if msg.type == TerminalMessageTypes.exit {
+                    let closeFrame = AgentWebSocketFrame.buildCloseFrame(code: 1000, reason: "shell_exit", mask: false)
+                    _ = writeLock.withLock {
+                        self?.writeAll(fd: fd, data: closeFrame) ?? false
+                    }
+                    Darwin.shutdown(fd, SHUT_RDWR)
+                    break
+                }
+            }
+        }
+
+        let decoder = JSONDecoder()
+        while !Task.isCancelled {
+            let maybeMessage: AgentWebSocketMessage?
+            do {
+                maybeMessage = try AgentWebSocketFrame.readMessage(
+                    readExact: { count in reader.readExact(count: count) },
+                    requireMasked: true
+                )
+            } catch {
+                break
+            }
+            guard let msg = maybeMessage else { break }
+
+            switch msg.opcode {
+            case .ping:
+                let pong = AgentWebSocketFrame.buildFrame(opcode: .pong, payload: msg.payload, mask: false)
+                _ = writeLock.withLock { writeAll(fd: fd, data: pong) }
+
+            case .pong:
+                break
+
+            case .close:
+                let closeAck = AgentWebSocketFrame.buildCloseFrame(code: 1000, reason: "bye", mask: false)
+                _ = writeLock.withLock { writeAll(fd: fd, data: closeAck) }
+                break
+
+            case .text:
+                guard let dto = try? decoder.decode(AgentTerminalMessageDto.self, from: msg.payload) else {
+                    continue
+                }
+                switch dto.type {
+                case TerminalMessageTypes.input:
+                    if let inputData = dto.data {
+                        await session.sendInput(inputData)
+                    }
+                case TerminalMessageTypes.resize:
+                    let (newCols, newRows) = LiteConsolePolicy.normalizeTerminalSize(cols: dto.cols, rows: dto.rows)
+                    await session.resize(cols: newCols, rows: newRows)
+                case TerminalMessageTypes.signal:
+                    if let sigName = dto.signal {
+                        await session.sendSignal(sigName)
+                    }
+                case TerminalMessageTypes.close:
+                    await session.close()
+                    let closeFrame = AgentWebSocketFrame.buildCloseFrame(code: 1000, reason: "closed", mask: false)
+                    _ = writeLock.withLock { writeAll(fd: fd, data: closeFrame) }
+                    writerTask.cancel()
+                    await writerTask.value
+                    return
+                default:
+                    break
+                }
+
+            default:
+                break
+            }
+
+            if msg.opcode == .close {
+                break
+            }
+        }
+
+        await session.close()
+        writerTask.cancel()
+        await writerTask.value
+    }
+
+    private static func parseQueryParams(_ query: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for pair in query.split(separator: "&", omittingEmptySubsequences: true) {
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let rawKey = String(parts[0]).replacingOccurrences(of: "+", with: " ")
+            let key = rawKey.removingPercentEncoding ?? rawKey
+            let rawVal = parts.count > 1 ? String(parts[1]).replacingOccurrences(of: "+", with: " ") : ""
+            let val = rawVal.removingPercentEncoding ?? rawVal
+            if !key.isEmpty {
+                result[key] = val
+            }
+        }
+        return result
+    }
+
+    private static func buildContentDisposition(fileName: String) -> String {
+        let asciiFallback = String(fileName.unicodeScalars.map { scalar -> Character in
+            if scalar.value >= 0x20 && scalar.value < 0x7F && scalar != "\"" && scalar != "\\" {
+                return Character(scalar)
+            }
+            return "_"
+        })
+        let safeFallback = asciiFallback.isEmpty ? "download.bin" : asciiFallback
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: ":/?#[]@!$&'()*+,;=% ")
+        let escaped = fileName.addingPercentEncoding(withAllowedCharacters: allowed) ?? safeFallback
+        return "attachment; filename=\"\(safeFallback)\"; filename*=UTF-8''\(escaped)"
+    }
+
+    private static func statusCodeForLiteConsoleError(_ errorCode: String?, fallback: Int) -> Int {
+        switch errorCode {
+        case LiteConsoleErrorCodes.badRequest,
+             LiteConsoleErrorCodes.invalidRequest,
+             LiteConsoleErrorCodes.invalidPath,
+             LiteConsoleErrorCodes.invalidChunk,
+             LiteConsoleErrorCodes.chunkChecksumMismatch,
+             LiteConsoleErrorCodes.checksumMismatch:
+            return 400
+        case LiteConsoleErrorCodes.invalidSignature,
+             LiteConsoleErrorCodes.agentUnconfigured,
+             LiteConsoleErrorCodes.consolePinRequired,
+             LiteConsoleErrorCodes.consoleTokenInvalid,
+             LiteConsoleErrorCodes.invalidSecurityPin:
+            return 401
+        case LiteConsoleErrorCodes.featureDisabled,
+             LiteConsoleErrorCodes.protectedProcess,
+             LiteConsoleErrorCodes.accessDenied:
+            return 403
+        case LiteConsoleErrorCodes.notFound,
+             LiteConsoleErrorCodes.pathNotFound,
+             LiteConsoleErrorCodes.fileNotFound,
+             LiteConsoleErrorCodes.uploadNotFound,
+             LiteConsoleErrorCodes.processNotFound:
+            return 404
+        case LiteConsoleErrorCodes.uploadIncomplete:
+            return 409
+        case LiteConsoleErrorCodes.payloadTooLarge:
+            return 413
+        case LiteConsoleErrorCodes.rangeNotSatisfiable:
+            return 416
+        case LiteConsoleErrorCodes.thumbnailBlocked:
+            return 423
+        case LiteConsoleErrorCodes.notImplemented:
+            return 501
+        case LiteConsoleErrorCodes.tooManySessions:
+            return 503
+        default:
+            return fallback
+        }
+    }
+
+    private static func httpReason(for status: Int) -> String {
+        switch status {
+        case 200: return "OK"
+        case 206: return "Partial Content"
+        case 400: return "Bad Request"
+        case 401: return "Unauthorized"
+        case 403: return "Forbidden"
+        case 404: return "Not Found"
+        case 409: return "Conflict"
+        case 413: return "Payload Too Large"
+        case 416: return "Range Not Satisfiable"
+        case 423: return "Locked"
+        case 500: return "Internal Server Error"
+        case 501: return "Not Implemented"
+        case 503: return "Service Unavailable"
+        default: return "Error"
+        }
     }
 
     private func writeJsonResponse<T: Encodable>(fd: Int32, status: Int, reason: String, payload: T) {

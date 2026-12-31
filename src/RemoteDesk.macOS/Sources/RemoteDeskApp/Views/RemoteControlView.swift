@@ -43,6 +43,10 @@ public struct RemoteControlView: View {
                 .environmentObject(vm)
                 .environment(\.palette, palette)
         }
+        .sheet(item: $vm.activeLiteConsoleTarget) { target in
+            LiteConsoleView(target: target)
+                .environment(\.palette, palette)
+        }
         .alert(
             "确认移除设备",
             isPresented: Binding(
@@ -213,6 +217,22 @@ public struct RemoteControlView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(palette.muted)
                         .lineLimit(1)
+
+                    if item.isOnline, let m = item.syncedDevice?.hardwareMetrics, m.hasDisplayableMetrics {
+                        HStack(spacing: 5) {
+                            if let cpu = m.cpuPercent {
+                                Text(String(format: "CPU %.0f%%", cpu))
+                            }
+                            if let mem = m.memoryPercent {
+                                Text(String(format: "RAM %.0f%%", mem))
+                            }
+                            if let gpu = m.gpuPercent {
+                                Text(String(format: "GPU %.0f%%", gpu))
+                            }
+                        }
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(palette.accent)
+                    }
                 }
 
                 Spacer(minLength: 4)
@@ -321,6 +341,23 @@ public struct RemoteControlView: View {
                             Text(busy)
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(palette.warning)
+                        }
+                    }
+
+                    if device.isOnline, let m = device.syncedDevice?.hardwareMetrics, m.hasDisplayableMetrics {
+                        HStack(spacing: 8) {
+                            if let cpu = m.cpuPercent {
+                                RDStatusBadge(String(format: "CPU %.0f%%", cpu), tone: cpu >= 85 ? .warning : .accent)
+                            }
+                            if let mem = m.memoryPercent {
+                                RDStatusBadge(String(format: "RAM %.0f%%", mem), tone: mem >= 85 ? .warning : .ready)
+                            }
+                            if let gpu = m.gpuPercent {
+                                let tempStr = m.gpuTempC.map { String(format: " · %.0f°C", $0) } ?? ""
+                                RDStatusBadge("\(String(format: "GPU %.0f%%", gpu))\(tempStr)", tone: .purple)
+                            } else if let temp = m.gpuTempC {
+                                RDStatusBadge(String(format: "GPU %.0f°C", temp), tone: .purple)
+                            }
                         }
                     }
                 }
@@ -450,6 +487,21 @@ public struct RemoteControlView: View {
                 }
                 .buttonStyle(RDQuietButtonStyle(horizontalPadding: 15, verticalPadding: 10))
                 .disabled(vm.isConnectingOrPairing)
+
+                Button {
+                    Task { await vm.openLiteConsole(for: device) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if vm.isOpeningLiteConsole {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "terminal")
+                        }
+                        Text("轻控制台")
+                    }
+                }
+                .buttonStyle(RDQuietButtonStyle(horizontalPadding: 15, verticalPadding: 10))
+                .disabled(vm.isOpeningLiteConsole || !device.isOnline)
 
                 Spacer()
 

@@ -186,6 +186,79 @@ public final class MacSessionBridgeServer: @unchecked Sendable {
             let res = await hostOps.executePowerAction("lock")
             return encodeResult(ok: res.ok, value: res, error: res.message)
 
+        case AgentIpcConstants.commandMetricsGet:
+            if let backend = hostOps.liteConsoleBackend {
+                let res = await backend.getMetrics()
+                return encodeResult(ok: res.ok, value: res, error: res.message)
+            }
+            return AgentIpcResponse(ok: false, error: "当前会话桥接未启用硬件指标采集。")
+
+        case AgentIpcConstants.commandThumbnailCapture:
+            guard let backend = hostOps.liteConsoleBackend else {
+                return AgentIpcResponse(ok: false, error: "当前会话桥接未启用桌面缩略图。")
+            }
+            let parsed = req.payloadJson.flatMap { $0.data(using: .utf8) }.flatMap {
+                try? decoder.decode(MacBridgeThumbnailRequestPayload.self, from: $0)
+            }
+            let res = await backend.captureThumbnail(
+                maxWidth: parsed?.maxWidth ?? LiteConsolePolicy.defaultThumbnailMaxWidth,
+                quality: parsed?.quality ?? LiteConsolePolicy.defaultThumbnailQuality
+            )
+            let wire = MacBridgeThumbnailResponsePayload(
+                ok: res.ok,
+                jpegBase64: res.jpegBytes?.base64EncodedString(),
+                width: res.width,
+                height: res.height,
+                blockedReason: res.blockedReason,
+                errorCode: res.errorCode,
+                message: res.message
+            )
+            return encodeResult(ok: res.ok, value: wire, error: res.message)
+
+        case AgentIpcConstants.commandFilesList:
+            guard let backend = hostOps.liteConsoleBackend else {
+                return AgentIpcResponse(ok: false, error: "当前会话桥接未启用远程文件浏览。")
+            }
+            let parsed = req.payloadJson.flatMap { $0.data(using: .utf8) }.flatMap {
+                try? decoder.decode(MacBridgeFilesListPayload.self, from: $0)
+            }
+            let res = await backend.listFiles(path: parsed?.path)
+            return encodeResult(ok: res.ok, value: res, error: res.message)
+
+        case AgentIpcConstants.commandFilesCommitUpload:
+            guard let backend = hostOps.liteConsoleBackend,
+                  let json = req.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let payload = try? decoder.decode(MacBridgeCommitUploadPayload.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "分片文件落盘载荷无效。")
+            }
+            let res = await backend.commitUploadedFile(
+                stagedFilePath: payload.stagedFilePath,
+                destinationDir: payload.destinationDir,
+                sanitizedFileName: payload.sanitizedFileName,
+                sha256Hex: payload.sha256Hex,
+                sizeBytes: payload.sizeBytes,
+                overwrite: payload.overwrite
+            )
+            return encodeResult(ok: res.ok, value: res, error: res.message)
+
+        case AgentIpcConstants.commandProcessesList:
+            guard let backend = hostOps.liteConsoleBackend else {
+                return AgentIpcResponse(ok: false, error: "当前会话桥接未启用进程列表。")
+            }
+            let res = await backend.listProcesses()
+            return encodeResult(ok: res.ok, value: res, error: res.message)
+
+        case AgentIpcConstants.commandProcessesKill:
+            guard let backend = hostOps.liteConsoleBackend,
+                  let json = req.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let payload = try? decoder.decode(AgentProcessKillRequestDto.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "进程终止载荷无效。")
+            }
+            let res = await backend.killProcess(pid: payload.pid, force: payload.force)
+            return encodeResult(ok: res.ok, value: res, error: res.message)
+
         default:
             return AgentIpcResponse(ok: false, error: "未知会话桥接命令：\(req.command)")
         }
@@ -810,6 +883,8 @@ public final class AgentRuntime: @unchecked Sendable {
             deviceName = net.hostName
         }
 
+        let hardwareMetrics = await hostOps.sampleHardwareMetrics()
+
         let requestBody = SyncCheckinRequest(
             deviceKey: deviceKey,
             name: deviceName,
@@ -823,7 +898,8 @@ public final class AgentRuntime: @unchecked Sendable {
             gpuEncoder: gpus.first?.encoderName,
             osVersion: AgentIpcConstants.getOsVersionDisplay(),
             controllable: true,
-            deviceRole: "host"
+            deviceRole: "host",
+            hardwareMetrics: hardwareMetrics
         )
 
         do {
@@ -956,7 +1032,11 @@ public final class AgentRuntime: @unchecked Sendable {
             securityPinRequired: cfg.securityPinRequired,
             securityPinSalt: cfg.securityPinSalt,
             securityPinHash: cfg.securityPinHash,
-            agentVersion: AgentIpcConstants.agentVersion
+            agentVersion: AgentIpcConstants.agentVersion,
+            liteConsoleFilesEnabled: cfg.liteConsoleFilesEnabled,
+            liteConsoleProcessesEnabled: cfg.liteConsoleProcessesEnabled,
+            liteConsoleTerminalEnabled: cfg.liteConsoleTerminalEnabled,
+            liveThumbnailEnabled: cfg.liveThumbnailEnabled
         )
     }
 
@@ -1066,7 +1146,11 @@ public final class AgentRuntime: @unchecked Sendable {
             protectedSunshineAdminPassword: previous.protectedSunshineAdminPassword,
             syncServerUrl: payload.syncServerUrl,
             syncServerCertThumbprint: payload.syncServerCertThumbprint,
-            protectedSyncSessionToken: protectedToken
+            protectedSyncSessionToken: protectedToken,
+            liteConsoleFilesEnabled: payload.liteConsoleFilesEnabled ?? previous.liteConsoleFilesEnabled,
+            liteConsoleProcessesEnabled: payload.liteConsoleProcessesEnabled ?? previous.liteConsoleProcessesEnabled,
+            liteConsoleTerminalEnabled: payload.liteConsoleTerminalEnabled ?? previous.liteConsoleTerminalEnabled,
+            liveThumbnailEnabled: payload.liveThumbnailEnabled ?? previous.liveThumbnailEnabled
         )
 
         if previous.sunshineExecutablePath != updated.sunshineExecutablePath ||
@@ -1133,7 +1217,11 @@ public final class AgentRuntime: @unchecked Sendable {
                 securityPinHash: appSettings.securityPinHash,
                 syncServerUrl: acc?.serverUrl.isEmpty == false ? acc?.serverUrl : nil,
                 syncServerCertThumbprint: acc?.serverCertThumbprint,
-                protectedSyncSessionToken: protectedToken
+                protectedSyncSessionToken: protectedToken,
+                liteConsoleFilesEnabled: appSettings.liteConsoleFilesEnabled,
+                liteConsoleProcessesEnabled: appSettings.liteConsoleProcessesEnabled,
+                liteConsoleTerminalEnabled: appSettings.liteConsoleTerminalEnabled,
+                liveThumbnailEnabled: appSettings.liveThumbnailEnabled
             )
             stateLock.lock()
             config = bootstrapped

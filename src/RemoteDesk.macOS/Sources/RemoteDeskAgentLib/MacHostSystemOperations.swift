@@ -936,10 +936,10 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
     private static let osascriptPath = "/usr/bin/osascript"
     private static let statPath = "/usr/bin/stat"
 
-    private let isSystemService: Bool
+    internal let isSystemService: Bool
     private let clipboardBackend: ClipboardBackendProtocol
     private let displayBackend: DisplayBackendProtocol
-    private let commandRunner: ShellCommandRunning
+    internal let commandRunner: ShellCommandRunning
     private let privacyCurtain: MacPrivacyCurtainController
     private let privacyBackgroundStore: PrivacyBackgroundStore
     private let uploadDirectoryOverride: URL?
@@ -949,6 +949,7 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
     private let isRootProvider: @Sendable () -> Bool
     private let logger: (@Sendable (String) -> Void)?
     private let ipcClient = AgentIpcClient()
+    internal let hardwareMetricsSampler = MacHardwareMetricsSampler()
 
     private let clipboardLock = NSLock()
     private var clipboardSequence: Int64 = 0
@@ -1866,7 +1867,7 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
         try? FileManager.default.removeItem(at: displayRestoreStateURL)
     }
 
-    private func detectActiveConsoleUser() -> String? {
+    internal func detectActiveConsoleUser() -> String? {
         let res = commandRunner.run(executablePath: Self.statPath, arguments: ["-f%Su", "/dev/console"], timeoutSeconds: 2.0)
         guard res.succeeded else { return nil }
         let user = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1876,7 +1877,7 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
         return user
     }
 
-    private func resolveHomeDirectory(forUser username: String) -> URL? {
+    internal func resolveHomeDirectory(forUser username: String) -> URL? {
         guard let pw = getpwnam(username), let dirPtr = pw.pointee.pw_dir else {
             return nil
         }
@@ -1908,7 +1909,7 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
         return nil
     }
 
-    private func forwardToSessionBridge<T: Decodable>(command: String, payloadJson: String? = nil) async -> T? {
+    internal func forwardToSessionBridge<T: Decodable>(command: String, payloadJson: String? = nil) async -> T? {
         guard let socketPath = discoverBridgeSocketPath() else { return nil }
         let resp = await ipcClient.send(
             AgentIpcRequest(command: command, payloadJson: payloadJson),

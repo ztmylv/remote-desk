@@ -11,6 +11,21 @@ public enum AgentIpcConstants {
     public static let errorSunshineReprovisionedRetry = "SUNSHINE_REPROVISIONED_RETRY"
     public static let agentVersion = "2.3.0"
 
+    // Standardized Session Bridge IPC commands for Phase 2 Lite Console
+    public static let commandMetricsGet = "metrics_get"
+    public static let commandThumbnailCapture = "thumbnail_capture"
+    public static let commandFilesList = "files_list"
+    public static let commandFilesCommitUpload = "files_commit_upload"
+    public static let commandFilesStat = "files_stat"
+    public static let commandFilesReadRange = "files_read_range"
+    public static let commandProcessesList = "processes_list"
+    public static let commandProcessesKill = "processes_kill"
+    public static let commandTerminalOpen = "terminal_open"
+    public static let commandTerminalInput = "terminal_input"
+    public static let commandTerminalResize = "terminal_resize"
+    public static let commandTerminalSignal = "terminal_signal"
+    public static let commandTerminalClose = "terminal_close"
+
     public static func getUserApplicationSupportDirectory() -> URL {
         #if os(macOS)
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -101,6 +116,10 @@ public struct AgentConfigDocument: Codable, Equatable, Sendable {
     public var syncServerUrl: String?
     public var syncServerCertThumbprint: String?
     public var protectedSyncSessionToken: String?
+    public var liteConsoleFilesEnabled: Bool
+    public var liteConsoleProcessesEnabled: Bool
+    public var liteConsoleTerminalEnabled: Bool
+    public var liveThumbnailEnabled: Bool
 
     public init(
         easyTierExecutablePath: String? = nil,
@@ -119,7 +138,11 @@ public struct AgentConfigDocument: Codable, Equatable, Sendable {
         protectedSunshineAdminPassword: String? = nil,
         syncServerUrl: String? = nil,
         syncServerCertThumbprint: String? = nil,
-        protectedSyncSessionToken: String? = nil
+        protectedSyncSessionToken: String? = nil,
+        liteConsoleFilesEnabled: Bool = LiteConsolePolicy.defaultFilesEnabled,
+        liteConsoleProcessesEnabled: Bool = LiteConsolePolicy.defaultProcessesEnabled,
+        liteConsoleTerminalEnabled: Bool = LiteConsolePolicy.defaultTerminalEnabled,
+        liveThumbnailEnabled: Bool = LiteConsolePolicy.defaultLiveThumbnailEnabled
     ) {
         self.easyTierExecutablePath = easyTierExecutablePath
         self.sunshineExecutablePath = sunshineExecutablePath
@@ -138,6 +161,44 @@ public struct AgentConfigDocument: Codable, Equatable, Sendable {
         self.syncServerUrl = syncServerUrl
         self.syncServerCertThumbprint = syncServerCertThumbprint
         self.protectedSyncSessionToken = protectedSyncSessionToken
+        self.liteConsoleFilesEnabled = liteConsoleFilesEnabled
+        self.liteConsoleProcessesEnabled = liteConsoleProcessesEnabled
+        self.liteConsoleTerminalEnabled = liteConsoleTerminalEnabled
+        self.liveThumbnailEnabled = liveThumbnailEnabled
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case easyTierExecutablePath, sunshineExecutablePath, easyTier, hostModeEnabled
+        case deviceKey, deviceName, accountId, protectedAgentAuthKey, agentPort
+        case securityPinRequired, securityPinSalt, securityPinHash
+        case sunshineAdminUser, protectedSunshineAdminPassword
+        case syncServerUrl, syncServerCertThumbprint, protectedSyncSessionToken
+        case liteConsoleFilesEnabled, liteConsoleProcessesEnabled, liteConsoleTerminalEnabled, liveThumbnailEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.easyTierExecutablePath = try c.decodeIfPresent(String.self, forKey: .easyTierExecutablePath)
+        self.sunshineExecutablePath = try c.decodeIfPresent(String.self, forKey: .sunshineExecutablePath)
+        self.easyTier = try c.decodeIfPresent(EasyTierConfig.self, forKey: .easyTier)
+        self.hostModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .hostModeEnabled) ?? false
+        self.deviceKey = try c.decodeIfPresent(String.self, forKey: .deviceKey)
+        self.deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName)
+        self.accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
+        self.protectedAgentAuthKey = try c.decodeIfPresent(String.self, forKey: .protectedAgentAuthKey)
+        self.agentPort = try c.decodeIfPresent(Int.self, forKey: .agentPort) ?? AgentIpcConstants.defaultAgentPort
+        self.securityPinRequired = try c.decodeIfPresent(Bool.self, forKey: .securityPinRequired) ?? false
+        self.securityPinSalt = try c.decodeIfPresent(String.self, forKey: .securityPinSalt)
+        self.securityPinHash = try c.decodeIfPresent(String.self, forKey: .securityPinHash)
+        self.sunshineAdminUser = try c.decodeIfPresent(String.self, forKey: .sunshineAdminUser)
+        self.protectedSunshineAdminPassword = try c.decodeIfPresent(String.self, forKey: .protectedSunshineAdminPassword)
+        self.syncServerUrl = try c.decodeIfPresent(String.self, forKey: .syncServerUrl)
+        self.syncServerCertThumbprint = try c.decodeIfPresent(String.self, forKey: .syncServerCertThumbprint)
+        self.protectedSyncSessionToken = try c.decodeIfPresent(String.self, forKey: .protectedSyncSessionToken)
+        self.liteConsoleFilesEnabled = try c.decodeIfPresent(Bool.self, forKey: .liteConsoleFilesEnabled) ?? LiteConsolePolicy.defaultFilesEnabled
+        self.liteConsoleProcessesEnabled = try c.decodeIfPresent(Bool.self, forKey: .liteConsoleProcessesEnabled) ?? LiteConsolePolicy.defaultProcessesEnabled
+        self.liteConsoleTerminalEnabled = try c.decodeIfPresent(Bool.self, forKey: .liteConsoleTerminalEnabled) ?? LiteConsolePolicy.defaultTerminalEnabled
+        self.liveThumbnailEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveThumbnailEnabled) ?? LiteConsolePolicy.defaultLiveThumbnailEnabled
     }
 }
 
@@ -225,6 +286,10 @@ public struct AgentApplyConfigPayload: Codable, Equatable, Sendable {
     public var syncServerUrl: String?
     public var syncServerCertThumbprint: String?
     public var syncSessionToken: String?
+    public var liteConsoleFilesEnabled: Bool?
+    public var liteConsoleProcessesEnabled: Bool?
+    public var liteConsoleTerminalEnabled: Bool?
+    public var liveThumbnailEnabled: Bool?
 
     public init(
         easyTierExecutablePath: String? = nil,
@@ -241,7 +306,11 @@ public struct AgentApplyConfigPayload: Codable, Equatable, Sendable {
         securityPinHash: String? = nil,
         syncServerUrl: String? = nil,
         syncServerCertThumbprint: String? = nil,
-        syncSessionToken: String? = nil
+        syncSessionToken: String? = nil,
+        liteConsoleFilesEnabled: Bool? = nil,
+        liteConsoleProcessesEnabled: Bool? = nil,
+        liteConsoleTerminalEnabled: Bool? = nil,
+        liveThumbnailEnabled: Bool? = nil
     ) {
         self.easyTierExecutablePath = easyTierExecutablePath
         self.sunshineExecutablePath = sunshineExecutablePath
@@ -258,6 +327,10 @@ public struct AgentApplyConfigPayload: Codable, Equatable, Sendable {
         self.syncServerUrl = syncServerUrl
         self.syncServerCertThumbprint = syncServerCertThumbprint
         self.syncSessionToken = syncSessionToken
+        self.liteConsoleFilesEnabled = liteConsoleFilesEnabled
+        self.liteConsoleProcessesEnabled = liteConsoleProcessesEnabled
+        self.liteConsoleTerminalEnabled = liteConsoleTerminalEnabled
+        self.liveThumbnailEnabled = liveThumbnailEnabled
     }
 }
 
@@ -310,6 +383,12 @@ public struct AgentPeerInfoDto: Codable, Equatable, Sendable {
     public var isBeingControlled: Bool
     public var isControllingOther: Bool
     public var controlledByName: String?
+    public var supportsLiteConsole: Bool?
+    public var liteConsoleFilesEnabled: Bool?
+    public var liteConsoleProcessesEnabled: Bool?
+    public var liteConsoleTerminalEnabled: Bool?
+    public var liveThumbnailEnabled: Bool?
+    public var consolePinRequired: Bool?
 
     public init(
         deviceKey: String,
@@ -320,7 +399,13 @@ public struct AgentPeerInfoDto: Codable, Equatable, Sendable {
         agentVersion: String? = nil,
         isBeingControlled: Bool = false,
         isControllingOther: Bool = false,
-        controlledByName: String? = nil
+        controlledByName: String? = nil,
+        supportsLiteConsole: Bool? = nil,
+        liteConsoleFilesEnabled: Bool? = nil,
+        liteConsoleProcessesEnabled: Bool? = nil,
+        liteConsoleTerminalEnabled: Bool? = nil,
+        liveThumbnailEnabled: Bool? = nil,
+        consolePinRequired: Bool? = nil
     ) {
         self.deviceKey = deviceKey
         self.hostname = hostname
@@ -331,11 +416,19 @@ public struct AgentPeerInfoDto: Codable, Equatable, Sendable {
         self.isBeingControlled = isBeingControlled
         self.isControllingOther = isControllingOther
         self.controlledByName = controlledByName
+        self.supportsLiteConsole = supportsLiteConsole
+        self.liteConsoleFilesEnabled = liteConsoleFilesEnabled
+        self.liteConsoleProcessesEnabled = liteConsoleProcessesEnabled
+        self.liteConsoleTerminalEnabled = liteConsoleTerminalEnabled
+        self.liveThumbnailEnabled = liveThumbnailEnabled
+        self.consolePinRequired = consolePinRequired
     }
 
     enum CodingKeys: String, CodingKey {
         case deviceKey, hostname, sunshineReady, sunshinePort, securityPinRequired
         case agentVersion, isBeingControlled, isControllingOther, controlledByName
+        case supportsLiteConsole, liteConsoleFilesEnabled, liteConsoleProcessesEnabled
+        case liteConsoleTerminalEnabled, liveThumbnailEnabled, consolePinRequired
     }
 
     public init(from decoder: Decoder) throws {
@@ -349,6 +442,12 @@ public struct AgentPeerInfoDto: Codable, Equatable, Sendable {
         self.isBeingControlled = try c.decodeIfPresent(Bool.self, forKey: .isBeingControlled) ?? false
         self.isControllingOther = try c.decodeIfPresent(Bool.self, forKey: .isControllingOther) ?? false
         self.controlledByName = try c.decodeIfPresent(String.self, forKey: .controlledByName)
+        self.supportsLiteConsole = try c.decodeIfPresent(Bool.self, forKey: .supportsLiteConsole)
+        self.liteConsoleFilesEnabled = try c.decodeIfPresent(Bool.self, forKey: .liteConsoleFilesEnabled)
+        self.liteConsoleProcessesEnabled = try c.decodeIfPresent(Bool.self, forKey: .liteConsoleProcessesEnabled)
+        self.liteConsoleTerminalEnabled = try c.decodeIfPresent(Bool.self, forKey: .liteConsoleTerminalEnabled)
+        self.liveThumbnailEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveThumbnailEnabled)
+        self.consolePinRequired = try c.decodeIfPresent(Bool.self, forKey: .consolePinRequired)
     }
 }
 
