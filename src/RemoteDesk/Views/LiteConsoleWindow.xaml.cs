@@ -490,7 +490,7 @@ public partial class LiteConsoleWindow : Window
 
         var gpuSub = new List<string>();
         if (m.GpuMemoryUsedMb is long gu && m.GpuMemoryTotalMb is long gt && gt > 0)
-            gpuSub.Add($"显存 {gu / 1024.0:0.1}/{gt / 1024.0:0.#} GB");
+            gpuSub.Add($"显存 {LiteConsolePolicy.FormatVramUsage(gu, gt)}");
         if (!string.IsNullOrWhiteSpace(m.GpuName))
             gpuSub.Add(m.GpuName.Trim());
         GpuDetailText.Text = gpuSub.Count > 0 ? string.Join(" · ", gpuSub) : "暂无独立 GPU 遥测";

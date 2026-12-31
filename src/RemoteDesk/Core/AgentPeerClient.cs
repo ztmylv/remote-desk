@@ -15,6 +15,7 @@ internal sealed class AgentPeerClient : IDisposable
     private const long MaxUploadBytes = 200L * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(8);
+    internal static readonly TimeSpan LiteConsoleRequestTimeout = TimeSpan.FromSeconds(18);
     private static readonly TimeSpan UploadTimeout = TimeSpan.FromSeconds(120);
 
     private readonly HttpClient _httpClient;
@@ -1032,7 +1033,7 @@ internal sealed class AgentPeerClient : IDisposable
         try
         {
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            reqCts.CancelAfter(RequestTimeout);
+            reqCts.CancelAfter(LiteConsoleRequestTimeout);
             using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey, queryString);
             using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
             var statusCode = (int)resp.StatusCode;
@@ -1086,7 +1087,7 @@ internal sealed class AgentPeerClient : IDisposable
         try
         {
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            reqCts.CancelAfter(RequestTimeout);
+            reqCts.CancelAfter(LiteConsoleRequestTimeout);
             using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey, queryString, consoleToken, controllerDeviceKey);
             using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
             var statusCode = (int)resp.StatusCode;
@@ -1124,7 +1125,7 @@ internal sealed class AgentPeerClient : IDisposable
         try
         {
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            reqCts.CancelAfter(RequestTimeout);
+            reqCts.CancelAfter(LiteConsoleRequestTimeout);
             using var req = BuildSignedRequest(HttpMethod.Post, baseUrl, path, bodyBytes, agentAuthKey, "", consoleToken, controllerDeviceKey);
             using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
             var statusCode = (int)resp.StatusCode;
@@ -1524,7 +1525,7 @@ internal sealed class AgentPeerClient : IDisposable
         try
         {
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            reqCts.CancelAfter(RequestTimeout);
+            reqCts.CancelAfter(LiteConsoleRequestTimeout);
             using var req = BuildSignedRequest(HttpMethod.Get, baseUrl, path, [], agentAuthKey, "", consoleToken, controllerDeviceKey);
             using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
             var statusCode = (int)resp.StatusCode;
@@ -1562,7 +1563,7 @@ internal sealed class AgentPeerClient : IDisposable
         try
         {
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            reqCts.CancelAfter(RequestTimeout);
+            reqCts.CancelAfter(LiteConsoleRequestTimeout);
             using var req = BuildSignedRequest(HttpMethod.Post, baseUrl, path, bodyBytes, agentAuthKey, "", consoleToken, controllerDeviceKey);
             using var resp = await _httpClient.SendAsync(req, reqCts.Token).ConfigureAwait(false);
             var statusCode = (int)resp.StatusCode;
@@ -1639,7 +1640,7 @@ internal sealed class AgentPeerClient : IDisposable
         try
         {
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            connectCts.CancelAfter(RequestTimeout);
+            connectCts.CancelAfter(LiteConsoleRequestTimeout);
             await ws.ConnectAsync(wsUri, connectCts.Token).ConfigureAwait(false);
             return (true, 101, null, null, new AgentTerminalClientSession(ws));
         }

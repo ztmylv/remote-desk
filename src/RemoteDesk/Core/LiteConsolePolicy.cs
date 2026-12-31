@@ -418,4 +418,17 @@ internal static class LiteConsolePolicy
                      sanitized.SampledAtUtc is not null;
         return hasAny ? sanitized : null;
     }
+
+    public static string FormatVramUsage(long usedMb, long totalMb)
+    {
+        var safeUsed = Math.Max(0, usedMb);
+        var safeTotal = Math.Max(0, totalMb);
+        if (safeTotal < 1024)
+            return string.Create(CultureInfo.InvariantCulture, $"{safeUsed} / {safeTotal} MB");
+
+        if (safeUsed < 1024)
+            return string.Create(CultureInfo.InvariantCulture, $"{safeUsed} MB / {safeTotal / 1024.0:0.#} GB");
+
+        return string.Create(CultureInfo.InvariantCulture, $"{safeUsed / 1024.0:0.0} / {safeTotal / 1024.0:0.#} GB");
+    }
 }

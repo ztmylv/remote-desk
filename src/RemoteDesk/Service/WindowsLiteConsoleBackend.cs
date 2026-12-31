@@ -1672,7 +1672,7 @@ internal sealed class WindowsLiteConsoleBackend : IAgentLiteConsoleBackend
 
                 reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
                 using var openCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                openCts.CancelAfter(TimeSpan.FromSeconds(10));
+                openCts.CancelAfter(TimeSpan.FromSeconds(12));
 
                 var firstLine = await reader.ReadLineAsync(openCts.Token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(firstLine))
@@ -1698,6 +1698,10 @@ internal sealed class WindowsLiteConsoleBackend : IAgentLiteConsoleBackend
                     openResp.Rows > 0 ? openResp.Rows : rows);
                 transferred = true;
                 return new AgentTerminalOpenResult(true, Session: session);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return new AgentTerminalOpenResult(false, ErrorCode: LiteConsoleErrorCodes.BadRequest, Message: "在用户桌面会话中启动终端超时，请稍后重试。");
             }
             catch (Exception ex) when (ex is IOException or TimeoutException or JsonException or UnauthorizedAccessException)
             {

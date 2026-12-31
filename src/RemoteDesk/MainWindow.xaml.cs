@@ -113,7 +113,7 @@ internal sealed record DeviceListItem(
             if (!string.IsNullOrWhiteSpace(m.GpuName))
                 parts.Add($"显卡：{m.GpuName.Trim()}");
             if (m.GpuMemoryUsedMb is long gu && m.GpuMemoryTotalMb is long gt && gt > 0)
-                parts.Add($"显存：{gu / 1024.0:0.1}/{gt / 1024.0:0.#} GB");
+                parts.Add($"显存：{LiteConsolePolicy.FormatVramUsage(gu, gt)}");
             return string.Join("\n", parts);
         }
     }

@@ -54,6 +54,7 @@ internal sealed class AgentPeerServer : IDisposable
     private const int EventSubscriberQueueCapacity = 64;
     private const int MaxTerminalSessions = 8;
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(8);
+    internal static readonly TimeSpan LiteConsoleTimeout = TimeSpan.FromSeconds(18);
     private static readonly TimeSpan UploadTimeout = TimeSpan.FromSeconds(120);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly IReadOnlyDictionary<string, string> EmptyQuery = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -350,7 +351,11 @@ internal sealed class AgentPeerServer : IDisposable
             ? UploadTimeout
             : (method == "POST" && path == "/agent/v1/pair")
                 ? TimeSpan.FromSeconds(24)
-                : (method == "POST" && path == "/agent/v1/clipboard" ? TimeSpan.FromSeconds(20) : IoTimeout);
+                : (method == "POST" && path == "/agent/v1/clipboard")
+                    ? TimeSpan.FromSeconds(20)
+                    : (path is "/agent/v1/preview/thumbnail" or "/agent/v1/files/list" or "/agent/v1/processes" or "/agent/v1/processes/kill")
+                        ? LiteConsoleTimeout
+                        : IoTimeout;
         ioTimeoutCts.CancelAfter(ioTimeout);
         var effectiveCt = ioTimeoutCts.Token;
 
@@ -2057,12 +2062,16 @@ internal sealed class AgentPeerServer : IDisposable
             int? rawRows = query.TryGetValue("rows", out var rStr) && int.TryParse(rStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rVal) ? rVal : null;
             var (cols, rows) = LiteConsolePolicy.NormalizeTerminalSize(rawCols, rawRows);
 
-            var openResult = await _featureHandlers.LiteConsole.OpenTerminalSessionAsync(cols, rows, headerCt).ConfigureAwait(false);
+            using var openTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+            openTimeoutCts.CancelAfter(LiteConsoleTimeout);
+            var openCt = openTimeoutCts.Token;
+
+            var openResult = await _featureHandlers.LiteConsole.OpenTerminalSessionAsync(cols, rows, openCt).ConfigureAwait(false);
             if (!openResult.Ok || openResult.Session is null)
             {
                 var errCode = openResult.ErrorCode ?? LiteConsoleErrorCodes.BadRequest;
                 var code = MapLiteConsoleErrorStatusCode(errCode);
-                await WriteLiteConsoleErrorAsync(stream, code, errCode, openResult.Message ?? "启动远程迷你终端失败。", headerCt).ConfigureAwait(false);
+                await WriteLiteConsoleErrorAsync(stream, code, errCode, openResult.Message ?? "启动远程迷你终端失败。", openCt).ConfigureAwait(false);
                 return;
             }
 
@@ -2081,7 +2090,7 @@ internal sealed class AgentPeerServer : IDisposable
                 }
             }
 
-            await AgentWebSocketFrame.WriteUpgradeResponseAsync(stream, secWebSocketKey, headerCt).ConfigureAwait(false);
+            await AgentWebSocketFrame.WriteUpgradeResponseAsync(stream, secWebSocketKey, openCt).ConfigureAwait(false);
 
             using var writeLock = new SemaphoreSlim(1, 1);
             using var connCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);

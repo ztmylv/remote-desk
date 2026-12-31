@@ -463,7 +463,7 @@ public partial class MainWindow
             DeviceHardwareMetricsText.Text = item.HardwareMetricsSummary;
             var gpuInfoParts = new List<string>();
             if (hm.GpuMemoryUsedMb is long gvUsed && hm.GpuMemoryTotalMb is long gvTotal && gvTotal > 0)
-                gpuInfoParts.Add($"VRAM {gvUsed / 1024.0:F1}/{gvTotal / 1024.0:F1} GB");
+                gpuInfoParts.Add($"VRAM {LiteConsolePolicy.FormatVramUsage(gvUsed, gvTotal)}");
             if (!string.IsNullOrWhiteSpace(hm.GpuName))
                 gpuInfoParts.Add(hm.GpuName);
             DeviceHardwareMetricsGpuText.Text = string.Join(" · ", gpuInfoParts);

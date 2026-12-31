@@ -464,7 +464,7 @@ public partial class LiteConsoleWindow : Window
 
         var gpuParts = new List<string>();
         if (m.GpuMemoryUsedMb is long gvUsed && m.GpuMemoryTotalMb is long gvTotal && gvTotal > 0)
-            gpuParts.Add($"VRAM {gvUsed / 1024.0:F1}/{gvTotal / 1024.0:F1} GB");
+            gpuParts.Add($"VRAM {LiteConsolePolicy.FormatVramUsage(gvUsed, gvTotal)}");
         if (!string.IsNullOrWhiteSpace(m.GpuName))
             gpuParts.Add(m.GpuName);
         MetricGpuDetailText.Text = gpuParts.Count > 0 ? string.Join(" · ", gpuParts) : "无可用 GPU 遥测";

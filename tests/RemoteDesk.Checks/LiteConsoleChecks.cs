@@ -413,6 +413,22 @@ internal static class LiteConsoleChecks
         {
             RunEndToEndLoopbackTestAsync(tempRoot).GetAwaiter().GetResult();
         });
+
+        yield return ("LiteConsolePolicy.FormatVramUsage formats sub-GB, multi-GB, and small-total VRAM consistently", () =>
+        {
+            Equal("31 MB / 11.9 GB", LiteConsolePolicy.FormatVramUsage(31, 12228));
+            Equal("0 MB / 12 GB", LiteConsolePolicy.FormatVramUsage(0, 12288));
+            Equal("512 MB / 8 GB", LiteConsolePolicy.FormatVramUsage(512, 8192));
+            Equal("3.1 / 11.9 GB", LiteConsolePolicy.FormatVramUsage(3174, 12228));
+            Equal("1.0 / 16 GB", LiteConsolePolicy.FormatVramUsage(1024, 16384));
+            Equal("256 / 512 MB", LiteConsolePolicy.FormatVramUsage(256, 512));
+            Equal("0 MB / 12 GB", LiteConsolePolicy.FormatVramUsage(-10, 12288));
+        });
+
+        yield return ("AgentPeerServer + AgentPeerClient handle concurrent Lite Console burst and fail-closed no_user_session cleanly", () =>
+        {
+            RunConcurrentBurstAndNoSessionTestAsync(tempRoot).GetAwaiter().GetResult();
+        });
     }
 
     private static async Task RunEndToEndLoopbackTestAsync(string tempRoot)
@@ -663,10 +679,104 @@ internal static class LiteConsoleChecks
         Equal(0, server.ActiveTerminalSessionCount);
     }
 
+    private static async Task RunConcurrentBurstAndNoSessionTestAsync(string tempRoot)
+    {
+        AssertTrue(AgentPeerServer.LiteConsoleTimeout >= TimeSpan.FromSeconds(15), "Server LiteConsoleTimeout must accommodate bridge startup.");
+        AssertTrue(AgentPeerClient.LiteConsoleRequestTimeout >= TimeSpan.FromSeconds(15), "Client LiteConsoleRequestTimeout must accommodate bridge startup.");
+
+        var authKey = "test-phase2-burst-hmac-key-fedcba9876543210";
+        var rootDir = Path.Combine(tempRoot, "lite-console-burst-root");
+        Directory.CreateDirectory(rootDir);
+        File.WriteAllText(Path.Combine(rootDir, "probe.txt"), "ok");
+
+        var backend = new FakeLiteConsoleBackend(rootDir);
+        var state = new AgentPeerServerState(
+            DeviceKey: "host-burst-1",
+            Hostname: "DESKTOP-BURST",
+            SunshineReady: true,
+            SunshinePort: 47989,
+            AgentAuthKey: authKey,
+            SecurityPinRequired: false,
+            SecurityPinSalt: null,
+            SecurityPinHash: null,
+            AgentVersion: "2.3.0",
+            LiteConsoleFilesEnabled: true,
+            LiteConsoleProcessesEnabled: true,
+            LiteConsoleTerminalEnabled: true,
+            LiveThumbnailEnabled: true);
+
+        using var server = new AgentPeerServer(
+            () => state,
+            (_, _, _) => Task.FromResult((true, "ok")),
+            featureHandlers: new AgentPeerFeatureHandlers(LiteConsole: backend));
+        server.Start(IPAddress.Loopback, 0);
+        var port = server.BoundPort;
+
+        using var client = new AgentPeerClient();
+
+        // Fire all Lite Console channels simultaneously (matching LiteConsoleWindow startup burst).
+        var statusTask = client.GetStatusAsync("127.0.0.1", port, authKey);
+        var metricsTask = client.GetMetricsAsync("127.0.0.1", port, authKey);
+        var thumbTask = client.GetThumbnailAsync("127.0.0.1", port, authKey, maxWidth: 480, quality: 65);
+        var filesTask = client.ListFilesAsync("127.0.0.1", port, authKey, remotePath: null);
+        var procsTask = client.ListProcessesAsync("127.0.0.1", port, authKey);
+        var termTask = client.ConnectTerminalAsync("127.0.0.1", port, authKey, cols: 100, rows: 30, useQueryAuth: false);
+
+        await Task.WhenAll(statusTask, metricsTask, thumbTask, filesTask, procsTask, termTask);
+
+        var (statusOk, info, _) = await statusTask;
+        Equal(true, statusOk);
+        AssertTrue(info is not null && info.SupportsLiteConsole == true);
+
+        var (metricsCode, metricsResp) = await metricsTask;
+        Equal(200, metricsCode);
+        Equal(true, metricsResp.Ok);
+
+        var (thumbCode, thumbRes) = await thumbTask;
+        Equal(200, thumbCode);
+        Equal(true, thumbRes.Ok);
+        Equal(SampleJpeg.Length, thumbRes.JpegBytes!.Length);
+
+        var (filesCode, filesResp) = await filesTask;
+        Equal(200, filesCode);
+        Equal(true, filesResp.Ok);
+        AssertTrue(filesResp.Entries!.Any(e => e.Name == "probe.txt"));
+
+        var (procsCode, procsResp) = await procsTask;
+        Equal(200, procsCode);
+        Equal(true, procsResp.Ok);
+        AssertTrue(procsResp.Processes!.Count >= 2);
+
+        var termConn = await termTask;
+        Equal(true, termConn.Ok);
+        AssertTrue(termConn.Session is not null);
+        await using (var session = termConn.Session!)
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var ready = await session.ReceiveMessageAsync(cts.Token);
+            AssertTrue(ready is not null);
+            Equal(TerminalMessageTypes.Ready, ready!.Type);
+            await session.SendInputAsync("whoami\r", cts.Token);
+            var echoed = await session.ReceiveMessageAsync(cts.Token);
+            Equal(TerminalMessageTypes.Output, echoed!.Type);
+            Equal("ECHO:whoami\r", echoed.Data);
+            await session.CloseAsync(cts.Token);
+        }
+
+        // Fail-closed no_user_session propagation (e.g. GUI/service when no bridge/desktop is available).
+        backend.HasUserSession = false;
+        var (blockedCode, blockedRes) = await client.GetThumbnailAsync("127.0.0.1", port, authKey, maxWidth: 480, quality: 65);
+        Equal(423, blockedCode);
+        Equal(false, blockedRes.Ok);
+        Equal(ThumbnailBlockedReasons.NoUserSession, blockedRes.BlockedReason);
+        Equal(LiteConsoleErrorCodes.ThumbnailBlocked, blockedRes.ErrorCode);
+    }
+
     private sealed class FakeLiteConsoleBackend(string rootDir) : IAgentLiteConsoleBackend
     {
         public bool PrivacyActive { get; set; }
         public bool DesktopLocked { get; set; }
+        public bool HasUserSession { get; set; } = true;
         public HashSet<int> KilledPids { get; } = [];
 
         public Task<AgentMetricsResponseDto> GetMetricsAsync(CancellationToken ct) =>
@@ -686,7 +796,7 @@ internal static class LiteConsoleChecks
 
         public Task<AgentThumbnailCaptureResult> CaptureThumbnailAsync(int maxWidth, int quality, CancellationToken ct)
         {
-            var gate = LiteConsolePolicy.EvaluateThumbnailGate(true, PrivacyActive, DesktopLocked, true);
+            var gate = LiteConsolePolicy.EvaluateThumbnailGate(true, PrivacyActive, DesktopLocked, HasUserSession);
             if (!gate.Allowed)
             {
                 return Task.FromResult(new AgentThumbnailCaptureResult(

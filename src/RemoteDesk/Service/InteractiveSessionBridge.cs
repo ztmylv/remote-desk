@@ -1355,6 +1355,7 @@ internal sealed class InteractiveClipboardController
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 internal sealed class SessionBridgeServer : IDisposable
 {
+    private const int AcceptLoopConcurrency = 4;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly Dispatcher _dispatcher;
@@ -1367,9 +1368,10 @@ internal sealed class SessionBridgeServer : IDisposable
     private readonly object _recentEventsLock = new();
     private readonly List<SessionBridgeEventMessage> _recentEvents = [];
     private long _eventSeq;
+    private long _lastAcceptErrorLogTicks;
 
     private CancellationTokenSource? _cts;
-    private Task? _loopTask;
+    private Task[]? _loopTasks;
     private Mutex? _instanceMutex;
     private bool _disposed;
 
@@ -1384,7 +1386,7 @@ internal sealed class SessionBridgeServer : IDisposable
 
     public bool Start()
     {
-        if (_disposed || _loopTask is not null)
+        if (_disposed || _loopTasks is not null)
             return IsListening;
 
         var mutex = new Mutex(initiallyOwned: true, @"Local\RemoteDeskSessionBridgeLock", out var createdNew);
@@ -1398,7 +1400,26 @@ internal sealed class SessionBridgeServer : IDisposable
         _instanceMutex = mutex;
         _cts = new CancellationTokenSource();
         IsListening = true;
-        _loopTask = Task.Run(() => RunAcceptLoopAsync(_cts.Token), _cts.Token);
+
+        // Create the first server pipe instance synchronously so the pipe object and its DACL
+        // are established before spawning the concurrent accept workers.
+        NamedPipeServerStream? initialPipe = null;
+        try
+        {
+            initialPipe = CreateServerPipeInstance();
+        }
+        catch (Exception ex)
+        {
+            LogAcceptError(ex);
+        }
+
+        var ct = _cts.Token;
+        _loopTasks = new Task[AcceptLoopConcurrency];
+        for (var i = 0; i < AcceptLoopConcurrency; i++)
+        {
+            var seedPipe = i == 0 ? initialPipe : null;
+            _loopTasks[i] = Task.Run(() => RunAcceptLoopAsync(seedPipe, ct), ct);
+        }
         return true;
     }
 
@@ -1445,25 +1466,32 @@ internal sealed class SessionBridgeServer : IDisposable
         return app.Run();
     }
 
-    private async Task RunAcceptLoopAsync(CancellationToken ct)
+    private static NamedPipeServerStream CreateServerPipeInstance()
     {
+        var security = CreatePipeSecurity();
+        return NamedPipeServerStreamAcl.Create(
+            AgentIpcConstants.SessionBridgePipeName,
+            PipeDirection.InOut,
+            NamedPipeServerStream.MaxAllowedServerInstances,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous,
+            // Byte streams carry large clipboard data in chunks. Avoid reserving
+            // 24 MiB for every concurrent status query, launch probe and toggle.
+            inBufferSize: 64 * 1024,
+            outBufferSize: 64 * 1024,
+            security);
+    }
+
+    private async Task RunAcceptLoopAsync(NamedPipeServerStream? initialPipe, CancellationToken ct)
+    {
+        var nextPipe = initialPipe;
         while (!ct.IsCancellationRequested)
         {
-            NamedPipeServerStream? pipe = null;
+            NamedPipeServerStream? pipe = nextPipe;
+            nextPipe = null;
             try
             {
-                var security = CreatePipeSecurity();
-                pipe = NamedPipeServerStreamAcl.Create(
-                    AgentIpcConstants.SessionBridgePipeName,
-                    PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous,
-                    // Byte streams carry large clipboard data in chunks. Avoid reserving
-                    // 24 MiB for every concurrent status query, launch probe and toggle.
-                    inBufferSize: 64 * 1024,
-                    outBufferSize: 64 * 1024,
-                    security);
+                pipe ??= CreateServerPipeInstance();
 
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 var connected = pipe;
@@ -1475,11 +1503,37 @@ internal sealed class SessionBridgeServer : IDisposable
                 pipe?.Dispose();
                 break;
             }
-            catch
+            catch (Exception ex)
             {
                 pipe?.Dispose();
+                LogAcceptError(ex);
                 try { await Task.Delay(300, ct).ConfigureAwait(false); } catch { break; }
             }
+        }
+        nextPipe?.Dispose();
+    }
+
+    private void LogAcceptError(Exception ex)
+    {
+        var nowTicks = DateTime.UtcNow.Ticks;
+        var prevTicks = Interlocked.Read(ref _lastAcceptErrorLogTicks);
+        if (nowTicks - prevTicks < TimeSpan.FromSeconds(30).Ticks)
+            return;
+        if (Interlocked.CompareExchange(ref _lastAcceptErrorLogTicks, nowTicks, prevTicks) != prevTicks)
+            return;
+
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "RemoteDesk",
+                "logs");
+            Directory.CreateDirectory(dir);
+            var line = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] SessionBridgeServer pipe accept error: {ex.GetType().Name}: {ex.Message}{Environment.NewLine}";
+            File.AppendAllText(Path.Combine(dir, "session-bridge.log"), line, Encoding.UTF8);
+        }
+        catch
+        {
         }
     }
 
@@ -2047,7 +2101,7 @@ internal sealed class SessionBridgeServer : IDisposable
         }
     }
 
-    private static PipeSecurity CreatePipeSecurity()
+    internal static PipeSecurity CreatePipeSecurity()
     {
         var security = new PipeSecurity();
         security.AddAccessRule(new PipeAccessRule(
@@ -2058,6 +2112,17 @@ internal sealed class SessionBridgeServer : IDisposable
             new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
             PipeAccessRights.FullControl,
             AccessControlType.Allow));
+        var currentUser = WindowsIdentity.GetCurrent().User;
+        if (currentUser is not null && !currentUser.IsWellKnown(WellKnownSidType.LocalSystemSid))
+        {
+            // Grant the pipe creator FullControl (including PipeAccessRights.CreateNewInstance)
+            // so unelevated UAC-split admin or standard desktop users can create server instances
+            // #2..#N after the first client (e.g. events_subscribe) connects.
+            security.AddAccessRule(new PipeAccessRule(
+                currentUser,
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
+        }
         security.AddAccessRule(new PipeAccessRule(
             new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
             PipeAccessRights.ReadWrite,

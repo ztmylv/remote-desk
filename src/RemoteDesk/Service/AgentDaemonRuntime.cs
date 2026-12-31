@@ -1384,6 +1384,14 @@ internal sealed class AgentDaemonRuntime : IDisposable
             new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
             PipeAccessRights.FullControl,
             AccessControlType.Allow));
+        var currentUser = WindowsIdentity.GetCurrent().User;
+        if (currentUser is not null && !currentUser.IsWellKnown(WellKnownSidType.LocalSystemSid))
+        {
+            security.AddAccessRule(new PipeAccessRule(
+                currentUser,
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
+        }
         security.AddAccessRule(new PipeAccessRule(
             new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
             PipeAccessRights.ReadWrite,

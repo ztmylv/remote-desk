@@ -17,9 +17,10 @@ namespace RemoteDesk;
 internal sealed class HostSystemOperations : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan BridgeEnsureFailureCooldown = TimeSpan.FromMilliseconds(1500);
 
     private readonly bool _isSystemService;
-    private readonly SemaphoreSlim _bridgeLaunchLock = new(1, 1);
+    private readonly object _bridgeEnsureStateLock = new();
     private readonly SemaphoreSlim _sessionCleanupLock = new(1, 1);
     private readonly SemaphoreSlim _eventRelayWakeup = new(0, 1);
     private readonly object _eventRelayLock = new();
@@ -27,6 +28,8 @@ internal sealed class HostSystemOperations : IDisposable
     private readonly Action<string>? _logger;
     private readonly WindowsHardwareMetricsSampler _metricsSampler;
     private readonly WindowsLiteConsoleBackend _liteConsoleBackend;
+    private Task<bool>? _inFlightBridgeEnsureTask;
+    private DateTimeOffset _lastBridgeEnsureFailedUtc = DateTimeOffset.MinValue;
     private CancellationTokenSource? _eventRelayCts;
     private Task? _eventRelayTask;
     private IntPtr _sunshineJobHandle = IntPtr.Zero;
@@ -335,7 +338,6 @@ internal sealed class HostSystemOperations : IDisposable
         StopPrivacyEventRelay();
         CloseTrackedSunshineJobObject();
         _metricsSampler.Dispose();
-        _bridgeLaunchLock.Dispose();
         _sessionCleanupLock.Dispose();
         _eventRelayWakeup.Dispose();
     }
@@ -739,31 +741,87 @@ internal sealed class HostSystemOperations : IDisposable
 
     private async Task<bool> EnsureInteractiveSessionBridgeAsync(CancellationToken ct)
     {
-        await _bridgeLaunchLock.WaitAsync(ct).ConfigureAwait(false);
+        // Fast-fail if there is no logged-in interactive console user session at all.
+        if (TryGetActiveInteractiveUserSid() is null)
+            return false;
+
+        Task<bool> sharedTask;
+        lock (_bridgeEnsureStateLock)
+        {
+            if (_inFlightBridgeEnsureTask is { IsCompleted: false } existing)
+            {
+                sharedTask = existing;
+            }
+            else if ((DateTimeOffset.UtcNow - _lastBridgeEnsureFailedUtc) < BridgeEnsureFailureCooldown)
+            {
+                return false;
+            }
+            else
+            {
+                sharedTask = RunEnsureInteractiveSessionBridgeCoreAsync();
+                _inFlightBridgeEnsureTask = sharedTask;
+            }
+        }
+
+        return await sharedTask.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> RunEnsureInteractiveSessionBridgeCoreAsync()
+    {
+        var ok = false;
         try
         {
-            if (await IsPipeReachableAsync(ct).ConfigureAwait(false))
+            using var internalCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var token = internalCts.Token;
+
+            if (await IsPipeReachableAsync(token).ConfigureAwait(false))
+            {
+                ok = true;
                 return true;
+            }
 
             var exePath = Environment.ProcessPath;
             if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
                 return false;
 
             if (!LaunchInActiveConsoleSession(exePath))
+            {
+                _logger?.Invoke("Failed to launch InteractiveSessionBridge in active console session.");
                 return false;
+            }
 
             for (var i = 0; i < 16; i++)
             {
-                await Task.Delay(150, ct).ConfigureAwait(false);
-                if (await IsPipeReachableAsync(ct).ConfigureAwait(false))
+                await Task.Delay(120, token).ConfigureAwait(false);
+                if (await IsPipeReachableAsync(token).ConfigureAwait(false))
+                {
+                    ok = true;
                     return true;
+                }
             }
 
+            _logger?.Invoke("InteractiveSessionBridge did not become reachable within timeout after launch.");
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _logger?.Invoke($"EnsureInteractiveSessionBridge error: {ex.Message}");
             return false;
         }
         finally
         {
-            _bridgeLaunchLock.Release();
+            lock (_bridgeEnsureStateLock)
+            {
+                if (!ok)
+                    _lastBridgeEnsureFailedUtc = DateTimeOffset.UtcNow;
+                else
+                    _lastBridgeEnsureFailedUtc = DateTimeOffset.MinValue;
+                _inFlightBridgeEnsureTask = null;
+            }
         }
     }
 
@@ -773,7 +831,7 @@ internal sealed class HostSystemOperations : IDisposable
         {
             using var pipe = new NamedPipeClientStream(".", AgentIpcConstants.SessionBridgePipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(200);
+            cts.CancelAfter(120);
             await pipe.ConnectAsync(cts.Token).ConfigureAwait(false);
             return true;
         }
