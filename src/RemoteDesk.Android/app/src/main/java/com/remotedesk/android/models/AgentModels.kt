@@ -578,6 +578,8 @@ data class RemoteProcessInfo(
     val memoryMb: Double = 0.0,
     val userName: String? = null,
     val isProtected: Boolean = false,
+    val gpuPercent: Double? = null,
+    val gpuMemoryMb: Double? = null,
 )
 
 @Serializable

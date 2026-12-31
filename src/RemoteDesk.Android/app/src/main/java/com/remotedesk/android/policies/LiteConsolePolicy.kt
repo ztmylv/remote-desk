@@ -6,10 +6,18 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import com.remotedesk.android.models.HardwareMetricsSnapshot
+import com.remotedesk.android.models.RemoteProcessInfo
 import com.remotedesk.android.models.ThumbnailBlockedReasons
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.round
+
+enum class ProcessSortOrder(val label: String) {
+    CPU("CPU"),
+    GPU("GPU"),
+    MEMORY("内存"),
+    NAME("名称"),
+}
 
 data class SharedFileItem(
     val uriString: String,
@@ -217,6 +225,66 @@ object LiteConsolePolicy {
         val normalized = normalizeProcessName(processName)
         if (normalized.isEmpty()) return false
         return normalized in PROTECTED_PROCESS_NAMES
+    }
+
+    fun sortProcesses(
+        processes: List<RemoteProcessInfo>,
+        sortOrder: ProcessSortOrder,
+    ): List<RemoteProcessInfo> = when (sortOrder) {
+        ProcessSortOrder.CPU -> processes.sortedWith(
+            compareByDescending<RemoteProcessInfo> { it.cpuPercent.takeIf(Double::isFinite) ?: 0.0 }
+                .thenByDescending { it.memoryMb.takeIf(Double::isFinite) ?: 0.0 }
+                .thenByDescending { it.gpuPercent?.takeIf(Double::isFinite) ?: -1.0 }
+                .thenByDescending { it.gpuMemoryMb?.takeIf(Double::isFinite) ?: -1.0 }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                .thenBy { it.pid },
+        )
+
+        ProcessSortOrder.GPU -> processes.sortedWith(
+            compareByDescending<RemoteProcessInfo> { it.gpuPercent?.takeIf(Double::isFinite) ?: -1.0 }
+                .thenByDescending { it.gpuMemoryMb?.takeIf(Double::isFinite) ?: -1.0 }
+                .thenByDescending { it.cpuPercent.takeIf(Double::isFinite) ?: 0.0 }
+                .thenByDescending { it.memoryMb.takeIf(Double::isFinite) ?: 0.0 }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                .thenBy { it.pid },
+        )
+
+        ProcessSortOrder.MEMORY -> processes.sortedWith(
+            compareByDescending<RemoteProcessInfo> { it.memoryMb.takeIf(Double::isFinite) ?: 0.0 }
+                .thenByDescending { it.cpuPercent.takeIf(Double::isFinite) ?: 0.0 }
+                .thenByDescending { it.gpuPercent?.takeIf(Double::isFinite) ?: -1.0 }
+                .thenByDescending { it.gpuMemoryMb?.takeIf(Double::isFinite) ?: -1.0 }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                .thenBy { it.pid },
+        )
+
+        ProcessSortOrder.NAME -> processes.sortedWith(
+            compareBy<RemoteProcessInfo, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+                .thenBy { it.pid },
+        )
+    }
+
+    fun formatProcessGpuMemory(gpuMemoryMb: Double?): String? {
+        val memMb = gpuMemoryMb?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+        return if (memMb >= 1024.0) {
+            String.format(Locale.US, "%.1f GB", memMb / 1024.0)
+        } else {
+            String.format(Locale.US, "%.0f MB", memMb)
+        }
+    }
+
+    fun formatProcessGpuUsage(gpuPercent: Double?, gpuMemoryMb: Double?): String? {
+        val pct = gpuPercent?.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(100.0)
+        val memMb = gpuMemoryMb?.takeIf { it.isFinite() && it >= 0.0 }
+        return when {
+            pct != null && memMb != null && memMb > 0.0 -> {
+                val memText = formatProcessGpuMemory(memMb)!!
+                String.format(Locale.US, "GPU %.1f%% · %s", pct, memText)
+            }
+            pct != null -> String.format(Locale.US, "GPU %.1f%%", pct)
+            memMb != null -> "GPU ${formatProcessGpuMemory(memMb)}"
+            else -> null
+        }
     }
 
     fun sanitizeFileName(rawName: String?, fallback: String = "shared_file"): String {

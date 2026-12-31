@@ -5,6 +5,8 @@ import com.remotedesk.android.models.AgentPeerInfoDto
 import com.remotedesk.android.models.HardwareMetricsSnapshot
 import com.remotedesk.android.models.LiteConsoleErrorCodes
 import com.remotedesk.android.models.LiteConsoleHeaders
+import com.remotedesk.android.models.RemoteProcessInfo
+import com.remotedesk.android.models.RemoteProcessListResponse
 import com.remotedesk.android.models.SyncHealthResponse
 import com.remotedesk.android.models.SyncedDeviceInfo
 import com.remotedesk.android.models.TerminalMessage
@@ -14,6 +16,7 @@ import com.remotedesk.android.network.AgentPeerClient
 import com.remotedesk.android.network.SyncApiClient
 import com.remotedesk.android.network.TerminalSessionListener
 import com.remotedesk.android.policies.LiteConsolePolicy
+import com.remotedesk.android.policies.ProcessSortOrder
 import com.remotedesk.android.security.AgentHmacAuth
 import com.remotedesk.android.security.CryptoHexHelpers
 import kotlinx.coroutines.runBlocking
@@ -632,6 +635,193 @@ class LiteConsoleTest {
         val kill = peer.killProcess(host, port, authKey, pid = 4)
         assertFalse(kill.ok)
         assertEquals(LiteConsoleErrorCodes.PROTECTED_PROCESS, kill.errorCode)
+    }
+
+    @Test
+    fun processJsonParsesWithAndWithoutGpuFieldsAndPreservesThroughClient() = runBlocking {
+        val rawResponse = """
+            {
+              "ok": true,
+              "processes": [
+                {
+                  "pid": 1001,
+                  "name": "blender.exe",
+                  "cpuPercent": 24.5,
+                  "memoryMb": 2048.0,
+                  "userName": "alice",
+                  "isProtected": false,
+                  "gpuPercent": 64.2,
+                  "gpuMemoryMb": 4096.0
+                },
+                {
+                  "pid": 1002,
+                  "name": "python.exe",
+                  "cpuPercent": 8.0,
+                  "memoryMb": 512.0,
+                  "gpuPercent": null,
+                  "gpuMemoryMb": 1228.8
+                },
+                {
+                  "pid": 1003,
+                  "name": "legacy_app.exe",
+                  "cpuPercent": 5.0,
+                  "memoryMb": 128.0
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = json.decodeFromString<RemoteProcessListResponse>(rawResponse)
+        assertTrue(decoded.ok)
+        assertEquals(3, decoded.processes.size)
+
+        val full = decoded.processes[0]
+        assertEquals(64.2, full.gpuPercent!!, 0.001)
+        assertEquals(4096.0, full.gpuMemoryMb!!, 0.001)
+
+        val memOnly = decoded.processes[1]
+        assertNull(memOnly.gpuPercent)
+        assertEquals(1228.8, memOnly.gpuMemoryMb!!, 0.001)
+
+        val legacy = decoded.processes[2]
+        assertNull(legacy.gpuPercent)
+        assertNull(legacy.gpuMemoryMb)
+
+        // Also verify AgentPeerClient.listProcesses preserves gpuPercent & gpuMemoryMb
+        val peer = AgentPeerClient(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                Response.Builder()
+                    .protocol(Protocol.HTTP_1_1)
+                    .request(chain.request())
+                    .code(200)
+                    .message("OK")
+                    .body(rawResponse.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }.build(),
+        )
+        val clientRes = peer.listProcesses(host, port, authKey)
+        assertTrue(clientRes.ok)
+        assertEquals(64.2, clientRes.processes[0].gpuPercent!!, 0.001)
+        assertEquals(4096.0, clientRes.processes[0].gpuMemoryMb!!, 0.001)
+        assertNull(clientRes.processes[1].gpuPercent)
+        assertEquals(1228.8, clientRes.processes[1].gpuMemoryMb!!, 0.001)
+        assertNull(clientRes.processes[2].gpuPercent)
+        assertNull(clientRes.processes[2].gpuMemoryMb)
+    }
+
+    @Test
+    fun processGpuSortOrdersGpuPercentThenGpuMemOnlyThenNullWithCpuMemoryTieBreaks() {
+        val highGpu = RemoteProcessInfo(
+            pid = 1,
+            name = "game.exe",
+            cpuPercent = 12.0,
+            memoryMb = 800.0,
+            gpuPercent = 42.5,
+            gpuMemoryMb = 1024.0,
+        )
+        val tieGpuHigherMem = RemoteProcessInfo(
+            pid = 2,
+            name = "render_a.exe",
+            cpuPercent = 10.0,
+            memoryMb = 600.0,
+            gpuPercent = 18.5,
+            gpuMemoryMb = 2048.0,
+        )
+        val tieGpuLowerMem = RemoteProcessInfo(
+            pid = 3,
+            name = "render_b.exe",
+            cpuPercent = 90.0,
+            memoryMb = 4000.0,
+            gpuPercent = 18.5,
+            gpuMemoryMb = 512.0,
+        )
+        val zeroGpuPercent = RemoteProcessInfo(
+            pid = 4,
+            name = "idle_gpu.exe",
+            cpuPercent = 1.0,
+            memoryMb = 100.0,
+            gpuPercent = 0.0,
+            gpuMemoryMb = 64.0,
+        )
+        val gpuMemOnlyHigh = RemoteProcessInfo(
+            pid = 5,
+            name = "cuda_worker.exe",
+            cpuPercent = 2.0,
+            memoryMb = 300.0,
+            gpuPercent = null,
+            gpuMemoryMb = 1536.0,
+        )
+        val gpuMemOnlyLow = RemoteProcessInfo(
+            pid = 6,
+            name = "tray_gl.exe",
+            cpuPercent = 50.0,
+            memoryMb = 900.0,
+            gpuPercent = null,
+            gpuMemoryMb = 128.0,
+        )
+        val nullGpuHighCpu = RemoteProcessInfo(
+            pid = 7,
+            name = "compiler.exe",
+            cpuPercent = 85.0,
+            memoryMb = 250.0,
+            gpuPercent = null,
+            gpuMemoryMb = null,
+        )
+        val nullGpuTieCpuHighMem = RemoteProcessInfo(
+            pid = 8,
+            name = "browser.exe",
+            cpuPercent = 20.0,
+            memoryMb = 1800.0,
+            gpuPercent = null,
+            gpuMemoryMb = null,
+        )
+        val nullGpuTieCpuLowMem = RemoteProcessInfo(
+            pid = 9,
+            name = "editor.exe",
+            cpuPercent = 20.0,
+            memoryMb = 400.0,
+            gpuPercent = null,
+            gpuMemoryMb = null,
+        )
+
+        val shuffled = listOf(
+            nullGpuTieCpuLowMem,
+            gpuMemOnlyLow,
+            tieGpuLowerMem,
+            nullGpuHighCpu,
+            zeroGpuPercent,
+            highGpu,
+            nullGpuTieCpuHighMem,
+            gpuMemOnlyHigh,
+            tieGpuHigherMem,
+        )
+
+        val gpuSorted = LiteConsolePolicy.sortProcesses(shuffled, ProcessSortOrder.GPU)
+        assertEquals(
+            listOf(1, 2, 3, 4, 5, 6, 7, 8, 9),
+            gpuSorted.map { it.pid },
+        )
+
+        // Verify other sort modes remain intact
+        val cpuSorted = LiteConsolePolicy.sortProcesses(shuffled, ProcessSortOrder.CPU)
+        assertEquals(3, cpuSorted.first().pid) // 90% CPU
+
+        val memSorted = LiteConsolePolicy.sortProcesses(shuffled, ProcessSortOrder.MEMORY)
+        assertEquals(3, memSorted.first().pid) // 4000 MB
+
+        val nameSorted = LiteConsolePolicy.sortProcesses(shuffled, ProcessSortOrder.NAME)
+        assertEquals("browser.exe", nameSorted.first().name)
+    }
+
+    @Test
+    fun formatProcessGpuUsageFormatsPercentMemoryAndNullFallback() {
+        assertEquals("GPU 18.5% · 1.2 GB", LiteConsolePolicy.formatProcessGpuUsage(18.5, 1228.8))
+        assertEquals("GPU 18.5% · 256 MB", LiteConsolePolicy.formatProcessGpuUsage(18.5, 256.0))
+        assertEquals("GPU 18.5%", LiteConsolePolicy.formatProcessGpuUsage(18.5, null))
+        assertEquals("GPU 18.5%", LiteConsolePolicy.formatProcessGpuUsage(18.5, 0.0))
+        assertEquals("GPU 1.5 GB", LiteConsolePolicy.formatProcessGpuUsage(null, 1536.0))
+        assertEquals("GPU 512 MB", LiteConsolePolicy.formatProcessGpuUsage(null, 512.0))
+        assertNull(LiteConsolePolicy.formatProcessGpuUsage(null, null))
     }
 
     @Test

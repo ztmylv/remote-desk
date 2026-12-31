@@ -125,11 +125,7 @@ enum class LiteConsoleTab(val title: String) {
     TERMINAL("终端"),
 }
 
-enum class ProcessSortOrder(val label: String) {
-    CPU("CPU"),
-    MEMORY("内存"),
-    NAME("名称"),
-}
+typealias ProcessSortOrder = com.remotedesk.android.policies.ProcessSortOrder
 
 data class LiteConsoleTransferState(
     val fileName: String,
@@ -206,19 +202,7 @@ data class LiteConsoleUiState(
                         (it.userName?.contains(q, ignoreCase = true) == true)
                 }
             }
-            return when (processSortBy) {
-                ProcessSortOrder.CPU -> base.sortedWith(
-                    compareByDescending<RemoteProcessInfo> { it.cpuPercent }
-                        .thenByDescending { it.memoryMb },
-                )
-                ProcessSortOrder.MEMORY -> base.sortedWith(
-                    compareByDescending<RemoteProcessInfo> { it.memoryMb }
-                        .thenByDescending { it.cpuPercent },
-                )
-                ProcessSortOrder.NAME -> base.sortedWith(
-                    compareBy(String.CASE_INSENSITIVE_ORDER) { it.name },
-                )
-            }
+            return LiteConsolePolicy.sortProcesses(base, processSortBy)
         }
 }
 

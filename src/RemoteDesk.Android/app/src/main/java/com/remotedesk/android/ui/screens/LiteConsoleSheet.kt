@@ -1052,16 +1052,23 @@ private fun ProcessesTabContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            for (order in ProcessSortOrder.entries) {
-                RDQuietButton(
-                    onClick = { onSortChange(order) },
-                    isSelected = state.processSortBy == order,
-                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
-                ) {
-                    Text(order.label, fontSize = 12.sp)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (order in ProcessSortOrder.entries) {
+                    RDQuietButton(
+                        onClick = { onSortChange(order) },
+                        isSelected = state.processSortBy == order,
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                    ) {
+                        Text(order.label, fontSize = 12.sp)
+                    }
                 }
             }
-            Spacer(Modifier.weight(1f))
             RDQuietButton(
                 onClick = onRefresh,
                 enabled = !state.processesLoading,
@@ -1105,6 +1112,7 @@ private fun ProcessesTabContent(
                     items(list, key = { "${it.pid}-${it.name}" }) { proc ->
                         val protectedProc = proc.isProtected || LiteConsolePolicy.isProtectedProcess(proc.name, proc.pid)
                         val isKilling = state.killingPid == proc.pid
+                        val gpuUsageLabel = LiteConsolePolicy.formatProcessGpuUsage(proc.gpuPercent, proc.gpuMemoryMb)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1115,7 +1123,7 @@ private fun ProcessesTabContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1138,6 +1146,9 @@ private fun ProcessesTabContent(
                                         append("PID ${proc.pid}")
                                         append(String.format(Locale.US, " · CPU %.1f%%", proc.cpuPercent))
                                         append(String.format(Locale.US, " · %.0f MB", proc.memoryMb))
+                                        if (gpuUsageLabel == null && state.processSortBy == ProcessSortOrder.GPU) {
+                                            append(" · GPU -")
+                                        }
                                         proc.userName?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
                                     },
                                     fontSize = 11.5.sp,
@@ -1146,6 +1157,17 @@ private fun ProcessesTabContent(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (gpuUsageLabel != null) {
+                                    val gpuTone = when {
+                                        (proc.gpuPercent ?: 0.0) >= 85.0 -> RDBadgeTone.DANGER
+                                        (proc.gpuPercent ?: 0.0) >= 50.0 -> RDBadgeTone.WARNING
+                                        else -> RDBadgeTone.PURPLE
+                                    }
+                                    RDStatusBadge(
+                                        text = gpuUsageLabel,
+                                        tone = gpuTone,
+                                    )
+                                }
                             }
                             RDQuietButton(
                                 onClick = { onRequestKill(proc) },
