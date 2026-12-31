@@ -62,7 +62,7 @@ git diff --check
 
 1. 用户要求发布时，先查 `git fetch origin --tags`、`gh release list`、`git status -sb`。确认远端分支、下一个版本和将要发布的提交。保留已有发布及标签。
 2. 以 `src/RemoteDesk/RemoteDesk.csproj` 的 Version 为基准。用 `git grep -n -F '旧版本号' -- src packaging .github README.md README.en.md docs` 清点各项目版本、Agent 常量、Gradle、脚本回退值、界面、徽章和示例文件名。保留历史说明、测试样例和第三方依赖版本。
-3. 检查 `git diff --cached --check` 和暂存文件清单。推送后用 `gh run list --commit <SHA>` 找到对应运行。Windows 在本地执行 `./packaging/build.ps1`，产物位于 `artifacts/releases/<版本>/`。核对 Setup.exe、完整 nupkg 和 releases.win.json 中的版本、文件名、大小及哈希。
+3. 检查 `git diff --cached --check` 和暂存文件清单。推送后用 `gh run list --commit <SHA>` 找到对应运行。Windows 在本地执行 `./packaging/build.ps1 -ReleaseNotesPath <发布说明.md>`（省略时自动探测 `artifacts/releases/<版本>/release-notes-v<版本>.md`），通过 `vpk pack --releaseNotes` 将 Markdown 更新日志内嵌写入 `releases.win.json` 的 `NotesMarkdown`，产物位于 `artifacts/releases/<版本>/`。核对 Setup.exe、完整 nupkg 和 releases.win.json 中的版本、文件名、大小、哈希及 `NotesMarkdown` 非空。
 4. main 的四个工作流提供 Ubuntu 22.04 和 24.04 的 amd64 deb、macOS Universal2 dmg 和 zip、iOS 未签名 ipa、Android arm64 Preview apk。Linux 只上传 Actions 产物，需用 `gh run download <运行ID> --dir <独立目录>` 提取。其他三个工作流在 v* 标签上还能自动创建 Release 或覆盖同名附件，发布前检查触发条件，避免重复上传。
-5. 发布说明列出用户可见变化、升级影响、平台限制及验证范围。按平台核对每个包和对应的 .sha256，避免把各平台同名的 SHA256SUMS.txt 混在一起。用同一提交创建版本标签和 Release。发布后复查 Latest、标签 SHA、下载链接、Windows 更新源及附件完整性。
+5. 每个版本发布都必须在两处同步附带详细更新内容（结构化 Markdown 更新日志，列出用户可见变化、升级影响、平台限制及验证范围）：(a) GitHub Release `body`（确保跨端更新弹窗通过 GitHub API 可拉取）；(b) Windows Velopack 打包产物 `releases.win.json` 中的 `NotesMarkdown`（通过 `./packaging/build.ps1 -ReleaseNotesPath <发布说明.md>` 写入），确保国内用户走镜像或 `api.github.com` 限流/超时时，更新弹窗依然能展示完整更新内容而不是「此版本未附带详细更新日志」。按平台核对每个包和对应的 .sha256，避免把各平台同名的 SHA256SUMS.txt 混在一起。用同一提交创建版本标签和 Release。发布后复查 Latest、标签 SHA、下载链接、Windows 更新源、附件完整性，并明确核对 `gh release view v<版本> --json body` 非空且 `releases.win.json` 中 `NotesMarkdown` 非空。
 6. 交接时说明已推送的提交、Release 链接、已通过与未执行的验证、残留的本地改动。遇到失败记录工作流链接、失败步骤和可复现命令。

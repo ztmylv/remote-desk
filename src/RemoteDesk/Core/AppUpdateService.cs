@@ -901,7 +901,16 @@ internal sealed class AppUpdateService
             : null;
     }
 
-    private static string TruncateReleaseNotes(string rawNotes)
+    internal static string ResolveEffectiveReleaseNotes(string? githubNotes, string? velopackNotesMarkdown)
+    {
+        var resolvedGitHub = TruncateReleaseNotes(githubNotes);
+        if (!string.IsNullOrWhiteSpace(resolvedGitHub))
+            return resolvedGitHub;
+
+        return TruncateReleaseNotes(velopackNotesMarkdown);
+    }
+
+    internal static string TruncateReleaseNotes(string? rawNotes)
     {
         if (string.IsNullOrWhiteSpace(rawNotes))
             return string.Empty;

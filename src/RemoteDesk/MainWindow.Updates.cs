@@ -353,13 +353,17 @@ public partial class MainWindow
                 UpdatePromptPolicy.NormalizeVersionTag(targetVersion),
                 StringComparison.OrdinalIgnoreCase);
 
+        var effectiveReleaseNotes = AppUpdateService.ResolveEffectiveReleaseNotes(
+            notesMatchTarget ? githubRelease!.ReleaseNotes : null,
+            updateInfo.TargetFullRelease.NotesMarkdown);
+
         var mergedResult = new ReleaseCheckResult(
             IsUpdateAvailable: true,
             CurrentVersion: CurrentAppVersion,
             LatestVersion: UpdatePromptPolicy.NormalizeVersionTag(targetVersion) ?? targetVersion,
             TagName: notesMatchTarget && !string.IsNullOrWhiteSpace(githubRelease!.TagName) ? githubRelease.TagName : targetTag,
             ReleaseName: notesMatchTarget && !string.IsNullOrWhiteSpace(githubRelease!.ReleaseName) ? githubRelease.ReleaseName : $"RemoteDesk {targetTag}",
-            ReleaseNotes: notesMatchTarget ? githubRelease!.ReleaseNotes : string.Empty,
+            ReleaseNotes: effectiveReleaseNotes,
             ReleasePageUrl: notesMatchTarget && !string.IsNullOrWhiteSpace(githubRelease!.ReleasePageUrl)
                 ? githubRelease.ReleasePageUrl
                 : AppUpdateService.BuildReleasesPageUrl(repo),
@@ -755,11 +759,13 @@ public partial class MainWindow
 
     private async Task<ReleaseCheckResult?> TryFetchGitHubReleaseBestEffortAsync(string repo, CancellationToken ct)
     {
+        using var bestEffortCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bestEffortCts.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            return await updateService.CheckLatestReleaseAsync(CurrentAppVersion, repo, ct);
+            return await updateService.CheckLatestReleaseAsync(CurrentAppVersion, repo, bestEffortCts.Token);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }

@@ -1,4 +1,9 @@
+param(
+    [string]$ReleaseNotesPath = ''
+)
+
 $ErrorActionPreference = 'Stop'
+$callerDir = (Get-Location).Path
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     $project = 'src/RemoteDesk/RemoteDesk.csproj'
@@ -6,6 +11,24 @@ try {
     $work = "artifacts/build/$([guid]::NewGuid().ToString('N'))"
     $stage = "$work/app"
     $output = "artifacts/releases/$version"
+
+    $resolvedReleaseNotesPath = $null
+    if (-not [string]::IsNullOrWhiteSpace($ReleaseNotesPath)) {
+        $candidate = if (Test-Path -LiteralPath $ReleaseNotesPath -PathType Leaf) {
+            $ReleaseNotesPath
+        } else {
+            Join-Path $callerDir $ReleaseNotesPath
+        }
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            throw "Release notes file not found: $ReleaseNotesPath"
+        }
+        $resolvedReleaseNotesPath = (Resolve-Path -LiteralPath $candidate).Path
+    } else {
+        $defaultReleaseNotesPath = "artifacts/releases/$version/release-notes-v$version.md"
+        if (Test-Path -LiteralPath $defaultReleaseNotesPath -PathType Leaf) {
+            $resolvedReleaseNotesPath = (Resolve-Path -LiteralPath $defaultReleaseNotesPath).Path
+        }
+    }
 
     dotnet tool restore
     if ($LASTEXITCODE -ne 0) { throw 'Could not restore the pinned packaging tool.' }
@@ -26,7 +49,30 @@ try {
     }
 
     # Keep the installation separate from the legacy per-user settings directory.
-    dotnet vpk pack --packId RemoteDesk.Windows --packTitle RemoteDesk --packAuthors zhengbaiyang --packVersion $version --packDir $stage --mainExe RemoteDesk.exe --icon src/RemoteDesk/Assets/remotedesk.ico --runtime win-x64 --channel win --delta None --noPortable --shortcuts StartMenuRoot --outputDir "$work/release"
+    $vpkArgs = @(
+        'vpk', 'pack',
+        '--packId', 'RemoteDesk.Windows',
+        '--packTitle', 'RemoteDesk',
+        '--packAuthors', 'zhengbaiyang',
+        '--packVersion', $version,
+        '--packDir', $stage,
+        '--mainExe', 'RemoteDesk.exe',
+        '--icon', 'src/RemoteDesk/Assets/remotedesk.ico',
+        '--runtime', 'win-x64',
+        '--channel', 'win',
+        '--delta', 'None',
+        '--noPortable',
+        '--shortcuts', 'StartMenuRoot',
+        '--outputDir', "$work/release"
+    )
+    if ($resolvedReleaseNotesPath) {
+        $vpkArgs += @('--releaseNotes', $resolvedReleaseNotesPath)
+        Write-Host "Embedding Velopack release notes: $resolvedReleaseNotesPath"
+    } else {
+        Write-Host "WARNING: No release notes file found (auto-checked artifacts/releases/$version/release-notes-v$version.md). releases.win.json will have empty NotesMarkdown! Pass -ReleaseNotesPath <path-to-notes.md> so Windows update prompts still display release notes when api.github.com is unreachable." -ForegroundColor Yellow
+    }
+
+    & dotnet @vpkArgs
     if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed.' }
     New-Item -ItemType Directory -Path $output -Force | Out-Null
     Copy-Item -LiteralPath "$work/release/RemoteDesk.Windows-win-Setup.exe","$work/release/RemoteDesk.Windows-$version-full.nupkg","$work/release/releases.win.json" -Destination $output

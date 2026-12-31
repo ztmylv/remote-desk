@@ -444,6 +444,34 @@ internal static class UpdatePromptChecks
             Equal(true, failedOutcome.Message.Contains("Unable to locate package", StringComparison.Ordinal));
             Equal(true, failedOutcome.FallbackCommand.Contains(validPath, StringComparison.Ordinal));
         }),
+
+        ("AppUpdateService.ResolveEffectiveReleaseNotes prefers GitHub notes, falls back to Velopack NotesMarkdown, and strips/truncates safely", () =>
+        {
+            // 1. Prefers GitHub release notes when both GitHub notes and Velopack NotesMarkdown are present.
+            var preferred = AppUpdateService.ResolveEffectiveReleaseNotes(
+                "<!-- gh-meta -->\r\n## GitHub 更新内容\r\n\r\n\r\n- 优先展示 GitHub Release 日志",
+                "## Velopack 备用日志\n- 仅回退时展示");
+            Equal("## GitHub 更新内容\n\n- 优先展示 GitHub Release 日志", preferred);
+
+            // 2. Falls back to Velopack NotesMarkdown when GitHub API fails (null), returns empty, or only HTML comments.
+            const string velopackNotes = "<!-- vpk-meta -->\r\n## 主要更新\r\n\r\n\r\n- 修复国内镜像更新弹窗缺失日志";
+            Equal("## 主要更新\n\n- 修复国内镜像更新弹窗缺失日志", AppUpdateService.ResolveEffectiveReleaseNotes(null, velopackNotes));
+            Equal("## 主要更新\n\n- 修复国内镜像更新弹窗缺失日志", AppUpdateService.ResolveEffectiveReleaseNotes("   \r\n  ", velopackNotes));
+            Equal("## 主要更新\n\n- 修复国内镜像更新弹窗缺失日志", AppUpdateService.ResolveEffectiveReleaseNotes("<!-- empty -->", velopackNotes));
+
+            // 3. Truncates long Velopack fallback notes safely without losing the ellipsis marker or leaving HTML comments.
+            var longLine = new string('A', 120);
+            var longNotes = "<!-- secret -->\r\n" + string.Join("\r\n", Enumerable.Repeat(longLine, 50));
+            var truncated = AppUpdateService.ResolveEffectiveReleaseNotes(null, longNotes);
+            Equal(false, truncated.Contains("<!--", StringComparison.Ordinal));
+            Equal(true, truncated.EndsWith("\n…", StringComparison.Ordinal));
+            Equal(true, truncated.Length <= 4002);
+
+            // 4. Returns empty only when both GitHub notes and Velopack NotesMarkdown are absent or effectively empty.
+            Equal(string.Empty, AppUpdateService.ResolveEffectiveReleaseNotes(null, null));
+            Equal(string.Empty, AppUpdateService.ResolveEffectiveReleaseNotes("", "   \t\r\n "));
+            Equal(string.Empty, AppUpdateService.ResolveEffectiveReleaseNotes("<!-- only-comment -->", "<!-- also-comment -->"));
+        }),
     ];
 
     private static void Equal<T>(T expected, T actual)
