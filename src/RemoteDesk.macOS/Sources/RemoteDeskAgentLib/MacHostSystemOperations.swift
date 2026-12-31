@@ -1885,7 +1885,7 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
         return path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
     }
 
-    private func discoverBridgeSocketPath() -> String? {
+    internal func discoverBridgeSocketPath() -> String? {
         if let override = sessionBridgeSocketOverride, !override.isEmpty {
             return FileManager.default.fileExists(atPath: override) ? override : nil
         }
@@ -1909,11 +1909,15 @@ public final class MacHostSystemOperations: HostSystemOperationsProtocol, @unche
         return nil
     }
 
-    internal func forwardToSessionBridge<T: Decodable>(command: String, payloadJson: String? = nil) async -> T? {
+    internal func forwardToSessionBridge<T: Decodable>(
+        command: String,
+        payloadJson: String? = nil,
+        timeoutSeconds: Int = 5
+    ) async -> T? {
         guard let socketPath = discoverBridgeSocketPath() else { return nil }
         let resp = await ipcClient.send(
             AgentIpcRequest(command: command, payloadJson: payloadJson),
-            timeoutSeconds: 5,
+            timeoutSeconds: timeoutSeconds,
             socketPathOverride: socketPath
         )
         guard let json = resp.payloadJson, let data = json.data(using: .utf8) else {

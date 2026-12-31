@@ -109,6 +109,7 @@ public final class AppViewModel: ObservableObject {
     private let autoPairOrchestrator: AutoPairOrchestrator
     private let engineManager = EngineManager()
     private let updateService = AppUpdateService()
+    private let hardwareMetricsSampler = MacHardwareMetricsSampler()
     private var cachedIdentity: GameStreamIdentity?
 
     // MARK: - Navigation & Chrome
@@ -1367,6 +1368,8 @@ public final class AppViewModel: ObservableObject {
         let startMutationVersion = syncMutationVersion
         defer { isSyncingDevices = false }
 
+        let localMetrics = await hardwareMetricsSampler.sampleCachedAsync(maxAgeSeconds: 2.0)
+
         let req = SyncCheckinRequest(
             deviceKey: localDeviceKey,
             name: localDisplayName,
@@ -1380,7 +1383,8 @@ public final class AppViewModel: ObservableObject {
             gpuEncoder: gpuEncoders.first?.encoderName,
             osVersion: AgentIpcConstants.getOsVersionDisplay(),
             controllable: true,
-            deviceRole: "host"
+            deviceRole: "host",
+            hardwareMetrics: localMetrics
         )
 
         do {

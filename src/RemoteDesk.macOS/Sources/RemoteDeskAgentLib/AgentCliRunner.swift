@@ -618,6 +618,10 @@ public final class AgentCliRunner: @unchecked Sendable {
             let sunshineExe = SunshineManager.findSunshineExecutable(selectedPath: settings.sunshinePath)
             let sunshineReady = sunshineExe != nil && SunshineManager.isSunshineRunning()
 
+            let hardwareMetrics = await Task.detached(priority: .utility) {
+                MacHardwareMetricsSampler().sample()
+            }.value
+
             let checkin = try await syncClient.checkinDevice(
                 serverUrl: normalizedUrl,
                 sessionToken: auth.token,
@@ -632,7 +636,8 @@ public final class AgentCliRunner: @unchecked Sendable {
                     agentPort: AgentIpcConstants.defaultAgentPort,
                     securityPinRequired: settings.securityPinRequired,
                     gpuEncoder: gpus.first?.encoderName,
-                    osVersion: AgentIpcConstants.getOsVersionDisplay()
+                    osVersion: AgentIpcConstants.getOsVersionDisplay(),
+                    hardwareMetrics: hardwareMetrics
                 ),
                 expectedThumbprint: expectedThumbprint
             )
@@ -741,6 +746,10 @@ public final class AgentCliRunner: @unchecked Sendable {
         let sunshineExe = SunshineManager.findSunshineExecutable(selectedPath: settings.sunshinePath)
         let sunshineReady = sunshineExe != nil && SunshineManager.isSunshineRunning()
 
+        let hardwareMetrics = await Task.detached(priority: .utility) {
+            MacHardwareMetricsSampler().sample()
+        }.value
+
         do {
             let checkin = try await syncClient.checkinDevice(
                 serverUrl: acc.serverUrl,
@@ -756,7 +765,8 @@ public final class AgentCliRunner: @unchecked Sendable {
                     agentPort: AgentIpcConstants.defaultAgentPort,
                     securityPinRequired: settings.securityPinRequired,
                     gpuEncoder: gpus.first?.encoderName,
-                    osVersion: AgentIpcConstants.getOsVersionDisplay()
+                    osVersion: AgentIpcConstants.getOsVersionDisplay(),
+                    hardwareMetrics: hardwareMetrics
                 ),
                 expectedThumbprint: acc.serverCertThumbprint
             )

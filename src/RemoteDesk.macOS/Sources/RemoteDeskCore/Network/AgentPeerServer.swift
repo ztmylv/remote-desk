@@ -1863,7 +1863,7 @@ public final class AgentPeerServer: @unchecked Sendable {
         }
 
         let descriptor = await backend.openFileForDownload(path: targetPath)
-        guard descriptor.ok, let fileURL = descriptor.fileURL else {
+        guard descriptor.ok, (descriptor.fileURL != nil || descriptor.readRange != nil) else {
             let code = Self.statusCodeForLiteConsoleError(descriptor.errorCode, fallback: 404)
             writeJsonResponse(
                 fd: fd,
@@ -1878,7 +1878,8 @@ public final class AgentPeerServer: @unchecked Sendable {
         }
 
         let totalBytes = descriptor.sizeBytes
-        let fileName = descriptor.fileName ?? fileURL.lastPathComponent
+        let fallbackName = descriptor.fileURL?.lastPathComponent ?? URL(fileURLWithPath: targetPath).lastPathComponent
+        let fileName = descriptor.fileName ?? (fallbackName.isEmpty ? "download.bin" : fallbackName)
         let disposition = Self.buildContentDisposition(fileName: fileName)
         let contentType = descriptor.contentType ?? "application/octet-stream"
 
@@ -1911,7 +1912,68 @@ public final class AgentPeerServer: @unchecked Sendable {
             contentRangeLine = "Content-Range: bytes \(parsedRange.start)-\(parsedRange.end)/\(totalBytes)\r\n"
         }
 
-        guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
+        let headerText = "\(statusLine)\r\n" +
+            "Content-Type: \(contentType)\r\n" +
+            "Accept-Ranges: bytes\r\n" +
+            contentRangeLine +
+            "Content-Length: \(bytesToSend)\r\n" +
+            "\(LiteConsoleHeaders.fileSize): \(totalBytes)\r\n" +
+            "Content-Disposition: \(disposition)\r\n" +
+            "Connection: close\r\n\r\n"
+
+        if let readRange = descriptor.readRange {
+            // Pre-fetch the first chunk when bytesToSend > 0 so permission/bridge errors
+            // still return a clean JSON 403 before HTTP 200/206 headers are emitted.
+            var firstBlock: Data? = nil
+            if bytesToSend > 0 {
+                let firstLen = Int(min(bytesToSend, 512 * 1024))
+                do {
+                    firstBlock = try await readRange(startOffset, firstLen)
+                } catch {
+                    writeJsonResponse(
+                        fd: fd,
+                        status: 403,
+                        reason: "Forbidden",
+                        payload: AgentLiteConsoleErrorDto(
+                            errorCode: LiteConsoleErrorCodes.accessDenied,
+                            message: "无权读取目标文件：\(error.localizedDescription)"
+                        )
+                    )
+                    return
+                }
+            }
+
+            guard writeAll(fd: fd, data: Data(headerText.utf8)) else { return }
+
+            var currentOffset = startOffset
+            var remaining = bytesToSend
+            if let firstBlock, !firstBlock.isEmpty {
+                let toWrite = Int(min(remaining, Int64(firstBlock.count)))
+                let slice = toWrite == firstBlock.count ? firstBlock : firstBlock.prefix(toWrite)
+                if !writeAll(fd: fd, data: Data(slice)) {
+                    return
+                }
+                currentOffset += Int64(toWrite)
+                remaining -= Int64(toWrite)
+            }
+
+            while remaining > 0 {
+                let chunkLen = Int(min(remaining, 512 * 1024))
+                guard let block = try? await readRange(currentOffset, chunkLen), !block.isEmpty else {
+                    break
+                }
+                let toWrite = Int(min(remaining, Int64(block.count)))
+                let slice = toWrite == block.count ? block : block.prefix(toWrite)
+                if !writeAll(fd: fd, data: Data(slice)) {
+                    break
+                }
+                currentOffset += Int64(toWrite)
+                remaining -= Int64(toWrite)
+            }
+            return
+        }
+
+        guard let fileURL = descriptor.fileURL, let handle = try? FileHandle(forReadingFrom: fileURL) else {
             writeJsonResponse(
                 fd: fd,
                 status: 403,
@@ -1942,15 +2004,6 @@ public final class AgentPeerServer: @unchecked Sendable {
             }
         }
 
-        let headerText = "\(statusLine)\r\n" +
-            "Content-Type: \(contentType)\r\n" +
-            "Accept-Ranges: bytes\r\n" +
-            contentRangeLine +
-            "Content-Length: \(bytesToSend)\r\n" +
-            "\(LiteConsoleHeaders.fileSize): \(totalBytes)\r\n" +
-            "Content-Disposition: \(disposition)\r\n" +
-            "Connection: close\r\n\r\n"
-
         guard writeAll(fd: fd, data: Data(headerText.utf8)) else { return }
 
         var remaining = bytesToSend
@@ -1974,11 +2027,8 @@ public final class AgentPeerServer: @unchecked Sendable {
         authKey: String,
         state: AgentPeerServerState
     ) async {
-        guard enforceLiteConsoleFeature(fd: fd, enabled: state.liteConsoleTerminalEnabled, featureName: "轻控制台微型终端") else {
-            return
-        }
-
-        // Verify HMAC via headers OR query parameters (ts, nonce, sig).
+        // Verify HMAC FIRST (headers OR query params: ts, nonce, sig) so unauthenticated LAN
+        // callers receive 401 and cannot probe whether the terminal toggle is enabled.
         let tsStr = headers[AgentHmacAuth.headerTimestamp.lowercased()] ?? queryParams["ts"]
         let nonce = headers[AgentHmacAuth.headerNonce.lowercased()] ?? queryParams["nonce"]
         let sig = headers[AgentHmacAuth.headerSignature.lowercased()] ?? queryParams["sig"]
@@ -2001,6 +2051,10 @@ public final class AgentPeerServer: @unchecked Sendable {
                     message: "WebSocket 终端 HMAC 签名校验失败或已过期。"
                 )
             )
+            return
+        }
+
+        guard enforceLiteConsoleFeature(fd: fd, enabled: state.liteConsoleTerminalEnabled, featureName: "轻控制台微型终端") else {
             return
         }
 

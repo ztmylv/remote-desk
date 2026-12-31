@@ -411,4 +411,142 @@ final class LiteConsoleTests: XCTestCase {
         let decodedClose = try readFrom(closeFrame, requireMasked: false)
         XCTAssertEqual(decodedClose?.opcode, .close)
     }
+
+    // MARK: - 6. WS Terminal Auth Before Feature Toggle & Bridged Range Download
+
+    func testTerminalWebSocketEnforcesHmacBeforeFeatureToggle() async throws {
+        let authKey = "ws-terminal-auth-order-key"
+        let server = AgentPeerServer(
+            getState: {
+                AgentPeerServerState(
+                    deviceKey: "dk-ws-test",
+                    hostname: "mac-host",
+                    sunshineReady: true,
+                    agentAuthKey: authKey,
+                    liteConsoleTerminalEnabled: false
+                )
+            },
+            submitPinCallback: { _, _, _ in (true, "ok", nil) }
+        )
+        try server.start(bindHost: "127.0.0.1", port: 0)
+        defer { server.stop() }
+
+        // 1. Unauthenticated caller MUST receive 401 INVALID_SIGNATURE (never 403 FEATURE_DISABLED).
+        let unauthUrl = URL(string: "http://127.0.0.1:\(server.boundPort)/agent/v1/terminal/ws")!
+        let (unauthData, unauthResp) = try await URLSession.shared.data(from: unauthUrl)
+        let unauthHttp = try XCTUnwrap(unauthResp as? HTTPURLResponse)
+        XCTAssertEqual(unauthHttp.statusCode, 401)
+        let unauthDto = try JSONDecoder().decode(AgentLiteConsoleErrorDto.self, from: unauthData)
+        XCTAssertEqual(unauthDto.errorCode, LiteConsoleErrorCodes.invalidSignature)
+
+        // 2. Authenticated caller with valid HMAC receives 403 FEATURE_DISABLED when toggle is off.
+        let ts = Int64(Date().timeIntervalSince1970)
+        let nonce = CryptoHexHelpers.toLowerHex(CryptoHexHelpers.randomBytes(12))
+        let emptySha = CryptoHexHelpers.sha256Hex(Data())
+        let sig = AgentHmacAuth.computeSignatureFromBodyHash(
+            authKey: authKey,
+            method: "GET",
+            path: "/agent/v1/terminal/ws",
+            timestamp: ts,
+            nonce: nonce,
+            bodySha256Hex: emptySha
+        )
+        var authReq = URLRequest(url: unauthUrl)
+        authReq.setValue("\(ts)", forHTTPHeaderField: AgentHmacAuth.headerTimestamp)
+        authReq.setValue(nonce, forHTTPHeaderField: AgentHmacAuth.headerNonce)
+        authReq.setValue(sig, forHTTPHeaderField: AgentHmacAuth.headerSignature)
+        let (authData, authResp) = try await URLSession.shared.data(for: authReq)
+        let authHttp = try XCTUnwrap(authResp as? HTTPURLResponse)
+        XCTAssertEqual(authHttp.statusCode, 403)
+        let authDto = try JSONDecoder().decode(AgentLiteConsoleErrorDto.self, from: authData)
+        XCTAssertEqual(authDto.errorCode, LiteConsoleErrorCodes.featureDisabled)
+    }
+
+    func testAgentPeerFileDownloadSupportsBridgedReadRangeAndHttpRange() async throws {
+        final class BridgedDownloadBackend: AgentLiteConsoleBackendProtocol, @unchecked Sendable {
+            let payload: Data
+            init(payload: Data) { self.payload = payload }
+
+            func openFileForDownload(path: String) async -> AgentDownloadFileDescriptor {
+                let bytes = payload
+                return AgentDownloadFileDescriptor(
+                    ok: true,
+                    fileURL: nil,
+                    fileName: "bridged-secret.bin",
+                    sizeBytes: Int64(bytes.count),
+                    contentType: "application/octet-stream",
+                    readRange: { offset, length in
+                        let start = max(0, Int(offset))
+                        guard start < bytes.count else { return Data() }
+                        let end = min(bytes.count, start + max(0, length))
+                        return bytes.subdata(in: start..<end)
+                    }
+                )
+            }
+        }
+
+        let authKey = "bridged-download-key"
+        let payload = Data((0..<4096).map { UInt8(($0 * 13 + 7) & 0xFF) })
+        let backend = BridgedDownloadBackend(payload: payload)
+        let server = AgentPeerServer(
+            getState: {
+                AgentPeerServerState(
+                    deviceKey: "dk-dl",
+                    hostname: "mac-host",
+                    sunshineReady: true,
+                    agentAuthKey: authKey,
+                    liteConsoleFilesEnabled: true
+                )
+            },
+            submitPinCallback: { _, _, _ in (true, "ok", nil) },
+            featureHandlers: AgentPeerFeatureHandlers(liteConsoleBackend: backend)
+        )
+        try server.start(bindHost: "127.0.0.1", port: 0)
+        defer { server.stop() }
+
+        func signedDownloadRequest(range: String?) -> URLRequest {
+            let ts = Int64(Date().timeIntervalSince1970)
+            let nonce = CryptoHexHelpers.toLowerHex(CryptoHexHelpers.randomBytes(12))
+            let sig = AgentHmacAuth.computeSignatureFromBodyHash(
+                authKey: authKey,
+                method: "GET",
+                path: "/agent/v1/files/download",
+                timestamp: ts,
+                nonce: nonce,
+                bodySha256Hex: CryptoHexHelpers.sha256Hex(Data())
+            )
+            var req = URLRequest(url: URL(string: "http://127.0.0.1:\(server.boundPort)/agent/v1/files/download?path=%2FUsers%2Falice%2Fbridged-secret.bin")!)
+            req.setValue("\(ts)", forHTTPHeaderField: AgentHmacAuth.headerTimestamp)
+            req.setValue(nonce, forHTTPHeaderField: AgentHmacAuth.headerNonce)
+            req.setValue(sig, forHTTPHeaderField: AgentHmacAuth.headerSignature)
+            if let range {
+                req.setValue(range, forHTTPHeaderField: "Range")
+            }
+            return req
+        }
+
+        // Full 200 OK download
+        let (fullData, fullResp) = try await URLSession.shared.data(for: signedDownloadRequest(range: nil))
+        let fullHttp = try XCTUnwrap(fullResp as? HTTPURLResponse)
+        XCTAssertEqual(fullHttp.statusCode, 200)
+        XCTAssertEqual(fullData, payload)
+
+        // Partial 206 Range download
+        let (partData, partResp) = try await URLSession.shared.data(for: signedDownloadRequest(range: "bytes=100-299"))
+        let partHttp = try XCTUnwrap(partResp as? HTTPURLResponse)
+        XCTAssertEqual(partHttp.statusCode, 206)
+        XCTAssertEqual(partData, payload.subdata(in: 100..<300))
+    }
+
+    #if os(macOS)
+    func testMacHardwareMetricsSamplerCacheAndAsync() async {
+        let sampler = MacHardwareMetricsSampler(defaultCacheTtlSeconds: 2.0)
+        let first = await sampler.sampleCachedAsync(maxAgeSeconds: 2.0)
+        XCTAssertNotNil(first.memoryTotalMb)
+        XCTAssertGreaterThan(first.memoryTotalMb ?? 0, 0)
+
+        let second = await sampler.sampleCachedAsync(maxAgeSeconds: 2.0)
+        XCTAssertEqual(second, first)
+    }
+    #endif
 }

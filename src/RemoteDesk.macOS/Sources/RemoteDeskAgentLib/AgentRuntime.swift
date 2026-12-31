@@ -242,6 +242,113 @@ public final class MacSessionBridgeServer: @unchecked Sendable {
             )
             return encodeResult(ok: res.ok, value: res, error: res.message)
 
+        case AgentIpcConstants.commandFilesStat:
+            guard let json = req.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let payload = try? decoder.decode(MacBridgeFilesStatRequestPayload.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "文件信息请求 JSON 无效。")
+            }
+            if let macOps = hostOps as? MacHostSystemOperations {
+                let res = macOps.statLocalFile(path: payload.path)
+                return encodeResult(ok: res.ok, value: res, error: res.message)
+            }
+            guard let backend = hostOps.liteConsoleBackend else {
+                return AgentIpcResponse(ok: false, error: "当前会话桥接未启用远程文件下载。")
+            }
+            let desc = await backend.openFileForDownload(path: payload.path)
+            let wire = MacBridgeFilesStatResponsePayload(
+                ok: desc.ok,
+                fileName: desc.fileName,
+                sizeBytes: desc.sizeBytes,
+                contentType: desc.contentType,
+                errorCode: desc.errorCode,
+                message: desc.message
+            )
+            return encodeResult(ok: wire.ok, value: wire, error: wire.message)
+
+        case AgentIpcConstants.commandFilesReadRange:
+            guard let json = req.payloadJson,
+                  let data = json.data(using: .utf8),
+                  let payload = try? decoder.decode(MacBridgeFilesReadRangeRequestPayload.self, from: data) else {
+                return AgentIpcResponse(ok: false, error: "文件分段读取请求 JSON 无效。")
+            }
+            if let macOps = hostOps as? MacHostSystemOperations {
+                let res = macOps.readLocalFileRange(path: payload.path, offset: payload.offset, length: payload.length)
+                return encodeResult(ok: res.ok, value: res, error: res.message)
+            }
+            guard let backend = hostOps.liteConsoleBackend else {
+                return AgentIpcResponse(ok: false, error: "当前会话桥接未启用远程文件下载。")
+            }
+            let desc = await backend.openFileForDownload(path: payload.path)
+            guard desc.ok else {
+                let err = MacBridgeFilesReadRangeResponsePayload(
+                    ok: false,
+                    errorCode: desc.errorCode ?? LiteConsoleErrorCodes.accessDenied,
+                    message: desc.message ?? "无权读取目标文件。"
+                )
+                return encodeResult(ok: false, value: err, error: err.message)
+            }
+            guard payload.offset >= 0 else {
+                let err = MacBridgeFilesReadRangeResponsePayload(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.invalidPath,
+                    message: "无效的文件偏移量。"
+                )
+                return encodeResult(ok: false, value: err, error: err.message)
+            }
+            let clampedLen = max(0, min(payload.length, 1024 * 1024))
+            if clampedLen == 0 {
+                let empty = MacBridgeFilesReadRangeResponsePayload(ok: true, bytesRead: 0, dataBase64: "")
+                return encodeResult(ok: true, value: empty, error: nil)
+            }
+            if let reader = desc.readRange {
+                do {
+                    let chunk = try await reader(payload.offset, clampedLen)
+                    let ok = MacBridgeFilesReadRangeResponsePayload(
+                        ok: true,
+                        bytesRead: chunk.count,
+                        dataBase64: chunk.base64EncodedString()
+                    )
+                    return encodeResult(ok: true, value: ok, error: nil)
+                } catch {
+                    let err = MacBridgeFilesReadRangeResponsePayload(
+                        ok: false,
+                        errorCode: LiteConsoleErrorCodes.accessDenied,
+                        message: "读取文件分段失败：\(error.localizedDescription)"
+                    )
+                    return encodeResult(ok: false, value: err, error: err.message)
+                }
+            }
+            guard let fileURL = desc.fileURL else {
+                let err = MacBridgeFilesReadRangeResponsePayload(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.fileNotFound,
+                    message: "无法解析待读取文件路径。"
+                )
+                return encodeResult(ok: false, value: err, error: err.message)
+            }
+            do {
+                let handle = try FileHandle(forReadingFrom: fileURL)
+                defer { try? handle.close() }
+                if payload.offset > 0 {
+                    try handle.seek(toOffset: UInt64(payload.offset))
+                }
+                let chunk = try handle.read(upToCount: clampedLen) ?? Data()
+                let ok = MacBridgeFilesReadRangeResponsePayload(
+                    ok: true,
+                    bytesRead: chunk.count,
+                    dataBase64: chunk.base64EncodedString()
+                )
+                return encodeResult(ok: true, value: ok, error: nil)
+            } catch {
+                let err = MacBridgeFilesReadRangeResponsePayload(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.accessDenied,
+                    message: "读取文件分段失败：\(error.localizedDescription)"
+                )
+                return encodeResult(ok: false, value: err, error: err.message)
+            }
+
         case AgentIpcConstants.commandProcessesList:
             guard let backend = hostOps.liteConsoleBackend else {
                 return AgentIpcResponse(ok: false, error: "当前会话桥接未启用进程列表。")

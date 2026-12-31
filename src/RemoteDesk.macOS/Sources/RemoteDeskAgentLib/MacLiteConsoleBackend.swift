@@ -1,193 +1,9 @@
 import Foundation
 import CoreGraphics
 import ImageIO
-import IOKit
-import Metal
 import UniformTypeIdentifiers
 import Darwin
 import RemoteDeskCore
-
-// MARK: - macOS Hardware Metrics Sampler
-
-/// Samples lightweight macOS CPU, RAM, and GPU metrics using Darwin Mach `host_statistics64`,
-/// `ProcessInfo.physicalMemory`, `MTLCreateSystemDefaultDevice`, and IOKit `IOAccelerator`
-/// `PerformanceStatistics`.
-public final class MacHardwareMetricsSampler: @unchecked Sendable {
-    private struct CpuTicks {
-        let user: UInt64
-        let system: UInt64
-        let idle: UInt64
-        let nice: UInt64
-
-        var total: UInt64 { user &+ system &+ idle &+ nice }
-        var busy: UInt64 { user &+ system &+ nice }
-    }
-
-    private let lock = NSLock()
-    private var previousTicks: CpuTicks?
-
-    public init() {}
-
-    public func sample() -> HardwareMetricsSnapshot {
-        let cpuPercent = sampleCpuPercent()
-        let mem = sampleMemory()
-        let gpu = sampleGpu()
-
-        let raw = HardwareMetricsSnapshot(
-            cpuPercent: cpuPercent,
-            memoryUsedMb: mem.usedMb,
-            memoryTotalMb: mem.totalMb,
-            memoryPercent: mem.percent,
-            gpuPercent: gpu.percent,
-            gpuMemoryUsedMb: gpu.usedMb,
-            gpuMemoryTotalMb: gpu.totalMb,
-            gpuTempC: gpu.tempC,
-            gpuName: gpu.name,
-            sampledAtUtc: Int64(Date().timeIntervalSince1970)
-        )
-        return LiteConsolePolicy.sanitizeHardwareMetrics(raw) ?? raw
-    }
-
-    private func sampleCpuPercent() -> Double? {
-        guard let current = readCpuTicks() else { return nil }
-        let prev: CpuTicks? = lock.withLock {
-            let old = previousTicks
-            previousTicks = current
-            return old
-        }
-
-        if let prev {
-            let deltaTotal = current.total &- prev.total
-            let deltaBusy = current.busy &- prev.busy
-            if deltaTotal > 0 {
-                return (Double(deltaBusy) / Double(deltaTotal)) * 100.0
-            }
-            return 0.0
-        }
-
-        // First call: take a short 50ms delta sample so initial dashboard view is populated.
-        usleep(50_000)
-        guard let second = readCpuTicks() else { return nil }
-        lock.withLock {
-            previousTicks = second
-        }
-        let deltaTotal = second.total &- current.total
-        let deltaBusy = second.busy &- current.busy
-        guard deltaTotal > 0 else { return 0.0 }
-        return (Double(deltaBusy) / Double(deltaTotal)) * 100.0
-    }
-
-    private func readCpuTicks() -> CpuTicks? {
-        var info = host_cpu_load_info_data_t()
-        var count = mach_msg_type_number_t(
-            MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride
-        )
-        let host = mach_host_self()
-        defer { mach_port_deallocate(mach_task_self_, host) }
-
-        let kr: kern_return_t = withUnsafeMutablePointer(to: &info) { ptr in
-            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
-                host_statistics64(host, HOST_CPU_LOAD_INFO, intPtr, &count)
-            }
-        }
-        guard kr == KERN_SUCCESS else { return nil }
-        return CpuTicks(
-            user: UInt64(info.cpu_ticks.0),
-            system: UInt64(info.cpu_ticks.1),
-            idle: UInt64(info.cpu_ticks.2),
-            nice: UInt64(info.cpu_ticks.3)
-        )
-    }
-
-    private func sampleMemory() -> (usedMb: Int64?, totalMb: Int64?, percent: Double?) {
-        let totalBytes = ProcessInfo.processInfo.physicalMemory
-        let totalMb = Int64(totalBytes / (1024 * 1024))
-
-        var vmStats = vm_statistics64_data_t()
-        var count = mach_msg_type_number_t(
-            MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride
-        )
-        let host = mach_host_self()
-        defer { mach_port_deallocate(mach_task_self_, host) }
-
-        let kr: kern_return_t = withUnsafeMutablePointer(to: &vmStats) { ptr in
-            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
-                host_statistics64(host, HOST_VM_INFO64, intPtr, &count)
-            }
-        }
-        guard kr == KERN_SUCCESS else {
-            return (nil, totalMb, nil)
-        }
-
-        let pageSize = UInt64(max(1, getpagesize()))
-        let usedPages = UInt64(vmStats.active_count)
-            &+ UInt64(vmStats.wire_count)
-            &+ UInt64(vmStats.compressor_page_count)
-        let usedBytes = min(totalBytes, usedPages &* pageSize)
-        let usedMb = Int64(usedBytes / (1024 * 1024))
-        let pct = totalBytes > 0 ? (Double(usedBytes) / Double(totalBytes)) * 100.0 : 0.0
-        return (usedMb, totalMb, pct)
-    }
-
-    private func sampleGpu() -> (name: String?, percent: Double?, usedMb: Int64?, totalMb: Int64?, tempC: Double?) {
-        var name: String? = nil
-        var percent: Double? = nil
-        var usedMb: Int64? = nil
-        var totalMb: Int64? = nil
-        var tempC: Double? = nil
-
-        if let device = MTLCreateSystemDefaultDevice() {
-            name = device.name
-            let maxWorkingSet = device.recommendedMaxWorkingSetSize
-            if maxWorkingSet > 0 {
-                totalMb = Int64(maxWorkingSet / (1024 * 1024))
-            }
-            let currentAlloc = device.currentAllocatedSize
-            if currentAlloc > 0 {
-                usedMb = Int64(currentAlloc / (1024 * 1024))
-            }
-        }
-
-        // Best-effort IOKit IOAccelerator PerformanceStatistics probe for real GPU utilization & VRAM.
-        var iterator: io_iterator_t = 0
-        let kr = IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iterator)
-        if kr == KERN_SUCCESS {
-            defer { IOObjectRelease(iterator) }
-            var service = IOIteratorNext(iterator)
-            while service != 0 {
-                defer {
-                    IOObjectRelease(service)
-                    service = IOIteratorNext(iterator)
-                }
-                if let cfProps = IORegistryEntryCreateCFProperty(
-                    service,
-                    "PerformanceStatistics" as CFString,
-                    kCFAllocatorDefault,
-                    0
-                )?.takeRetainedValue() as? [String: Any] {
-                    if percent == nil {
-                        if let util = (cfProps["Device Utilization %"] as? NSNumber)?.doubleValue {
-                            percent = util
-                        } else if let util = (cfProps["Renderer Utilization %"] as? NSNumber)?.doubleValue {
-                            percent = util
-                        }
-                    }
-                    if let inUse = (cfProps["In use system memory"] as? NSNumber)?.int64Value, inUse > 0 {
-                        usedMb = inUse / (1024 * 1024)
-                    } else if let vramUsed = (cfProps["vramUsedBytes"] as? NSNumber)?.int64Value, vramUsed > 0 {
-                        usedMb = vramUsed / (1024 * 1024)
-                    }
-                    if let temp = (cfProps["Temperature(C)"] as? NSNumber)?.doubleValue {
-                        tempC = temp
-                    }
-                    if percent != nil { break }
-                }
-            }
-        }
-
-        return (name, percent, usedMb, totalMb, tempC)
-    }
-}
 
 // MARK: - macOS POSIX openpty Interactive Terminal Session
 
@@ -507,6 +323,73 @@ public struct MacBridgeCommitUploadPayload: Codable, Equatable, Sendable {
     }
 }
 
+public struct MacBridgeFilesStatRequestPayload: Codable, Equatable, Sendable {
+    public var path: String
+
+    public init(path: String) {
+        self.path = path
+    }
+}
+
+public struct MacBridgeFilesStatResponsePayload: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var fileName: String?
+    public var sizeBytes: Int64
+    public var contentType: String?
+    public var errorCode: String?
+    public var message: String?
+
+    public init(
+        ok: Bool,
+        fileName: String? = nil,
+        sizeBytes: Int64 = 0,
+        contentType: String? = nil,
+        errorCode: String? = nil,
+        message: String? = nil
+    ) {
+        self.ok = ok
+        self.fileName = fileName
+        self.sizeBytes = sizeBytes
+        self.contentType = contentType
+        self.errorCode = errorCode
+        self.message = message
+    }
+}
+
+public struct MacBridgeFilesReadRangeRequestPayload: Codable, Equatable, Sendable {
+    public var path: String
+    public var offset: Int64
+    public var length: Int
+
+    public init(path: String, offset: Int64, length: Int) {
+        self.path = path
+        self.offset = offset
+        self.length = length
+    }
+}
+
+public struct MacBridgeFilesReadRangeResponsePayload: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var bytesRead: Int
+    public var dataBase64: String?
+    public var errorCode: String?
+    public var message: String?
+
+    public init(
+        ok: Bool,
+        bytesRead: Int = 0,
+        dataBase64: String? = nil,
+        errorCode: String? = nil,
+        message: String? = nil
+    ) {
+        self.ok = ok
+        self.bytesRead = bytesRead
+        self.dataBase64 = dataBase64
+        self.errorCode = errorCode
+        self.message = message
+    }
+}
+
 // MARK: - MacHostSystemOperations Lite Console Backend Conformance
 
 extension MacHostSystemOperations: AgentLiteConsoleBackendProtocol {
@@ -585,16 +468,17 @@ extension MacHostSystemOperations: AgentLiteConsoleBackendProtocol {
                ) {
                 return bridged
             }
+            // Fail closed: root LaunchDaemon must NEVER browse arbitrary host directories as root.
+            return AgentFileListResponseDto(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.accessDenied,
+                error: LiteConsoleErrorCodes.accessDenied,
+                message: "当前无活跃的 Aqua 用户会话桥接，拒绝以系统权限浏览远程文件。"
+            )
         }
 
         let fm = FileManager.default
-        let homeURL: URL
-        if isSystemService, let consoleUser = detectActiveConsoleUser(),
-           let userHome = resolveHomeDirectory(forUser: consoleUser) {
-            homeURL = userHome
-        } else {
-            homeURL = fm.homeDirectoryForCurrentUser
-        }
+        let homeURL = fm.homeDirectoryForCurrentUser
 
         let targetURL: URL
         if let raw = path?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
@@ -715,11 +599,33 @@ extension MacHostSystemOperations: AgentLiteConsoleBackendProtocol {
         sizeBytes: Int64,
         overwrite: Bool
     ) async -> AgentChunkedUploadCommitResponseDto {
+        let fm = FileManager.default
+        let stagedURL = URL(fileURLWithPath: stagedFilePath)
+        guard fm.fileExists(atPath: stagedURL.path) else {
+            return AgentChunkedUploadCommitResponseDto(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.uploadNotFound,
+                error: LiteConsoleErrorCodes.uploadNotFound,
+                message: "找不到已合并的暂存上传文件。"
+            )
+        }
+
         if isSystemService {
-            // Ensure Aqua user can read the staged assembled file before forwarding.
-            _ = chmod(stagedFilePath, 0o644)
+            // Copy verified staged file out of root-only 0700 /var/folders/... into a
+            // console-user-owned 0600 handoff path so MacSessionBridgeServer can read it,
+            // and fail closed if no Aqua session bridge is reachable.
+            guard let handoffPath = prepareUploadHandoffForBridge(stagedFilePath: stagedURL.path) else {
+                return AgentChunkedUploadCommitResponseDto(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.accessDenied,
+                    error: LiteConsoleErrorCodes.accessDenied,
+                    message: "当前无活跃的 Aqua 用户会话桥接或暂存交接失败，拒绝以系统权限写入上传文件。"
+                )
+            }
+            defer { try? FileManager.default.removeItem(atPath: handoffPath) }
+
             let payload = MacBridgeCommitUploadPayload(
-                stagedFilePath: stagedFilePath,
+                stagedFilePath: handoffPath,
                 destinationDir: destinationDir,
                 sanitizedFileName: sanitizedFileName,
                 sha256Hex: sha256Hex,
@@ -730,20 +636,16 @@ extension MacHostSystemOperations: AgentLiteConsoleBackendProtocol {
                let json = String(data: data, encoding: .utf8),
                let bridged: AgentChunkedUploadCommitResponseDto = await forwardToSessionBridge(
                 command: AgentIpcConstants.commandFilesCommitUpload,
-                payloadJson: json
+                payloadJson: json,
+                timeoutSeconds: 30
                ) {
                 return bridged
             }
-        }
-
-        let fm = FileManager.default
-        let stagedURL = URL(fileURLWithPath: stagedFilePath)
-        guard fm.fileExists(atPath: stagedURL.path) else {
             return AgentChunkedUploadCommitResponseDto(
                 ok: false,
-                errorCode: LiteConsoleErrorCodes.uploadNotFound,
-                error: LiteConsoleErrorCodes.uploadNotFound,
-                message: "找不到已合并的暂存上传文件。"
+                errorCode: LiteConsoleErrorCodes.accessDenied,
+                error: LiteConsoleErrorCodes.accessDenied,
+                message: "Aqua 用户会话桥接未响应，拒绝以系统权限写入上传文件。"
             )
         }
 
@@ -793,41 +695,306 @@ extension MacHostSystemOperations: AgentLiteConsoleBackendProtocol {
     }
 
     public func openFileForDownload(path: String) async -> AgentDownloadFileDescriptor {
+        let pathCheck = LiteConsolePolicy.validateRequestedPath(path)
+        guard pathCheck.ok, let normalizedPath = pathCheck.normalizedPath, !normalizedPath.isEmpty else {
+            return AgentDownloadFileDescriptor(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.invalidPath,
+                message: pathCheck.error ?? "文件路径无效。"
+            )
+        }
+
+        if isSystemService {
+            let statReq = MacBridgeFilesStatRequestPayload(path: normalizedPath)
+            guard let reqData = try? JSONEncoder().encode(statReq),
+                  let reqJson = String(data: reqData, encoding: .utf8),
+                  let stat: MacBridgeFilesStatResponsePayload = await forwardToSessionBridge(
+                    command: AgentIpcConstants.commandFilesStat,
+                    payloadJson: reqJson
+                  ) else {
+                return AgentDownloadFileDescriptor(
+                    ok: false,
+                    errorCode: LiteConsoleErrorCodes.accessDenied,
+                    message: "当前无活跃的 Aqua 用户会话桥接，拒绝以系统权限读取目标文件。"
+                )
+            }
+
+            guard stat.ok else {
+                return AgentDownloadFileDescriptor(
+                    ok: false,
+                    errorCode: stat.errorCode ?? LiteConsoleErrorCodes.fileNotFound,
+                    message: stat.message ?? "无法读取目标文件。"
+                )
+            }
+
+            let bridgeReader: AgentDownloadRangeReader = { [weak self] offset, length in
+                guard let self else {
+                    throw RemoteDeskError.ioError("主机服务已释放，无法继续读取文件。")
+                }
+                let readReq = MacBridgeFilesReadRangeRequestPayload(
+                    path: normalizedPath,
+                    offset: offset,
+                    length: length
+                )
+                guard let rData = try? JSONEncoder().encode(readReq),
+                      let rJson = String(data: rData, encoding: .utf8),
+                      let resp: MacBridgeFilesReadRangeResponsePayload = await self.forwardToSessionBridge(
+                        command: AgentIpcConstants.commandFilesReadRange,
+                        payloadJson: rJson,
+                        timeoutSeconds: 10
+                      ) else {
+                    throw RemoteDeskError.ioError("无法通过 Aqua 用户会话桥接读取文件分片。")
+                }
+                guard resp.ok else {
+                    throw RemoteDeskError.ioError(resp.message ?? "Aqua 用户会话桥接拒绝读取文件分片。")
+                }
+                if resp.bytesRead <= 0 {
+                    return Data()
+                }
+                guard let b64 = resp.dataBase64, let raw = Data(base64Encoded: b64) else {
+                    throw RemoteDeskError.ioError("Aqua 用户会话桥接返回的文件分片编码无效。")
+                }
+                return raw
+            }
+
+            return AgentDownloadFileDescriptor(
+                ok: true,
+                fileURL: nil,
+                fileName: stat.fileName ?? URL(fileURLWithPath: normalizedPath).lastPathComponent,
+                sizeBytes: stat.sizeBytes,
+                contentType: stat.contentType ?? "application/octet-stream",
+                readRange: bridgeReader
+            )
+        }
+
+        let stat = statLocalFile(path: normalizedPath)
+        guard stat.ok else {
+            return AgentDownloadFileDescriptor(
+                ok: false,
+                errorCode: stat.errorCode ?? LiteConsoleErrorCodes.fileNotFound,
+                message: stat.message ?? "无法读取目标文件。"
+            )
+        }
+
+        let expanded = (normalizedPath as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+        return AgentDownloadFileDescriptor(
+            ok: true,
+            fileURL: url,
+            fileName: stat.fileName ?? url.lastPathComponent,
+            sizeBytes: stat.sizeBytes,
+            contentType: stat.contentType ?? "application/octet-stream"
+        )
+    }
+
+    public func statLocalFile(path: String) -> MacBridgeFilesStatResponsePayload {
+        let pathCheck = LiteConsolePolicy.validateRequestedPath(path)
+        guard pathCheck.ok, let normalizedPath = pathCheck.normalizedPath, !normalizedPath.isEmpty else {
+            return MacBridgeFilesStatResponsePayload(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.invalidPath,
+                message: pathCheck.error ?? "文件路径无效。"
+            )
+        }
+
         let fm = FileManager.default
-        let expanded = (path as NSString).expandingTildeInPath
+        let expanded = (normalizedPath as NSString).expandingTildeInPath
         let url = URL(fileURLWithPath: expanded).standardizedFileURL
 
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
-            return AgentDownloadFileDescriptor(
+            return MacBridgeFilesStatResponsePayload(
                 ok: false,
                 errorCode: LiteConsoleErrorCodes.fileNotFound,
                 message: "找不到要下载的文件：\(url.path)"
             )
         }
         guard !isDir.boolValue else {
-            return AgentDownloadFileDescriptor(
+            return MacBridgeFilesStatResponsePayload(
                 ok: false,
                 errorCode: LiteConsoleErrorCodes.invalidPath,
                 message: "不支持直接下载目录，请选择具体文件。"
             )
         }
         guard fm.isReadableFile(atPath: url.path) else {
-            return AgentDownloadFileDescriptor(
+            return MacBridgeFilesStatResponsePayload(
                 ok: false,
                 errorCode: LiteConsoleErrorCodes.accessDenied,
                 message: "无权读取目标文件。"
             )
         }
+        // Verify real open permission (including macOS TCC / ACL checks) before returning metadata.
+        do {
+            let probeHandle = try FileHandle(forReadingFrom: url)
+            try? probeHandle.close()
+        } catch {
+            return MacBridgeFilesStatResponsePayload(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.accessDenied,
+                message: "无权读取目标文件：\(error.localizedDescription)"
+            )
+        }
 
         let size = ((try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
-        return AgentDownloadFileDescriptor(
+        return MacBridgeFilesStatResponsePayload(
             ok: true,
-            fileURL: url,
             fileName: url.lastPathComponent,
             sizeBytes: size,
             contentType: "application/octet-stream"
         )
+    }
+
+    public func readLocalFileRange(path: String, offset: Int64, length: Int) -> MacBridgeFilesReadRangeResponsePayload {
+        let pathCheck = LiteConsolePolicy.validateRequestedPath(path)
+        guard pathCheck.ok, let normalizedPath = pathCheck.normalizedPath, !normalizedPath.isEmpty else {
+            return MacBridgeFilesReadRangeResponsePayload(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.invalidPath,
+                message: pathCheck.error ?? "文件路径无效。"
+            )
+        }
+        guard offset >= 0 else {
+            return MacBridgeFilesReadRangeResponsePayload(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.invalidPath,
+                message: "无效的文件读取偏移量。"
+            )
+        }
+
+        let clampedLength = max(0, min(length, 1024 * 1024))
+        if clampedLength == 0 {
+            return MacBridgeFilesReadRangeResponsePayload(ok: true, bytesRead: 0, dataBase64: "")
+        }
+
+        let fm = FileManager.default
+        let expanded = (normalizedPath as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            return MacBridgeFilesReadRangeResponsePayload(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.fileNotFound,
+                message: "找不到要读取的文件：\(url.path)"
+            )
+        }
+        guard !isDir.boolValue else {
+            return MacBridgeFilesReadRangeResponsePayload(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.invalidPath,
+                message: "不支持直接读取目录。"
+            )
+        }
+
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            if offset > 0 {
+                try handle.seek(toOffset: UInt64(offset))
+            }
+            let chunk = try handle.read(upToCount: clampedLength) ?? Data()
+            return MacBridgeFilesReadRangeResponsePayload(
+                ok: true,
+                bytesRead: chunk.count,
+                dataBase64: chunk.base64EncodedString()
+            )
+        } catch {
+            return MacBridgeFilesReadRangeResponsePayload(
+                ok: false,
+                errorCode: LiteConsoleErrorCodes.accessDenied,
+                message: "读取目标文件失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    /// Copies a verified staged upload file out of root's private temporary directory into a
+    /// console-user-owned `0600` handoff file under `/tmp` using `O_CREAT | O_EXCL | O_NOFOLLOW`
+    /// and descriptor-level `fchmod`/`fchown` so `MacSessionBridgeServer` can commit it safely.
+    private func prepareUploadHandoffForBridge(stagedFilePath: String) -> String? {
+        guard let socketPath = discoverBridgeSocketPath() else {
+            return nil
+        }
+
+        let targetOwnership: (uid: uid_t, gid: gid_t)?
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: socketPath),
+           let uidNum = attrs[.ownerAccountID] as? NSNumber,
+           let gidNum = attrs[.groupOwnerAccountID] as? NSNumber {
+            targetOwnership = (uid_t(uidNum.uint32Value), gid_t(gidNum.uint32Value))
+        } else if let consoleUser = detectActiveConsoleUser(), let pw = getpwnam(consoleUser) {
+            targetOwnership = (pw.pointee.pw_uid, pw.pointee.pw_gid)
+        } else {
+            targetOwnership = nil
+        }
+
+        guard let ownership = targetOwnership else {
+            return nil
+        }
+        // When running as root daemon, never hand off to UID 0.
+        if geteuid() == 0 && ownership.uid == 0 {
+            return nil
+        }
+
+        let handoffPath = "/tmp/remotedesk-upload-handoff-\(UUID().uuidString).tmp"
+        let dstFd = open(handoffPath, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(0o600))
+        guard dstFd >= 0 else {
+            return nil
+        }
+
+        var succeeded = false
+        defer {
+            Darwin.close(dstFd)
+            if !succeeded {
+                _ = Darwin.unlink(handoffPath)
+            }
+        }
+
+        do {
+            let srcHandle = try FileHandle(forReadingFrom: URL(fileURLWithPath: stagedFilePath))
+            defer { try? srcHandle.close() }
+
+            while true {
+                guard let chunk = try srcHandle.read(upToCount: 128 * 1024), !chunk.isEmpty else {
+                    break
+                }
+                let wroteAll: Bool = chunk.withUnsafeBytes { rawBuf in
+                    guard let base = rawBuf.baseAddress else { return true }
+                    var written = 0
+                    while written < chunk.count {
+                        let n = Darwin.write(dstFd, base.advanced(by: written), chunk.count - written)
+                        if n > 0 {
+                            written += n
+                        } else if n < 0 && errno == EINTR {
+                            continue
+                        } else {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                guard wroteAll else {
+                    return nil
+                }
+            }
+        } catch {
+            return nil
+        }
+
+        guard Darwin.fchmod(dstFd, mode_t(0o600)) == 0 else {
+            return nil
+        }
+
+        if geteuid() == 0 {
+            guard Darwin.fchown(dstFd, ownership.uid, ownership.gid) == 0 else {
+                return nil
+            }
+        } else if ownership.uid != geteuid() {
+            guard Darwin.fchown(dstFd, ownership.uid, ownership.gid) == 0 else {
+                return nil
+            }
+        }
+
+        succeeded = true
+        return handoffPath
     }
 
     public func listProcesses() async -> AgentProcessListResponseDto {

@@ -551,6 +551,8 @@ public struct AgentChunkedUploadCommitResponseDto: Codable, Equatable, Sendable 
     }
 }
 
+public typealias AgentDownloadRangeReader = @Sendable (_ offset: Int64, _ length: Int) async throws -> Data
+
 public struct AgentDownloadFileDescriptor: Equatable, Sendable {
     public var ok: Bool
     public var fileURL: URL?
@@ -559,6 +561,9 @@ public struct AgentDownloadFileDescriptor: Equatable, Sendable {
     public var contentType: String?
     public var errorCode: String?
     public var message: String?
+    /// Optional async range reader used when a root host daemon delegates file reads
+    /// to an interactive user session bridge rather than opening files directly as root.
+    public var readRange: AgentDownloadRangeReader?
 
     public init(
         ok: Bool,
@@ -567,7 +572,8 @@ public struct AgentDownloadFileDescriptor: Equatable, Sendable {
         sizeBytes: Int64 = 0,
         contentType: String? = nil,
         errorCode: String? = nil,
-        message: String? = nil
+        message: String? = nil,
+        readRange: AgentDownloadRangeReader? = nil
     ) {
         self.ok = ok
         self.fileURL = fileURL
@@ -576,6 +582,17 @@ public struct AgentDownloadFileDescriptor: Equatable, Sendable {
         self.contentType = contentType
         self.errorCode = errorCode
         self.message = message
+        self.readRange = readRange
+    }
+
+    public static func == (lhs: AgentDownloadFileDescriptor, rhs: AgentDownloadFileDescriptor) -> Bool {
+        lhs.ok == rhs.ok
+            && lhs.fileURL == rhs.fileURL
+            && lhs.fileName == rhs.fileName
+            && lhs.sizeBytes == rhs.sizeBytes
+            && lhs.contentType == rhs.contentType
+            && lhs.errorCode == rhs.errorCode
+            && lhs.message == rhs.message
     }
 }
 

@@ -590,4 +590,122 @@ final class MacHostSystemOperationsTests: XCTestCase {
         XCTAssertEqual(captured.first?.privacyEnabled, false)
         XCTAssertTrue(runner.invocations.contains { $0.executablePath.contains("CGSession") && $0.arguments == ["-suspend"] })
     }
+
+    func testSystemServiceLiteConsoleFailsClosedWithoutSessionBridge() async throws {
+        let missingBridgeSocket = "/tmp/rd-missing-\(UUID().uuidString.prefix(8)).sock"
+        let sampleFile = tempDir.appendingPathComponent("secret.txt")
+        let sampleData = Data("user-only secret payload".utf8)
+        try sampleData.write(to: sampleFile)
+
+        let stagedFile = tempDir.appendingPathComponent("staged-upload.bin")
+        try sampleData.write(to: stagedFile)
+        let destDir = tempDir.appendingPathComponent("dest-blocked", isDirectory: true)
+
+        let daemonOps = MacHostSystemOperations(
+            isSystemService: true,
+            clipboardBackend: InMemoryClipboardBackend(),
+            displayBackend: MockDisplayBackend(current: DisplayModeInfo(width: 1920, height: 1080, refreshRate: 60), supported: []),
+            commandRunner: RecordingCommandRunner(),
+            privacyCurtain: MacPrivacyCurtainController(headlessMode: true),
+            uploadDirectoryOverride: destDir,
+            displayRestoreStateURL: tempDir.appendingPathComponent("display.json"),
+            privacyBackgroundDirectoryOverride: tempDir.appendingPathComponent("privacy"),
+            sessionBridgeSocketOverride: missingBridgeSocket
+        )
+
+        // 1. listFiles MUST fail closed with ACCESS_DENIED (never fall through as root)
+        let listRes = await daemonOps.listFiles(path: tempDir.path)
+        XCTAssertFalse(listRes.ok)
+        XCTAssertEqual(listRes.errorCode, LiteConsoleErrorCodes.accessDenied)
+
+        // 2. commitUploadedFile MUST fail closed with ACCESS_DENIED and never write destination
+        let commitRes = await daemonOps.commitUploadedFile(
+            stagedFilePath: stagedFile.path,
+            destinationDir: destDir.path,
+            sanitizedFileName: "blocked.bin",
+            sha256Hex: CryptoHexHelpers.sha256Hex(sampleData),
+            sizeBytes: Int64(sampleData.count),
+            overwrite: true
+        )
+        XCTAssertFalse(commitRes.ok)
+        XCTAssertEqual(commitRes.errorCode, LiteConsoleErrorCodes.accessDenied)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destDir.appendingPathComponent("blocked.bin").path))
+
+        // 3. openFileForDownload MUST fail closed with ACCESS_DENIED (never expose fileURL)
+        let dlDesc = await daemonOps.openFileForDownload(path: sampleFile.path)
+        XCTAssertFalse(dlDesc.ok)
+        XCTAssertNil(dlDesc.fileURL)
+        XCTAssertNil(dlDesc.readRange)
+        XCTAssertEqual(dlDesc.errorCode, LiteConsoleErrorCodes.accessDenied)
+    }
+
+    func testSystemServiceLiteConsoleBridgedCommitAndDownloadRoundtrip() async throws {
+        // Short path under /tmp so sockaddr_un.sun_path stays well within 103 bytes
+        let bridgeSocket = "/tmp/rd-br-\(UUID().uuidString.prefix(8)).sock"
+        defer { try? FileManager.default.removeItem(atPath: bridgeSocket) }
+
+        let userUploadDir = tempDir.appendingPathComponent("user-uploads", isDirectory: true)
+        let userOps = MacHostSystemOperations(
+            isSystemService: false,
+            clipboardBackend: InMemoryClipboardBackend(),
+            displayBackend: MockDisplayBackend(current: DisplayModeInfo(width: 1920, height: 1080, refreshRate: 60), supported: []),
+            commandRunner: RecordingCommandRunner(),
+            privacyCurtain: MacPrivacyCurtainController(headlessMode: true),
+            uploadDirectoryOverride: userUploadDir,
+            displayRestoreStateURL: tempDir.appendingPathComponent("user-display.json"),
+            privacyBackgroundDirectoryOverride: tempDir.appendingPathComponent("user-privacy")
+        )
+
+        let bridgeServer = MacSessionBridgeServer(socketPathOverride: bridgeSocket, hostOps: userOps)
+        try bridgeServer.start()
+        defer {
+            Task { await bridgeServer.stop() }
+        }
+
+        let daemonOps = MacHostSystemOperations(
+            isSystemService: true,
+            clipboardBackend: InMemoryClipboardBackend(),
+            displayBackend: MockDisplayBackend(current: DisplayModeInfo(width: 1920, height: 1080, refreshRate: 60), supported: []),
+            commandRunner: RecordingCommandRunner(),
+            privacyCurtain: MacPrivacyCurtainController(headlessMode: true),
+            uploadDirectoryOverride: tempDir.appendingPathComponent("daemon-uploads", isDirectory: true),
+            displayRestoreStateURL: tempDir.appendingPathComponent("daemon-display.json"),
+            privacyBackgroundDirectoryOverride: tempDir.appendingPathComponent("daemon-privacy"),
+            sessionBridgeSocketOverride: bridgeSocket
+        )
+
+        // 1. Bridged commitUploadedFile via 0600 handoff file
+        let payload = Data((0..<8192).map { UInt8(($0 * 17 + 3) & 0xFF) })
+        let stagedFile = tempDir.appendingPathComponent("staged-handoff.bin")
+        try payload.write(to: stagedFile)
+
+        let commitRes = await daemonOps.commitUploadedFile(
+            stagedFilePath: stagedFile.path,
+            destinationDir: userUploadDir.path,
+            sanitizedFileName: "handoff-ok.bin",
+            sha256Hex: CryptoHexHelpers.sha256Hex(payload),
+            sizeBytes: Int64(payload.count),
+            overwrite: true
+        )
+        XCTAssertTrue(commitRes.ok, commitRes.message ?? "")
+        let savedPath = try XCTUnwrap(commitRes.savedPath)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: savedPath)), payload)
+
+        // 2. Bridged listFiles succeeds
+        let listRes = await daemonOps.listFiles(path: userUploadDir.path)
+        XCTAssertTrue(listRes.ok, listRes.message ?? "")
+        XCTAssertTrue(listRes.entries.contains { $0.name == "handoff-ok.bin" })
+
+        // 3. Bridged openFileForDownload uses commandFilesStat + commandFilesReadRange (fileURL == nil)
+        let dlDesc = await daemonOps.openFileForDownload(path: savedPath)
+        XCTAssertTrue(dlDesc.ok, dlDesc.message ?? "")
+        XCTAssertNil(dlDesc.fileURL)
+        XCTAssertEqual(dlDesc.sizeBytes, Int64(payload.count))
+        let reader = try XCTUnwrap(dlDesc.readRange)
+
+        let slice1 = try await reader(0, 1024)
+        XCTAssertEqual(slice1, payload.subdata(in: 0..<1024))
+        let slice2 = try await reader(2048, 2048)
+        XCTAssertEqual(slice2, payload.subdata(in: 2048..<4096))
+    }
 }
