@@ -173,7 +173,10 @@ public enum AgentWebSocketFrame {
 
         while true {
             guard let header = readExact(2) else {
-                return fragmentedOpcode == nil ? nil : throwIncomplete()
+                if fragmentedOpcode == nil {
+                    return nil
+                }
+                throw AgentWebSocketFrameError.incompleteFrame
             }
             guard header.count == 2 else {
                 throw AgentWebSocketFrameError.incompleteFrame
@@ -269,9 +272,5 @@ public enum AgentWebSocketFrame {
             fragmentedOpcode = opcode
             fragmentedBuffer = payload
         }
-    }
-
-    private static func throwIncomplete() throws -> AgentWebSocketMessage? {
-        throw AgentWebSocketFrameError.incompleteFrame
     }
 }

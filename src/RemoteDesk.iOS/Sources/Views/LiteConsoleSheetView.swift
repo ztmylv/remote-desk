@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Photos
 import PhotosUI
 import UniformTypeIdentifiers
 import RemoteDeskCore
@@ -39,7 +40,7 @@ public enum IOSProcessSortMode: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
-private struct PickedMediaFile: Transferable {
+private struct PickedMediaFile: Transferable, Sendable {
     let url: URL
 
     static var transferRepresentation: some TransferRepresentation {

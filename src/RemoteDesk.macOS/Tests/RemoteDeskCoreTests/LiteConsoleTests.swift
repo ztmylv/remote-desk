@@ -194,10 +194,25 @@ final class LiteConsoleTests: XCTestCase {
     // MARK: - 3. ConsoleAuthManager Token Lifecycle
 
     func testConsoleAuthManagerLifecycle() throws {
-        let lock = NSLock()
-        var currentNow: Int64 = 1_735_600_000
+        final class ClockBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var now: Int64
+
+            init(_ initial: Int64) {
+                self.now = initial
+            }
+
+            func current() -> Int64 {
+                lock.withLock { now }
+            }
+
+            func advance(by seconds: Int64) {
+                lock.withLock { now += seconds }
+            }
+        }
+        let clock = ClockBox(1_735_600_000)
         let auth = ConsoleAuthManager(tokenTtlSeconds: 600) {
-            lock.withLock { currentNow }
+            clock.current()
         }
 
         // No PIN configured: immediate allow without token
@@ -256,11 +271,11 @@ final class LiteConsoleTests: XCTestCase {
         XCTAssertEqual(mismatch.errorCode, LiteConsoleErrorCodes.consoleTokenInvalid)
 
         // Sliding renewal at +500s
-        lock.withLock { currentNow += 500 }
+        clock.advance(by: 500)
         XCTAssertTrue(auth.validate(securityPinRequired: true, currentSecurityPinHash: hash, providedToken: token, controllerDeviceKey: "ctrl-1").allowed)
 
         // Still valid at +900s (because sliding renewed at +500s -> expires at +1100s)
-        lock.withLock { currentNow += 400 }
+        clock.advance(by: 400)
         XCTAssertTrue(auth.validate(securityPinRequired: true, currentSecurityPinHash: hash, providedToken: token, controllerDeviceKey: "ctrl-1").allowed)
 
         // Rotating host PIN hash invalidates token immediately
