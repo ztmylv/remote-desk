@@ -22,6 +22,7 @@ from security import (
     sanitize_optional_str,
     validate_device_key,
     validate_device_name,
+    validate_hardware_metrics,
     validate_password,
     validate_username,
 )
@@ -194,9 +195,10 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.OK,
                     {
                         "ok": True,
-                        "version": "1.1.0",
+                        "version": "1.2.0",
                         "registrationMode": "invite",
                         "supportsControllerNodes": True,
+                        "supportsHardwareMetrics": True,
                     },
                 )
                 return
@@ -390,6 +392,7 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
         controllable = bool(raw_controllable) if isinstance(raw_controllable, bool) else None
         raw_role = body.get("deviceRole") if body.get("deviceRole") is not None else body.get("role")
         device_role = sanitize_optional_str(raw_role, 32)
+        hardware_metrics = validate_hardware_metrics(body.get("hardwareMetrics"))
 
         device, devices, now_ts = self.server.db.upsert_device_checkin(
             user_id=user.id,
@@ -407,6 +410,7 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
             controllable=controllable,
             device_role=device_role,
             force_controller=force_controller,
+            hardware_metrics=hardware_metrics,
         )
         self._send_json(
             HTTPStatus.OK,

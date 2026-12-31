@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import re
 import secrets
 import threading
@@ -81,6 +82,72 @@ def sanitize_optional_str(raw: object, max_len: int = 128) -> str | None:
     if len(cleaned) > max_len or any(ord(ch) < 32 for ch in cleaned):
         raise ValidationError("INVALID_PARAM", "参数包含非法字符或超出长度限制。")
     return cleaned
+
+
+_MAX_SAFE_INT = (1 << 53) - 1
+
+_HARDWARE_METRICS_FLOAT_BOUNDS: dict[str, tuple[float, float]] = {
+    "cpuPercent": (0.0, 100.0),
+    "memoryPercent": (0.0, 100.0),
+    "gpuPercent": (0.0, 100.0),
+    "gpuTempC": (-50.0, 200.0),
+}
+
+_HARDWARE_METRICS_INT_FIELDS: tuple[str, ...] = (
+    "memoryUsedMb",
+    "memoryTotalMb",
+    "gpuMemoryUsedMb",
+    "gpuMemoryTotalMb",
+    "sampledAtUtc",
+)
+
+
+def validate_hardware_metrics(raw: object) -> dict[str, object] | None:
+    """Validate and normalize optional hardwareMetrics payload from device checkin."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValidationError("INVALID_HARDWARE_METRICS", "硬件指标格式无效，必须为 JSON 对象。")
+
+    normalized: dict[str, object] = {}
+
+    for field, (min_val, max_val) in _HARDWARE_METRICS_FLOAT_BOUNDS.items():
+        val = raw.get(field)
+        if val is None:
+            continue
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise ValidationError("INVALID_HARDWARE_METRICS", f"硬件指标字段 {field} 必须为有效数值。")
+        fval = float(val)
+        if not math.isfinite(fval) or fval < min_val or fval > max_val:
+            raise ValidationError(
+                "INVALID_HARDWARE_METRICS",
+                f"硬件指标字段 {field} 超出允许范围 [{min_val}, {max_val}]。",
+            )
+        normalized[field] = fval
+
+    for field in _HARDWARE_METRICS_INT_FIELDS:
+        val = raw.get(field)
+        if val is None:
+            continue
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise ValidationError("INVALID_HARDWARE_METRICS", f"硬件指标字段 {field} 必须为非负整数。")
+        if val < 0 or val > _MAX_SAFE_INT:
+            raise ValidationError("INVALID_HARDWARE_METRICS", f"硬件指标字段 {field} 超出允许范围。")
+        normalized[field] = int(val)
+
+    raw_gpu_name = raw.get("gpuName")
+    if raw_gpu_name is not None:
+        try:
+            cleaned_gpu_name = sanitize_optional_str(raw_gpu_name, max_len=128)
+        except ValidationError as exc:
+            raise ValidationError(
+                "INVALID_HARDWARE_METRICS",
+                "硬件指标字段 gpuName 格式无效或超出长度限制。",
+            ) from exc
+        if cleaned_gpu_name is not None:
+            normalized["gpuName"] = cleaned_gpu_name
+
+    return normalized or None
 
 
 def normalize_prefix(raw_prefix: str | None) -> str:

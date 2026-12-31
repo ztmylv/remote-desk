@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -86,6 +87,14 @@ def _row_to_device_dict(
     row_keys = set(row.keys())
     controllable = bool(row["controllable"]) if "controllable" in row_keys else (not is_mobile_os_version(row["os_version"]))
     device_role = str(row["device_role"]) if ("device_role" in row_keys and row["device_role"]) else ("host" if controllable else "controller")
+    hardware_metrics: dict[str, object] | None = None
+    if "hardware_metrics_json" in row_keys and row["hardware_metrics_json"]:
+        try:
+            parsed_metrics = json.loads(str(row["hardware_metrics_json"]))
+            if isinstance(parsed_metrics, dict) and parsed_metrics:
+                hardware_metrics = parsed_metrics
+        except (ValueError, TypeError):
+            hardware_metrics = None
     return {
         "id": row["id"],
         "deviceKey": row["device_key"],
@@ -102,6 +111,7 @@ def _row_to_device_dict(
         "osVersion": row["os_version"],
         "controllable": controllable,
         "deviceRole": device_role,
+        "hardwareMetrics": hardware_metrics,
         "lastSeenAtUtc": last_seen,
         "isOnline": (now_ts - last_seen) <= ONLINE_TTL_SECONDS,
         "remoteControlState": info.get("remoteControlState", "idle"),
@@ -172,6 +182,7 @@ class SyncDatabase:
                 os_version TEXT,
                 controllable INTEGER NOT NULL DEFAULT 1,
                 device_role TEXT NOT NULL DEFAULT 'host',
+                hardware_metrics_json TEXT,
                 last_seen_at INTEGER NOT NULL,
                 created_at INTEGER NOT NULL,
                 UNIQUE (user_id, device_key),
@@ -213,6 +224,10 @@ class SyncDatabase:
         if "device_role" not in cols:
             self._conn.execute(
                 "ALTER TABLE devices ADD COLUMN device_role TEXT NOT NULL DEFAULT 'host'"
+            )
+        if "hardware_metrics_json" not in cols:
+            self._conn.execute(
+                "ALTER TABLE devices ADD COLUMN hardware_metrics_json TEXT"
             )
 
         # Backfill legacy mobile rows (iOS / iPadOS / Android) as non-controllable controllers
@@ -443,6 +458,7 @@ class SyncDatabase:
         controllable: bool | None = None,
         device_role: str | None = None,
         force_controller: bool = False,
+        hardware_metrics: dict[str, object] | None = None,
     ) -> tuple[dict[str, object], list[dict[str, object]], int]:
         now_ts = int(time.time())
         is_controllable, resolved_role = resolve_device_controllability(
@@ -452,6 +468,11 @@ class SyncDatabase:
             force_controller=force_controller,
         )
         effective_sunshine_ready = bool(sunshine_ready) if is_controllable else False
+        hardware_metrics_json = (
+            json.dumps(hardware_metrics, ensure_ascii=False, separators=(",", ":"))
+            if hardware_metrics
+            else None
+        )
 
         with self._lock:
             try:
@@ -497,6 +518,7 @@ class SyncDatabase:
                             sunshine_ready = ?, sunshine_port = ?, agent_port = ?,
                             security_pin_required = ?, gpu_encoder = ?, os_version = ?,
                             controllable = ?, device_role = ?,
+                            hardware_metrics_json = ?,
                             last_seen_at = ?
                         WHERE id = ? AND user_id = ?
                         """,
@@ -514,6 +536,7 @@ class SyncDatabase:
                             os_version,
                             1 if is_controllable else 0,
                             resolved_role,
+                            hardware_metrics_json,
                             now_ts,
                             device_id,
                             user_id,
@@ -536,9 +559,10 @@ class SyncDatabase:
                             id, user_id, device_key, name, hostname, virtual_ipv4,
                             lan_ipv4, lan_ipv6, sunshine_ready, sunshine_port, agent_port,
                             security_pin_required, gpu_encoder, os_version,
-                            controllable, device_role, last_seen_at, created_at
+                            controllable, device_role, hardware_metrics_json,
+                            last_seen_at, created_at
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             device_id,
@@ -557,6 +581,7 @@ class SyncDatabase:
                             os_version,
                             1 if is_controllable else 0,
                             resolved_role,
+                            hardware_metrics_json,
                             now_ts,
                             now_ts,
                         ),

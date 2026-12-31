@@ -21,8 +21,14 @@ SYNC_DIR = os.path.dirname(os.path.abspath(__file__))
 if SYNC_DIR not in sys.path:
     sys.path.insert(0, SYNC_DIR)
 
-from app import SyncHttpServer, SyncRequestHandler, SyncServerConfig, create_server  # noqa: E402
-from security import RateLimiter  # noqa: E402
+from app import (  # noqa: E402
+    MAX_REQUEST_BODY_BYTES,
+    SyncHttpServer,
+    SyncRequestHandler,
+    SyncServerConfig,
+    create_server,
+)
+from security import RateLimiter, ValidationError, validate_hardware_metrics  # noqa: E402
 from storage import SyncDatabase  # noqa: E402
 
 
@@ -833,6 +839,378 @@ class SyncServiceTests(unittest.TestCase):
                 tls_srv.shutdown()
                 tls_srv.server_close()
                 tls_db.close()
+
+    def test_hardware_metrics_checkin_persistence_and_backward_compat(self) -> None:
+        status, health = self._request("GET", "/api/v1/health")
+        self.assertEqual(200, status)
+        self.assertTrue(health["ok"])
+        self.assertEqual("1.2.0", health["version"])
+        self.assertEqual("invite", health["registrationMode"])
+        self.assertTrue(health["supportsControllerNodes"])
+        self.assertTrue(health["supportsHardwareMetrics"])
+
+        status, reg = self._request(
+            "POST",
+            "/api/v1/auth/register",
+            {"username": "MetricsOwner", "password": "password123", "inviteCode": "INVITE-2026"},
+        )
+        self.assertEqual(201, status)
+        token = str(reg["token"])
+
+        # 1. Full hardwareMetrics payload persists and returns in checkin & GET /api/v1/devices.
+        full_metrics = {
+            "cpuPercent": 37.5,
+            "memoryUsedMb": 12288,
+            "memoryTotalMb": 32768,
+            "memoryPercent": 37.5,
+            "gpuPercent": 64.25,
+            "gpuMemoryUsedMb": 6144,
+            "gpuMemoryTotalMb": 24576,
+            "gpuTempC": 68.5,
+            "gpuName": "  NVIDIA GeForce RTX 4090  ",
+            "sampledAtUtc": 1735626000,
+            "unknownExtraField": "ignored-for-forward-compat",
+        }
+        expected_metrics = {
+            "cpuPercent": 37.5,
+            "memoryUsedMb": 12288,
+            "memoryTotalMb": 32768,
+            "memoryPercent": 37.5,
+            "gpuPercent": 64.25,
+            "gpuMemoryUsedMb": 6144,
+            "gpuMemoryTotalMb": 24576,
+            "gpuTempC": 68.5,
+            "gpuName": "NVIDIA GeForce RTX 4090",
+            "sampledAtUtc": 1735626000,
+        }
+        status, chk = self._request(
+            "POST",
+            "/api/v1/devices/checkin",
+            {
+                "deviceKey": "dev-workstation",
+                "name": "Workstation",
+                "hostname": "WORKSTATION",
+                "sunshineReady": True,
+                "gpuEncoder": "NVENC",
+                "osVersion": "Windows 11",
+                "hardwareMetrics": full_metrics,
+            },
+            token=token,
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(expected_metrics, chk["device"]["hardwareMetrics"])
+        self.assertEqual(expected_metrics, chk["devices"][0]["hardwareMetrics"])
+
+        status, dev_list = self._request("GET", "/api/v1/devices", token=token)
+        self.assertEqual(200, status)
+        self.assertEqual(1, len(dev_list["devices"]))
+        self.assertEqual(expected_metrics, dev_list["devices"][0]["hardwareMetrics"])
+
+        # Renaming a device preserves stored hardwareMetrics.
+        dev_id = str(chk["device"]["id"])
+        status, renamed = self._request("PATCH", f"/api/v1/devices/{dev_id}", {"name": "Studio Rig"}, token=token)
+        self.assertEqual(200, status)
+        self.assertEqual(expected_metrics, renamed["device"]["hardwareMetrics"])
+
+        # Boundary values & partial metrics (e.g., headless host without GPU).
+        boundary_metrics = {
+            "cpuPercent": 0,
+            "memoryUsedMb": 0,
+            "memoryTotalMb": 16384,
+            "memoryPercent": 100.0,
+            "gpuPercent": 100,
+            "gpuTempC": -50.0,
+            "sampledAtUtc": 0,
+        }
+        status, chk_boundary = self._request(
+            "POST",
+            "/api/v1/devices/checkin",
+            {
+                "deviceKey": "dev-workstation",
+                "name": "Workstation",
+                "hostname": "WORKSTATION",
+                "sunshineReady": True,
+                "hardwareMetrics": boundary_metrics,
+            },
+            token=token,
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(
+            {
+                "cpuPercent": 0.0,
+                "memoryUsedMb": 0,
+                "memoryTotalMb": 16384,
+                "memoryPercent": 100.0,
+                "gpuPercent": 100.0,
+                "gpuTempC": -50.0,
+                "sampledAtUtc": 0,
+            },
+            chk_boundary["device"]["hardwareMetrics"],
+        )
+
+        status, chk_hot = self._request(
+            "POST",
+            "/api/v1/devices/checkin",
+            {
+                "deviceKey": "dev-workstation",
+                "name": "Workstation",
+                "hostname": "WORKSTATION",
+                "sunshineReady": True,
+                "hardwareMetrics": {"gpuTempC": 200.0, "gpuName": "A" * 128},
+            },
+            token=token,
+        )
+        self.assertEqual(200, status)
+        self.assertEqual({"gpuTempC": 200.0, "gpuName": "A" * 128}, chk_hot["device"]["hardwareMetrics"])
+
+        # 2. Backward compatibility: old client omitting hardwareMetrics succeeds cleanly.
+        status, legacy_new = self._request(
+            "POST",
+            "/api/v1/devices/checkin",
+            {
+                "deviceKey": "dev-legacy-host",
+                "name": "Legacy Host",
+                "hostname": "LEGACY-HOST",
+                "sunshineReady": True,
+                "gpuEncoder": "AMF",
+            },
+            token=token,
+        )
+        self.assertEqual(200, status)
+        self.assertIsNone(legacy_new["device"]["hardwareMetrics"])
+
+        # Existing device re-checking in without hardwareMetrics clears stale metrics to null
+        # (consistent with other optional checkin fields like gpuEncoder).
+        status, cleared = self._request(
+            "POST",
+            "/api/v1/devices/checkin",
+            {
+                "deviceKey": "dev-workstation",
+                "name": "Workstation",
+                "hostname": "WORKSTATION",
+                "sunshineReady": True,
+            },
+            token=token,
+        )
+        self.assertEqual(200, status)
+        self.assertIsNone(cleared["device"]["hardwareMetrics"])
+
+        # Empty object / whitespace-only gpuName normalizes to null.
+        for empty_metrics in (None, {}, {"gpuName": "   ", "cpuPercent": None}):
+            status, resp_empty = self._request(
+                "POST",
+                "/api/v1/devices/checkin",
+                {
+                    "deviceKey": "dev-workstation",
+                    "name": "Workstation",
+                    "hostname": "WORKSTATION",
+                    "sunshineReady": True,
+                    "hardwareMetrics": empty_metrics,
+                },
+                token=token,
+            )
+            self.assertEqual(200, status)
+            self.assertIsNone(resp_empty["device"]["hardwareMetrics"])
+
+        status, final_list = self._request("GET", "/api/v1/devices", token=token)
+        self.assertEqual(200, status)
+        by_key = {d["deviceKey"]: d for d in final_list["devices"]}
+        self.assertIsNone(by_key["dev-workstation"]["hardwareMetrics"])
+        self.assertIsNone(by_key["dev-legacy-host"]["hardwareMetrics"])
+
+    def test_legacy_db_migration_adds_hardware_metrics_column(self) -> None:
+        import sqlite3
+
+        legacy_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(legacy_dir.cleanup)
+        db_path = os.path.join(legacy_dir.name, "legacy_v11.db")
+
+        # Create a v1.1 schema without hardware_metrics_json column.
+        conn = sqlite3.connect(db_path)
+        now_ts = int(time.time())
+        conn.executescript(
+            """
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                username_lower TEXT NOT NULL UNIQUE,
+                password_salt TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                easytier_network_name TEXT NOT NULL UNIQUE,
+                easytier_network_secret TEXT NOT NULL,
+                agent_auth_key TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE TABLE devices (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                device_key TEXT NOT NULL,
+                name TEXT NOT NULL,
+                hostname TEXT NOT NULL,
+                virtual_ipv4 TEXT NOT NULL,
+                lan_ipv4 TEXT,
+                lan_ipv6 TEXT,
+                sunshine_ready INTEGER NOT NULL DEFAULT 0,
+                sunshine_port INTEGER NOT NULL DEFAULT 47989,
+                agent_port INTEGER NOT NULL DEFAULT 47999,
+                security_pin_required INTEGER NOT NULL DEFAULT 0,
+                gpu_encoder TEXT,
+                os_version TEXT,
+                controllable INTEGER NOT NULL DEFAULT 1,
+                device_role TEXT NOT NULL DEFAULT 'host',
+                last_seen_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE invite_codes (
+                code_hash TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                max_uses INTEGER NOT NULL DEFAULT 0,
+                used_count INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE remote_sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                controller_device_key TEXT NOT NULL,
+                target_device_key TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                last_heartbeat_at INTEGER NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO users VALUES ('u1','owner','owner','00','00','rd-u1','sec','auth',?)",
+            (now_ts,),
+        )
+        conn.execute(
+            "INSERT INTO devices VALUES ('d-win','u1','k-win','Gaming PC','WIN','10.126.126.2','10.0.0.2',NULL,1,47989,47999,0,'NVENC','Windows 11',1,'host',?,?)",
+            (now_ts, now_ts),
+        )
+        conn.commit()
+        conn.close()
+
+        migrated_db = SyncDatabase(db_path)
+        self.addCleanup(migrated_db.close)
+
+        with migrated_db._lock:
+            cols = {
+                str(r["name"])
+                for r in migrated_db._conn.execute("PRAGMA table_info(devices)").fetchall()
+            }
+        self.assertIn("hardware_metrics_json", cols)
+
+        devices, _ = migrated_db.list_devices("u1")
+        self.assertEqual(1, len(devices))
+        self.assertIsNone(devices[0]["hardwareMetrics"])
+
+        # Subsequent checkin with metrics persists into the newly migrated column.
+        metrics = {"cpuPercent": 21.5, "memoryUsedMb": 8192, "memoryTotalMb": 32768, "sampledAtUtc": now_ts}
+        current, devices_after, _ = migrated_db.upsert_device_checkin(
+            user_id="u1",
+            device_key="k-win",
+            name="Gaming PC",
+            hostname="WIN",
+            lan_ipv4="10.0.0.2",
+            lan_ipv6=None,
+            sunshine_ready=True,
+            sunshine_port=47989,
+            agent_port=47999,
+            security_pin_required=False,
+            gpu_encoder="NVENC",
+            os_version="Windows 11",
+            hardware_metrics=metrics,
+        )
+        self.assertEqual(metrics, current["hardwareMetrics"])
+        self.assertEqual(metrics, devices_after[0]["hardwareMetrics"])
+
+        # Corrupted DB JSON degrades gracefully to None instead of crashing listings.
+        with migrated_db._lock:
+            migrated_db._conn.execute(
+                "UPDATE devices SET hardware_metrics_json = '{not-valid-json' WHERE id = 'd-win'"
+            )
+            migrated_db._conn.commit()
+        devices_corrupt, _ = migrated_db.list_devices("u1")
+        self.assertIsNone(devices_corrupt[0]["hardwareMetrics"])
+
+    def test_hardware_metrics_validation_and_payload_limits(self) -> None:
+        status, reg = self._request(
+            "POST",
+            "/api/v1/auth/register",
+            {"username": "ValidatorUser", "password": "password123", "inviteCode": "INVITE-2026"},
+        )
+        self.assertEqual(201, status)
+        token = str(reg["token"])
+
+        invalid_payloads: list[object] = [
+            "not-an-object",
+            ["list", "not", "allowed"],
+            123,
+            True,
+            {"cpuPercent": -0.1},
+            {"cpuPercent": 100.1},
+            {"cpuPercent": True},
+            {"cpuPercent": "50"},
+            {"memoryPercent": -1.0},
+            {"memoryPercent": 100.01},
+            {"gpuPercent": -0.01},
+            {"gpuPercent": 101.0},
+            {"gpuTempC": -50.1},
+            {"gpuTempC": 200.1},
+            {"gpuTempC": False},
+            {"memoryUsedMb": -1},
+            {"memoryUsedMb": 12.5},
+            {"memoryUsedMb": True},
+            {"memoryTotalMb": -100},
+            {"memoryTotalMb": "32768"},
+            {"gpuMemoryUsedMb": -1},
+            {"gpuMemoryTotalMb": 1.25},
+            {"sampledAtUtc": -1},
+            {"sampledAtUtc": 1735626000.5},
+            {"sampledAtUtc": False},
+            {"memoryTotalMb": 1 << 60},
+            {"gpuName": 4090},
+            {"gpuName": "X" * 129},
+            {"gpuName": "RTX\n4090"},
+            {"gpuName": "RTX\x004090"},
+        ]
+
+        for bad_metrics in invalid_payloads:
+            status, err = self._request(
+                "POST",
+                "/api/v1/devices/checkin",
+                {
+                    "deviceKey": "dev-invalid-test",
+                    "name": "Bad Metrics PC",
+                    "hostname": "BAD-PC",
+                    "hardwareMetrics": bad_metrics,
+                },
+                token=token,
+            )
+            self.assertEqual(400, status, msg=f"Expected 400 for hardwareMetrics={bad_metrics!r}")
+            self.assertEqual("INVALID_HARDWARE_METRICS", err["error"], msg=f"Payload={bad_metrics!r}")
+
+        # Direct unit checks for non-finite floats (NaN / +/-Inf).
+        for non_finite in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValidationError) as ctx:
+                validate_hardware_metrics({"cpuPercent": non_finite})
+            self.assertEqual("INVALID_HARDWARE_METRICS", ctx.exception.code)
+
+        # Oversized request body is still rejected by MAX_REQUEST_BODY_BYTES.
+        oversized_payload = {
+            "deviceKey": "dev-oversized",
+            "name": "Oversized",
+            "hostname": "OVERSIZED",
+            "hardwareMetrics": {"gpuName": "A" * (MAX_REQUEST_BODY_BYTES + 1024)},
+        }
+        status, err = self._request("POST", "/api/v1/devices/checkin", oversized_payload, token=token)
+        self.assertEqual(400, status)
+        self.assertEqual("PAYLOAD_TOO_LARGE", err["error"])
 
 
 if __name__ == "__main__":
