@@ -33,6 +33,8 @@ internal sealed class LinuxLocalPeerHost : IDisposable
         DisplayOverrideStateStore.GetDefaultStatePath(AgentIpcConstants.GetLinuxUserDataDirectory());
     private readonly LinuxPrivacyScreenController _privacyController =
         new(LinuxPrivacyOverrideStateStore.GetDefaultStatePath(AgentIpcConstants.GetLinuxUserDataDirectory()));
+    private readonly LinuxHardwareMetricsSampler _metricsSampler = new();
+    private readonly LinuxLiteConsoleBackend _liteConsoleBackend;
 
     private AgentPeerServer? _server;
     private CancellationTokenSource? _watchdogCts;
@@ -45,6 +47,10 @@ internal sealed class LinuxLocalPeerHost : IDisposable
     private bool _securityPinRequired;
     private string? _securityPinSalt;
     private string? _securityPinHash;
+    private bool _liteConsoleFilesEnabled = LiteConsolePolicy.DefaultFilesEnabled;
+    private bool _liteConsoleProcessesEnabled = LiteConsolePolicy.DefaultProcessesEnabled;
+    private bool _liteConsoleTerminalEnabled = LiteConsolePolicy.DefaultTerminalEnabled;
+    private bool _liveThumbnailEnabled = LiteConsolePolicy.DefaultLiveThumbnailEnabled;
 
     private bool _displayOverrideActive;
     private string? _originalDisplayOutput;
@@ -55,6 +61,10 @@ internal sealed class LinuxLocalPeerHost : IDisposable
 
     public LinuxLocalPeerHost()
     {
+        _liteConsoleBackend = new LinuxLiteConsoleBackend(
+            delegateToBridge: false,
+            isPrivacyEnabled: () => _privacyController.IsEnabled,
+            sharedSampler: _metricsSampler);
         HydrateDisplayOverrideFromStoreUnsafe();
         _ = Task.Run(async () =>
         {
@@ -85,7 +95,11 @@ internal sealed class LinuxLocalPeerHost : IDisposable
         string? sunshineExe,
         bool securityPinRequired,
         string? securityPinSalt,
-        string? securityPinHash)
+        string? securityPinHash,
+        bool liteConsoleFilesEnabled = LiteConsolePolicy.DefaultFilesEnabled,
+        bool liteConsoleProcessesEnabled = LiteConsolePolicy.DefaultProcessesEnabled,
+        bool liteConsoleTerminalEnabled = LiteConsolePolicy.DefaultTerminalEnabled,
+        bool liveThumbnailEnabled = LiteConsolePolicy.DefaultLiveThumbnailEnabled)
     {
         if (_disposed || Volatile.Read(ref _disposeStarted) != 0)
             return;
@@ -98,6 +112,10 @@ internal sealed class LinuxLocalPeerHost : IDisposable
         _securityPinRequired = securityPinRequired;
         _securityPinSalt = securityPinSalt;
         _securityPinHash = securityPinHash;
+        _liteConsoleFilesEnabled = liteConsoleFilesEnabled;
+        _liteConsoleProcessesEnabled = liteConsoleProcessesEnabled;
+        _liteConsoleTerminalEnabled = liteConsoleTerminalEnabled;
+        _liveThumbnailEnabled = liveThumbnailEnabled;
 
         if (!shouldRun || string.IsNullOrEmpty(authKey))
         {
@@ -127,7 +145,8 @@ internal sealed class LinuxLocalPeerHost : IDisposable
                     Ok: false,
                     HasBackground: false,
                     Error: PrivacyBackgroundConstants.ErrorLinuxUnsupported,
-                    Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage)));
+                    Message: LinuxPrivacyScreenController.PrivacyBackgroundUnsupportedMessage)),
+                LiteConsole: _liteConsoleBackend);
 
             var server = new AgentPeerServer(BuildState, HandlePairPinAsync, handlers, _sessionTracker);
             try
@@ -171,6 +190,8 @@ internal sealed class LinuxLocalPeerHost : IDisposable
             return;
         Stop();
         _disposed = true;
+        _liteConsoleBackend.Dispose();
+        _metricsSampler.Dispose();
         _privacyController.Dispose();
         _provisionLock.Dispose();
         _displayOpLock.Dispose();
@@ -708,7 +729,11 @@ internal sealed class LinuxLocalPeerHost : IDisposable
             SecurityPinRequired: _securityPinRequired,
             SecurityPinSalt: _securityPinSalt,
             SecurityPinHash: _securityPinHash,
-            AgentVersion: typeof(LinuxLocalPeerHost).Assembly.GetName().Version?.ToString(3) ?? "2.3.0");
+            AgentVersion: typeof(LinuxLocalPeerHost).Assembly.GetName().Version?.ToString(3) ?? "2.4.0",
+            LiteConsoleFilesEnabled: _liteConsoleFilesEnabled,
+            LiteConsoleProcessesEnabled: _liteConsoleProcessesEnabled,
+            LiteConsoleTerminalEnabled: _liteConsoleTerminalEnabled,
+            LiveThumbnailEnabled: _liveThumbnailEnabled);
     }
 
     private async Task<(bool Success, string Message, string? ErrorCode)> HandlePairPinAsync(
@@ -839,6 +864,7 @@ internal sealed class LinuxLocalPeerHost : IDisposable
 public partial class MainWindow
 {
     private bool isSyncingSecurityPinToggle;
+    private bool isSyncingLiteConsoleToggles;
     private bool isSystemdDaemonActive;
 
     private void ReconcileLocalPeerHost()
@@ -864,7 +890,11 @@ public partial class MainWindow
             sunshineExe: ResolveSunshineExecutable(),
             securityPinRequired: settings.SecurityPinRequired,
             securityPinSalt: settings.SecurityPinSalt,
-            securityPinHash: settings.SecurityPinHash);
+            securityPinHash: settings.SecurityPinHash,
+            liteConsoleFilesEnabled: settings.LiteConsoleFilesEnabled,
+            liteConsoleProcessesEnabled: settings.LiteConsoleProcessesEnabled,
+            liteConsoleTerminalEnabled: settings.LiteConsoleTerminalEnabled,
+            liveThumbnailEnabled: settings.LiveThumbnailEnabled);
     }
 
     private void RefreshSessionTypeBanner()
@@ -980,6 +1010,19 @@ public partial class MainWindow
         finally
         {
             isSyncingSecurityPinToggle = false;
+        }
+
+        isSyncingLiteConsoleToggles = true;
+        try
+        {
+            HostLiteConsoleFilesToggle.IsChecked = settings.LiteConsoleFilesEnabled;
+            HostLiteConsoleProcessesToggle.IsChecked = settings.LiteConsoleProcessesEnabled;
+            HostLiteConsoleTerminalToggle.IsChecked = settings.LiteConsoleTerminalEnabled;
+            HostLiveThumbnailToggle.IsChecked = settings.LiveThumbnailEnabled;
+        }
+        finally
+        {
+            isSyncingLiteConsoleToggles = false;
         }
 
         await RefreshDaemonServiceUiAsync();
@@ -1185,6 +1228,40 @@ public partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             ShowStatus($"无法保存本机被控状态：{error.Message}", warning: true);
+        }
+    }
+
+    private async void HostLiteConsoleToggleChanged(object? sender, RoutedEventArgs e)
+    {
+        if (isSyncingLiteConsoleToggles)
+            return;
+
+        var filesEnabled = HostLiteConsoleFilesToggle.IsChecked == true;
+        var processesEnabled = HostLiteConsoleProcessesToggle.IsChecked == true;
+        var terminalEnabled = HostLiteConsoleTerminalToggle.IsChecked == true;
+        var thumbnailEnabled = HostLiveThumbnailToggle.IsChecked == true;
+
+        try
+        {
+            SaveSettings(settings with
+            {
+                LiteConsoleFilesEnabled = filesEnabled,
+                LiteConsoleProcessesEnabled = processesEnabled,
+                LiteConsoleTerminalEnabled = terminalEnabled,
+                LiveThumbnailEnabled = thumbnailEnabled,
+            });
+
+            await PushConfigToDaemonIfRunningAsync();
+            ReconcileLocalPeerHost();
+
+            ShowStatus(terminalEnabled && ReferenceEquals(sender, HostLiteConsoleTerminalToggle)
+                ? "已开启远程迷你终端（强烈建议同时开启上方独立安全密码）。"
+                : "已更新并同步本机轻控制台权限配置。",
+                warning: terminalEnabled && ReferenceEquals(sender, HostLiteConsoleTerminalToggle));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"无法保存轻控制台权限设置：{ex.Message}", warning: true);
         }
     }
 

@@ -390,6 +390,15 @@ public partial class MainWindow
             var deviceKey = EnsureLocalDeviceKeyPersisted();
             var localName = GetEffectiveLocalDeviceName();
 
+            HardwareMetricsSnapshot? hardwareMetrics = null;
+            try
+            {
+                hardwareMetrics = await localMetricsSampler.SampleAsync();
+            }
+            catch
+            {
+            }
+
             var checkinReq = new SyncCheckinRequest(
                 DeviceKey: deviceKey,
                 Name: localName,
@@ -403,7 +412,8 @@ public partial class MainWindow
                 GpuEncoder: gpus.FirstOrDefault()?.EncoderName,
                 OsVersion: AgentIpcConstants.GetOsVersionDisplay(),
                 Controllable: true,
-                DeviceRole: "host");
+                DeviceRole: "host",
+                HardwareMetrics: hardwareMetrics);
 
             var checkin = await syncApiClient.CheckinDeviceAsync(
                 acc.ServerUrl, token, checkinReq, acc.ServerCertThumbprint);
@@ -556,7 +566,11 @@ public partial class MainWindow
             SecurityPinHash: settings.SecurityPinHash,
             SyncServerUrl: IsAccountLoggedIn() ? acc?.ServerUrl : null,
             SyncServerCertThumbprint: acc?.ServerCertThumbprint,
-            SyncSessionToken: sessionToken);
+            SyncSessionToken: sessionToken,
+            LiteConsoleFilesEnabled: settings.LiteConsoleFilesEnabled,
+            LiteConsoleProcessesEnabled: settings.LiteConsoleProcessesEnabled,
+            LiteConsoleTerminalEnabled: settings.LiteConsoleTerminalEnabled,
+            LiveThumbnailEnabled: settings.LiveThumbnailEnabled);
     }
 
     private async Task<bool> PushConfigToDaemonIfRunningAsync()

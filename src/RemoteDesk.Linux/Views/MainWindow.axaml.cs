@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     private readonly SettingsStore store = new();
     private readonly EngineManager engineManager = new();
     private readonly LinuxDesktopSessionInfo desktopSession = LinuxDesktopSessionInfo.DetectCurrent();
+    private readonly LinuxHardwareMetricsSampler localMetricsSampler = new();
     private LinuxLocalPeerHost? localHostPeerHost;
 
     private AppSettings settings = new();
@@ -85,6 +86,12 @@ public partial class MainWindow : Window
             try { activeUpdatePromptWindow?.Close(); } catch { }
             activeUpdatePromptWindow = null;
 
+            foreach (var consoleWin in activeLiteConsoleWindows.Values.ToArray())
+            {
+                try { consoleWin.Close(); } catch { }
+            }
+            activeLiteConsoleWindows.Clear();
+
             var teardownTasks = new List<Task>();
             foreach (var win in activeStreamWindows.Values.ToArray())
             {
@@ -121,6 +128,7 @@ public partial class MainWindow : Window
 
             localHostPeerHost?.Dispose();
             localHostPeerHost = null;
+            localMetricsSampler.Dispose();
 
             accountSyncTimer.Stop();
             updateTimer.Stop();

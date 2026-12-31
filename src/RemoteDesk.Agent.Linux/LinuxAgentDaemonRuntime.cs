@@ -586,7 +586,12 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
             AgentAuthKey: string.IsNullOrEmpty(authKey) ? null : authKey,
             SecurityPinRequired: cfg.SecurityPinRequired,
             SecurityPinSalt: cfg.SecurityPinSalt,
-            SecurityPinHash: cfg.SecurityPinHash);
+            SecurityPinHash: cfg.SecurityPinHash,
+            AgentVersion: typeof(LinuxAgentDaemonRuntime).Assembly.GetName().Version?.ToString(3) ?? "2.4.0",
+            LiteConsoleFilesEnabled: cfg.LiteConsoleFilesEnabled,
+            LiteConsoleProcessesEnabled: cfg.LiteConsoleProcessesEnabled,
+            LiteConsoleTerminalEnabled: cfg.LiteConsoleTerminalEnabled,
+            LiveThumbnailEnabled: cfg.LiveThumbnailEnabled);
     }
 
     private async Task<(bool Success, string Message, string? ErrorCode)> HandleRemotePairPinAsync(
@@ -682,6 +687,10 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
                 SyncServerUrl = payload.SyncServerUrl,
                 SyncServerCertThumbprint = payload.SyncServerCertThumbprint,
                 ProtectedSyncSessionToken = protectedToken,
+                LiteConsoleFilesEnabled = payload.LiteConsoleFilesEnabled,
+                LiteConsoleProcessesEnabled = payload.LiteConsoleProcessesEnabled,
+                LiteConsoleTerminalEnabled = payload.LiteConsoleTerminalEnabled,
+                LiveThumbnailEnabled = payload.LiveThumbnailEnabled,
             };
 
             if (!string.Equals(_config.SunshineExecutablePath, updated.SunshineExecutablePath, StringComparison.Ordinal) ||
@@ -1305,6 +1314,15 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
         var net = HostServiceManager.GetLocalNetworkInfo();
         var gpus = HostServiceManager.DetectGpuEncoders();
         var hostStatus = HostServiceManager.GetHostStatus(ResolveSunshineExe(cfg));
+        HardwareMetricsSnapshot? hardwareMetrics = null;
+        try
+        {
+            hardwareMetrics = await _hostOps.SampleHardwareMetricsAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+
         var req = new SyncCheckinRequest(
             DeviceKey: cfg.DeviceKey,
             Name: cfg.DeviceName ?? net.HostName,
@@ -1316,7 +1334,8 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
             AgentPort: cfg.AgentPort > 0 ? cfg.AgentPort : AgentIpcConstants.DefaultAgentPort,
             SecurityPinRequired: cfg.SecurityPinRequired,
             GpuEncoder: gpus.FirstOrDefault()?.EncoderName,
-            OsVersion: AgentIpcConstants.GetOsVersionDisplay());
+            OsVersion: AgentIpcConstants.GetOsVersionDisplay(),
+            HardwareMetrics: hardwareMetrics);
 
         var result = await _syncClient.CheckinDeviceAsync(
             cfg.SyncServerUrl,

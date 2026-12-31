@@ -60,6 +60,33 @@ internal sealed record DeviceListItem(
 
     public bool HasOsBadge => !string.IsNullOrWhiteSpace(OsBadgeText);
 
+    public HardwareMetricsSnapshot? HardwareMetrics => IsOnline ? SyncedDevice?.HardwareMetrics : null;
+
+    public bool HasHardwareMetrics => HardwareMetrics is not null && !string.IsNullOrEmpty(HardwareMetricsSummary);
+
+    public string HardwareMetricsSummary => FormatHardwareMetricsSummary(HardwareMetrics);
+
+    internal static string FormatHardwareMetricsSummary(HardwareMetricsSnapshot? m)
+    {
+        if (m is null)
+            return "";
+
+        var parts = new List<string>(4);
+        if (m.CpuPercent is double cpu)
+            parts.Add($"CPU {cpu:F0}%");
+        if (m.MemoryUsedMb is long usedMb && m.MemoryTotalMb is long totalMb && totalMb > 0)
+            parts.Add($"RAM {usedMb / 1024.0:F1}/{totalMb / 1024.0:F0}G");
+        else if (m.MemoryPercent is double memPct)
+            parts.Add($"RAM {memPct:F0}%");
+
+        if (m.GpuPercent is double gpu)
+            parts.Add(m.GpuTempC is double t ? $"GPU {gpu:F0}% {t:F0}°C" : $"GPU {gpu:F0}%");
+        else if (m.GpuTempC is double tempOnly)
+            parts.Add($"GPU {tempOnly:F0}°C");
+
+        return string.Join(" · ", parts);
+    }
+
     public IBrush OnlineDotBrush => ResolveToneBrush(
         IsLocalDevice ? "Accent" : (IsBeingControlled || IsControllingOther ? "Warning" : (IsOnline ? "Ready" : "Muted")));
 
@@ -214,6 +241,7 @@ internal sealed record DeviceListItem(
 public partial class MainWindow
 {
     private readonly Dictionary<string, RemoteSessionWindow> activeStreamWindows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LiteConsoleWindow> activeLiteConsoleWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> activeStreamDeviceKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim controllingStateIpcLock = new(1, 1);
     private int activeStreamCount;
@@ -423,9 +451,27 @@ public partial class MainWindow
 
         ConnectButton.IsEnabled = !item.IsLocalDevice && !item.IsBlockedByRemoteControl && item.SupportsStream;
         PairButton.IsEnabled = !item.IsLocalDevice && !item.IsBlockedByRemoteControl && item.SupportsStream;
+        LiteConsoleButton.IsVisible = !item.IsLocalDevice;
+        LiteConsoleButton.IsEnabled = !item.IsLocalDevice && item.IsOnline && item.SupportsStream && IsAccountLoggedIn();
         EditDeviceButton.IsVisible = !item.IsCloudSynced && !item.IsLocalDevice;
         DeleteDeviceButton.IsVisible = !item.IsLocalDevice;
         StreamOptionsCard.IsVisible = !item.IsLocalDevice;
+
+        if (item.HasHardwareMetrics && item.HardwareMetrics is { } hm)
+        {
+            DeviceHardwareMetricsCard.IsVisible = true;
+            DeviceHardwareMetricsText.Text = item.HardwareMetricsSummary;
+            var gpuInfoParts = new List<string>();
+            if (hm.GpuMemoryUsedMb is long gvUsed && hm.GpuMemoryTotalMb is long gvTotal && gvTotal > 0)
+                gpuInfoParts.Add($"VRAM {gvUsed / 1024.0:F1}/{gvTotal / 1024.0:F1} GB");
+            if (!string.IsNullOrWhiteSpace(hm.GpuName))
+                gpuInfoParts.Add(hm.GpuName);
+            DeviceHardwareMetricsGpuText.Text = string.Join(" · ", gpuInfoParts);
+        }
+        else
+        {
+            DeviceHardwareMetricsCard.IsVisible = false;
+        }
 
         SyncStreamControls(item.Stream);
         UpdateCodecCapabilityHint();
@@ -1050,6 +1096,90 @@ public partial class MainWindow
 
         var resolvedKey = preferredUniqueKey ?? (localSynced is not null ? $"cloud:{localSynced.Id}" : "local-self");
         return (true, $"已将本机显示名称更新为「{newName}」。", resolvedKey);
+    }
+
+    private async void OpenLiteConsoleClicked(object? sender, RoutedEventArgs e)
+    {
+        if (SelectedListItem is not { IsLocalDevice: false } item)
+            return;
+
+        if (activeLiteConsoleWindows.TryGetValue(item.UniqueKey, out var existingWin))
+        {
+            if (existingWin.WindowState == WindowState.Minimized)
+                existingWin.WindowState = WindowState.Normal;
+            existingWin.Activate();
+            return;
+        }
+
+        string? plainAuthKey = null;
+        if (!string.IsNullOrEmpty(settings.Account?.MeshConfig?.AgentAuthKey))
+            SecretProtector.TryUnprotect(settings.Account.MeshConfig.AgentAuthKey, out plainAuthKey);
+
+        if (string.IsNullOrEmpty(plainAuthKey))
+        {
+            ShowStatus("轻控制台需要同账号 HMAC 安全认证密钥，请先在「网络节点」登录账号并同步。", warning: true);
+            return;
+        }
+
+        var synced = item.SyncedDevice;
+        var agentPort = synced is { AgentPort: > 0 } ? synced.AgentPort : AgentIpcConstants.DefaultAgentPort;
+        var targetHost = synced is not null
+            ? (!string.IsNullOrWhiteSpace(synced.VirtualIpv4) ? synced.VirtualIpv4 : (synced.LanIpv4 ?? item.HostAddress ?? ""))
+            : (item.HostAddress ?? "");
+
+        if (string.IsNullOrWhiteSpace(targetHost))
+        {
+            ShowStatus("目标设备缺少有效连接地址。", warning: true);
+            return;
+        }
+
+        LiteConsoleButton.IsEnabled = false;
+        try
+        {
+            if (synced is not null)
+            {
+                var routeMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect;
+                await EnsureEasyTierPeersFreshForConnectAsync(synced.VirtualIpv4);
+                ShowStatus($"正在为「{item.Name}」探测轻控制台连接链路…");
+                using var probeClient = new AgentPeerClient();
+                var resolution = await TargetHostResolver.ResolveAsync(
+                    synced,
+                    easyTierPeers.Select(p => p.Peer).ToList(),
+                    agentPort,
+                    plainAuthKey,
+                    probeClient,
+                    routeMode: routeMode);
+
+                if (resolution.Succeeded && !string.IsNullOrWhiteSpace(resolution.ResolvedHost))
+                {
+                    targetHost = resolution.ResolvedHost;
+                }
+                else if (!string.IsNullOrWhiteSpace(resolution.FailureMessage))
+                {
+                    ShowStatus(resolution.FailureMessage, warning: true);
+                    return;
+                }
+            }
+
+            var win = new LiteConsoleWindow(
+                deviceName: item.Name,
+                targetHost: targetHost,
+                agentPort: agentPort,
+                agentAuthKey: plainAuthKey,
+                controllerDeviceKey: EnsureLocalDeviceKeyPersisted(),
+                controllerDeviceName: GetEffectiveLocalDeviceName(),
+                initialPinRequired: synced?.SecurityPinRequired ?? false,
+                initialMetrics: item.HardwareMetrics);
+
+            activeLiteConsoleWindows[item.UniqueKey] = win;
+            win.Closed += (_, _) => activeLiteConsoleWindows.Remove(item.UniqueKey);
+            win.Show(this);
+            ShowStatus("");
+        }
+        finally
+        {
+            LiteConsoleButton.IsEnabled = SelectedListItem is { IsLocalDevice: false, IsOnline: true, SupportsStream: true } && IsAccountLoggedIn();
+        }
     }
 
     private async void ConnectDeviceClicked(object? sender, RoutedEventArgs e)

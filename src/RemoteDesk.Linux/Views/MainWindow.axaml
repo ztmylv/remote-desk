@@ -168,8 +168,8 @@
                                  SelectionChanged="DeviceSelectionChanged">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto">
-                                        <Ellipse Grid.Row="0" Grid.Column="0" Grid.RowSpan="2"
+                                    <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto">
+                                        <Ellipse Grid.Row="0" Grid.Column="0" Grid.RowSpan="3"
                                                  Width="8" Height="8"
                                                  Margin="0,0,10,0"
                                                  VerticalAlignment="Center"
@@ -185,7 +185,18 @@
                                                    FontSize="11"
                                                    Classes="muted"
                                                    TextTrimming="CharacterEllipsis" />
-                                        <Border Grid.Row="0" Grid.Column="2" Grid.RowSpan="2"
+                                        <Border Grid.Row="2" Grid.Column="1"
+                                                Margin="0,4,0,0"
+                                                Padding="6,2"
+                                                CornerRadius="5"
+                                                Background="{DynamicResource SurfaceSubtle}"
+                                                IsVisible="{Binding HasHardwareMetrics}">
+                                            <TextBlock Text="{Binding HardwareMetricsSummary}"
+                                                       FontSize="10"
+                                                       Foreground="{DynamicResource Accent}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </Border>
+                                        <Border Grid.Row="0" Grid.Column="2" Grid.RowSpan="3"
                                                 Background="{Binding BadgeBackground}"
                                                 CornerRadius="7"
                                                 Padding="7,2"
@@ -283,11 +294,21 @@
                                         </StackPanel>
                                     </Border>
 
+                                    <!-- Synced Hardware Metrics Radar Strip -->
+                                    <Border x:Name="DeviceHardwareMetricsCard" Classes="card-subtle" Padding="10,8" IsVisible="False">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <TextBlock Grid.Column="0" Text="硬件雷达" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                            <TextBlock Grid.Column="1" x:Name="DeviceHardwareMetricsText" Text="CPU -- · 内存 -- · GPU --" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2" x:Name="DeviceHardwareMetricsGpuText" Text="" FontSize="11" Classes="muted" VerticalAlignment="Center" Margin="10,0,0,0" />
+                                        </Grid>
+                                    </Border>
+
                                     <!-- Primary Action Bar -->
-                                    <Grid ColumnDefinitions="Auto,Auto,*">
+                                    <Grid ColumnDefinitions="Auto,Auto,Auto,*">
                                         <Button Grid.Column="0" x:Name="ConnectButton" Classes="primary" Padding="20,10" Content="一键高刷连接" Click="ConnectDeviceClicked" />
-                                        <Button Grid.Column="1" x:Name="PairButton" Classes="quiet" Margin="10,0,0,0" Padding="16,10" Content="配对设备" Click="PairDeviceClicked" />
-                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
+                                        <Button Grid.Column="1" x:Name="LiteConsoleButton" Classes="quiet" Margin="10,0,0,0" Padding="16,10" Content="轻控制台" Click="OpenLiteConsoleClicked" />
+                                        <Button Grid.Column="2" x:Name="PairButton" Classes="quiet" Margin="10,0,0,0" Padding="16,10" Content="配对设备" Click="PairDeviceClicked" />
+                                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
                                             <Ellipse x:Name="ActionEngineDot" Width="8" Height="8" Fill="{DynamicResource Ready}" VerticalAlignment="Center" />
                                             <TextBlock x:Name="ActionEngineHint" Text="内置原生串流引擎" FontSize="12" Classes="muted" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
@@ -747,6 +768,58 @@
                                     </StackPanel>
                                     <TextBox Grid.Column="1" x:Name="HostQuickPinInput" Margin="10,0,0,0" MaxLength="4" Watermark="4 位数字 PIN" />
                                     <Button Grid.Column="2" x:Name="SubmitHostQuickPinButton" Classes="quiet" Margin="10,0,0,0" Content="提交配对 PIN" Click="SubmitHostQuickPinClicked" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Lite Console & Live Dashboard Permissions Card -->
+                    <Border Classes="card">
+                        <StackPanel Spacing="12">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="轻控制台与实时仪表盘权限" FontSize="15" FontWeight="Bold" />
+                                <TextBlock Text="精细控制同账号设备在不发起画面串流时可使用的轻量运维能力；所有用户态操作均在当前登录桌面用户上下文执行"
+                                           FontSize="12" Classes="muted" TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <Border Classes="card-subtle" Padding="12,10">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0" Spacing="2">
+                                        <TextBlock Text="远程文件浏览与双向断点续传" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBlock Text="允许通过轻控制台浏览用户目录、分片上传与断点续传下载文件" FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="HostLiteConsoleFilesToggle" OnContent="已开启" OffContent="已关闭" IsCheckedChanged="HostLiteConsoleToggleChanged" />
+                                </Grid>
+                            </Border>
+
+                            <Border Classes="card-subtle" Padding="12,10">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0" Spacing="2">
+                                        <TextBlock Text="远程进程查看与安全终止" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBlock Text="允许查看进程资源占用并结束非系统核心进程（受保护进程白名单始终禁止结束）" FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="HostLiteConsoleProcessesToggle" OnContent="已开启" OffContent="已关闭" IsCheckedChanged="HostLiteConsoleToggleChanged" />
+                                </Grid>
+                            </Border>
+
+                            <Border Classes="card-subtle" Padding="12,10">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0" Spacing="2">
+                                        <TextBlock Text="远程迷你终端（WebSocket POSIX PTY）" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBlock Text="安全提示：默认关闭。仅建议在完全信任同账号所有设备且启用独立安全密码时开启，终端将以当前桌面用户权限执行 Shell 命令。"
+                                                   FontSize="11.5" Foreground="{DynamicResource Warning}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="HostLiteConsoleTerminalToggle" OnContent="已开启" OffContent="已关闭" IsCheckedChanged="HostLiteConsoleToggleChanged" />
+                                </Grid>
+                            </Border>
+
+                            <Border Classes="card-subtle" Padding="12,10">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0" Spacing="2">
+                                        <TextBlock Text="桌面实时缩略图（隐私/锁屏自动拦截）" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBlock Text="在轻控制台内展示低频桌面缩略图；当本机开启防窥或处于锁屏状态时自动拦截并返回 423 屏蔽提示" FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="HostLiveThumbnailToggle" OnContent="已开启" OffContent="已关闭" IsCheckedChanged="HostLiteConsoleToggleChanged" />
                                 </Grid>
                             </Border>
                         </StackPanel>

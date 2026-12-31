@@ -15,6 +15,9 @@
     <ProjectReference Include="../RemoteDesk.Core/RemoteDesk.Core.csproj" />
     <Compile Include="../RemoteDesk.Agent.Linux/LinuxXrandrParser.cs" Link="Agent/LinuxXrandrParser.cs" />
     <Compile Include="../RemoteDesk.Agent.Linux/LinuxPrivacyScreenController.cs" Link="Agent/LinuxPrivacyScreenController.cs" />
+    <Compile Include="../RemoteDesk.Agent.Linux/LinuxHardwareMetricsSampler.cs" Link="Agent/LinuxHardwareMetricsSampler.cs" />
+    <Compile Include="../RemoteDesk.Agent.Linux/LinuxPtyTerminal.cs" Link="Agent/LinuxPtyTerminal.cs" />
+    <Compile Include="../RemoteDesk.Agent.Linux/LinuxLiteConsoleBackend.cs" Link="Agent/LinuxLiteConsoleBackend.cs" />
   </ItemGroup>
 
   <ItemGroup>

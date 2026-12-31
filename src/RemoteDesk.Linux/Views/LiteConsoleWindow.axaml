@@ -1,0 +1,318 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="RemoteDesk.Linux.Views.LiteConsoleWindow"
+        Title="轻控制台 - RemoteDesk"
+        Width="1040"
+        Height="740"
+        MinWidth="840"
+        MinHeight="600"
+        WindowStartupLocation="CenterOwner"
+        Icon="avares://remotedesk/Assets/remotedesk.png"
+        Background="{DynamicResource WindowSurface}">
+    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" Margin="16">
+        <!-- Header Bar -->
+        <Border Grid.Row="0" Classes="card" Padding="14,12" Margin="0,0,0,12">
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="4">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock x:Name="DeviceTitleText" Text="远程设备" FontSize="17" FontWeight="Bold" />
+                        <Border x:Name="HostStatusBadge" Classes="badge" Background="{DynamicResource AccentSoft}" VerticalAlignment="Center">
+                            <TextBlock x:Name="HostStatusBadgeText" Text="连接中…" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" />
+                        </Border>
+                        <Border x:Name="PinStatusBadge" Classes="badge" Background="{DynamicResource WarningSoft}" VerticalAlignment="Center" IsVisible="False">
+                            <TextBlock x:Name="PinStatusBadgeText" Text="需安全密码" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Warning}" />
+                        </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="EndpointDetailText" Text="0.0.0.0:47999" FontSize="11.5" Classes="muted" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button x:Name="TogglePollingButton" Classes="quiet" Padding="10,6" FontSize="12" Content="暂停实时刷新" Click="TogglePollingClicked" />
+                    <Button x:Name="RefreshStatusButton" Classes="quiet" Padding="10,6" FontSize="12" Content="刷新状态" Click="RefreshStatusClicked" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Global Console Feedback Banner -->
+        <Border Grid.Row="1" x:Name="ConsoleBanner" Classes="card-subtle" Padding="12,8" Margin="0,0,0,12" IsVisible="False">
+            <Grid ColumnDefinitions="*,Auto">
+                <TextBlock x:Name="ConsoleBannerText" Grid.Column="0" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="quiet" Padding="8,3" FontSize="11" Content="关闭" Margin="8,0,0,0" Click="DismissBannerClicked" />
+            </Grid>
+        </Border>
+
+        <!-- Security PIN Unlock Panel -->
+        <Border Grid.Row="2" x:Name="PinUnlockCard" Classes="card" Padding="14,12" Margin="0,0,0,12" IsVisible="False">
+            <StackPanel Spacing="8">
+                <TextBlock Text="轻控制台安全密码验证" FontSize="13.5" FontWeight="SemiBold" />
+                <TextBlock x:Name="PinUnlockHintText"
+                           Text="目标主机已启用独立安全密码。请输入安全密码以解锁远程文件管理、进程管理与迷你终端（令牌 30 分钟内有效，仅缓存在当前内存）。"
+                           FontSize="12" Classes="muted" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBox Grid.Column="0" x:Name="PinUnlockInput" PasswordChar="•" Watermark="输入被控端独立安全密码" KeyDown="PinUnlockInputKeyDown" />
+                    <Button Grid.Column="1" x:Name="PinUnlockButton" Classes="primary" Margin="10,0,0,0" Padding="16,8" Content="解锁轻控制台" Click="UnlockConsoleClicked" />
+                </Grid>
+                <TextBlock x:Name="PinUnlockFeedbackText" IsVisible="False" FontSize="12" Foreground="{DynamicResource Warning}" />
+            </StackPanel>
+        </Border>
+
+        <!-- Live 2s Metrics + Privacy-Gated Thumbnail Strip -->
+        <Border Grid.Row="3" Classes="card" Padding="14,12" Margin="0,0,0,12">
+            <Grid ColumnDefinitions="*,260">
+                <!-- Left: Hardware Metrics Radar -->
+                <StackPanel Grid.Column="0" Spacing="10" VerticalAlignment="Center" Margin="0,0,14,0">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="实时硬件监控（每 2 秒自动更新）" FontSize="13" FontWeight="SemiBold" />
+                        <TextBlock Grid.Column="1" x:Name="MetricsTimestampText" Text="等待采集…" FontSize="11" Classes="muted" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,*,*">
+                        <!-- CPU -->
+                        <Border Grid.Column="0" Classes="card-subtle" Padding="10,8" Margin="0,0,8,0">
+                            <StackPanel Spacing="4">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Grid.Column="0" Text="CPU" FontSize="11.5" Classes="muted" />
+                                    <TextBlock Grid.Column="1" x:Name="MetricCpuValueText" Text="--%" FontSize="14" FontWeight="Bold" />
+                                </Grid>
+                                <ProgressBar x:Name="MetricCpuBar" Minimum="0" Maximum="100" Value="0" Height="6" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- RAM -->
+                        <Border Grid.Column="1" Classes="card-subtle" Padding="10,8" Margin="4,0,4,0">
+                            <StackPanel Spacing="4">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Grid.Column="0" Text="内存" FontSize="11.5" Classes="muted" />
+                                    <TextBlock Grid.Column="1" x:Name="MetricRamPercentText" Text="--%" FontSize="14" FontWeight="Bold" />
+                                </Grid>
+                                <ProgressBar x:Name="MetricRamBar" Minimum="0" Maximum="100" Value="0" Height="6" />
+                                <TextBlock x:Name="MetricRamDetailText" Text="-- / -- GB" FontSize="10.5" Classes="muted" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- GPU -->
+                        <Border Grid.Column="2" Classes="card-subtle" Padding="10,8" Margin="8,0,0,0">
+                            <StackPanel Spacing="4">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Grid.Column="0" Text="GPU" FontSize="11.5" Classes="muted" />
+                                    <TextBlock Grid.Column="1" x:Name="MetricGpuValueText" Text="--" FontSize="14" FontWeight="Bold" />
+                                </Grid>
+                                <ProgressBar x:Name="MetricGpuBar" Minimum="0" Maximum="100" Value="0" Height="6" />
+                                <TextBlock x:Name="MetricGpuDetailText" Text="未检测到 GPU 指标" FontSize="10.5" Classes="muted" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+
+                <!-- Right: Privacy-Gated Live Thumbnail -->
+                <Border Grid.Column="1"
+                        Background="#121418"
+                        BorderBrush="{DynamicResource CardBorder}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Height="138"
+                        ClipToBounds="True">
+                    <Grid>
+                        <Image x:Name="ThumbnailImage" Stretch="Uniform" IsVisible="False" />
+
+                        <Border x:Name="ThumbnailShieldOverlay" Background="#E614161B" Padding="10">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="4">
+                                <TextBlock x:Name="ThumbnailShieldIcon" Text="🛡" FontSize="22" HorizontalAlignment="Center" />
+                                <TextBlock x:Name="ThumbnailShieldTitle" Text="实时缩略图等待中" FontSize="12" FontWeight="SemiBold" Foreground="#F5F5F7" HorizontalAlignment="Center" TextAlignment="Center" />
+                                <TextBlock x:Name="ThumbnailShieldSubtitle" Text="防窥或锁屏时自动屏蔽桌面画面" FontSize="10.5" Foreground="#A0A4AE" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="6" Padding="6,2" CornerRadius="5" Background="#AA000000">
+                            <TextBlock x:Name="ThumbnailMetaText" Text="LIVE" FontSize="9.5" Foreground="#E5E9F0" />
+                        </Border>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- Tabbed Workspace: Files / Processes / Mini Terminal -->
+        <Border Grid.Row="4" Classes="card" Padding="14,12">
+            <Grid RowDefinitions="Auto,*">
+                <!-- Segmented Tab Switcher -->
+                <Grid Grid.Row="0" ColumnDefinitions="Auto,*" Margin="0,0,0,12">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
+                        <Button x:Name="TabFilesButton" Classes="nav-pill" Tag="Selected" Padding="14,7" Content="文件管理" Click="ShowFilesTabClicked" />
+                        <Button x:Name="TabProcessesButton" Classes="nav-pill" Padding="14,7" Content="进程管理" Click="ShowProcessesTabClicked" />
+                        <Button x:Name="TabTerminalButton" Classes="nav-pill" Padding="14,7" Content="迷你终端" Click="ShowTerminalTabClicked" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="1" x:Name="CapabilitySummaryText"
+                               VerticalAlignment="Center" HorizontalAlignment="Right"
+                               FontSize="11.5" Classes="muted" TextTrimming="CharacterEllipsis" />
+                </Grid>
+
+                <!-- TAB 1: Bidirectional Resumable File Manager -->
+                <Grid Grid.Row="1" x:Name="FilesTabPanel" RowDefinitions="Auto,Auto,Auto,*,Auto">
+                    <Border Grid.Row="0" x:Name="FilesDisabledBanner" Classes="card-subtle" Padding="12,10" Margin="0,0,0,8" IsVisible="False">
+                        <TextBlock Text="被控端已关闭「轻控制台文件管理」开关（FEATURE_DISABLED）。如需使用，请在目标主机「本机被控」页面开启该权限。"
+                                   FontSize="12" Foreground="{DynamicResource Warning}" TextWrapping="Wrap" />
+                    </Border>
+
+                    <!-- Quick Links -->
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8">
+                        <TextBlock Text="快捷位置：" FontSize="11.5" Classes="muted" VerticalAlignment="Center" />
+                        <ItemsControl x:Name="FileQuickLinksList">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" Spacing="6" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Classes="quiet" Padding="9,4" FontSize="11.5"
+                                            Content="{Binding Name}" Tag="{Binding Path}"
+                                            Click="FileQuickLinkClicked" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+
+                    <!-- Path Bar & Transfer Actions -->
+                    <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" Margin="0,0,0,8">
+                        <Button Grid.Column="0" x:Name="FileUpButton" Classes="quiet" Padding="10,6" FontSize="12" Margin="0,0,6,0" Content="↑ 上级" Click="FileParentDirClicked" />
+                        <TextBox Grid.Column="1" x:Name="FilePathInput" Margin="0,0,6,0" Watermark="输入远程目录路径并按回车" KeyDown="FilePathInputKeyDown" />
+                        <Button Grid.Column="2" Classes="quiet" Padding="10,6" FontSize="12" Margin="0,0,6,0" Content="前往" Click="FileGoPathClicked" />
+                        <Button Grid.Column="3" x:Name="FileRefreshButton" Classes="quiet" Padding="10,6" FontSize="12" Margin="0,0,6,0" Content="刷新" Click="FileRefreshClicked" />
+                        <Button Grid.Column="4" x:Name="FileUploadButton" Classes="primary" Padding="12,6" FontSize="12" Margin="0,0,6,0" Content="上传文件…" Click="FileUploadClicked" />
+                        <Button Grid.Column="5" x:Name="FileDownloadButton" Classes="quiet" Padding="12,6" FontSize="12" Content="下载选中…" Click="FileDownloadClicked" />
+                    </Grid>
+
+                    <!-- File Entries List -->
+                    <Border Grid.Row="3" Background="{DynamicResource Input}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" CornerRadius="8">
+                        <Grid RowDefinitions="Auto,*">
+                            <Grid Grid.Row="0" ColumnDefinitions="*,110,150" Margin="12,7,12,6">
+                                <TextBlock Grid.Column="0" Text="名称" FontSize="11" FontWeight="SemiBold" Classes="muted" />
+                                <TextBlock Grid.Column="1" Text="大小" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
+                                <TextBlock Grid.Column="2" Text="修改时间" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
+                            </Grid>
+                            <ListBox Grid.Row="1" x:Name="FileEntriesList" DoubleTapped="FileEntryDoubleTapped" SelectionChanged="FileSelectionChanged">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid ColumnDefinitions="22,*,110,150">
+                                            <TextBlock Grid.Column="0" Text="{Binding IconText}" FontSize="13" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="12.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2" Text="{Binding SizeDisplay}" FontSize="11.5" Classes="muted" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="3" Text="{Binding ModifiedDisplay}" FontSize="11.5" Classes="muted" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                    </Border>
+
+                    <!-- Resumable Transfer Progress Bar -->
+                    <Border Grid.Row="4" x:Name="FileTransferProgressCard" Classes="card-subtle" Padding="10,8" Margin="0,8,0,0" IsVisible="False">
+                        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+                            <TextBlock Grid.Row="0" Grid.Column="0" x:Name="FileTransferStatusText" Text="传输中…" FontSize="12" Margin="0,0,0,4" TextTrimming="CharacterEllipsis" />
+                            <Button Grid.Row="0" Grid.Column="1" Grid.RowSpan="2" x:Name="CancelTransferButton" Classes="danger" Padding="10,5" FontSize="11.5" Margin="10,0,0,0" VerticalAlignment="Center" Content="取消传输" Click="CancelTransferClicked" />
+                            <ProgressBar Grid.Row="1" Grid.Column="0" x:Name="FileTransferProgressBar" Minimum="0" Maximum="100" Value="0" Height="6" />
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- TAB 2: Process Manager -->
+                <Grid Grid.Row="1" x:Name="ProcessesTabPanel" IsVisible="False" RowDefinitions="Auto,Auto,*">
+                    <Border Grid.Row="0" x:Name="ProcessesDisabledBanner" Classes="card-subtle" Padding="12,10" Margin="0,0,0,8" IsVisible="False">
+                        <TextBlock Text="被控端已关闭「轻控制台进程管理」开关（FEATURE_DISABLED）。如需使用，请在目标主机「本机被控」页面开启该权限。"
+                                   FontSize="12" Foreground="{DynamicResource Warning}" TextWrapping="Wrap" />
+                    </Border>
+
+                    <Grid Grid.Row="1" ColumnDefinitions="*,150,Auto,Auto,Auto" Margin="0,0,0,8">
+                        <TextBox Grid.Column="0" x:Name="ProcessSearchInput" Margin="0,0,8,0" Watermark="搜索进程名、PID 或用户名…" TextChanged="ProcessSearchTextChanged" />
+                        <ComboBox Grid.Column="1" x:Name="ProcessSortCombo" Margin="0,0,8,0" SelectedIndex="0" SelectionChanged="ProcessSortChanged">
+                            <ComboBoxItem Content="按 CPU 降序" Tag="cpu" />
+                            <ComboBoxItem Content="按内存降序" Tag="mem" />
+                            <ComboBoxItem Content="按名称排序" Tag="name" />
+                            <ComboBoxItem Content="按 PID 排序" Tag="pid" />
+                        </ComboBox>
+                        <Button Grid.Column="2" x:Name="RefreshProcessesButton" Classes="quiet" Padding="10,6" FontSize="12" Margin="0,0,8,0" Content="刷新" Click="RefreshProcessesClicked" />
+                        <Button Grid.Column="3" x:Name="KillProcessGracefulButton" Classes="quiet" Padding="10,6" FontSize="12" Margin="0,0,8,0" Content="安全结束" IsEnabled="False" Click="KillProcessGracefulClicked" />
+                        <Button Grid.Column="4" x:Name="KillProcessForceButton" Classes="danger" Padding="10,6" FontSize="12" Content="强制结束" IsEnabled="False" Click="KillProcessForceClicked" />
+                    </Grid>
+
+                    <Border Grid.Row="2" Background="{DynamicResource Input}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" CornerRadius="8">
+                        <Grid RowDefinitions="Auto,*">
+                            <Grid Grid.Row="0" ColumnDefinitions="72,*,80,95,110,80" Margin="12,7,12,6">
+                                <TextBlock Grid.Column="0" Text="PID" FontSize="11" FontWeight="SemiBold" Classes="muted" />
+                                <TextBlock Grid.Column="1" Text="进程名称" FontSize="11" FontWeight="SemiBold" Classes="muted" />
+                                <TextBlock Grid.Column="2" Text="CPU" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
+                                <TextBlock Grid.Column="3" Text="内存" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
+                                <TextBlock Grid.Column="4" Text="用户" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
+                                <TextBlock Grid.Column="5" Text="状态" FontSize="11" FontWeight="SemiBold" Classes="muted" HorizontalAlignment="Right" />
+                            </Grid>
+                            <ListBox Grid.Row="1" x:Name="ProcessListBox" SelectionChanged="ProcessSelectionChanged">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid ColumnDefinitions="72,*,80,95,110,80">
+                                            <TextBlock Grid.Column="0" Text="{Binding Pid}" FontSize="12" Classes="muted" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="12.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2" Text="{Binding CpuDisplay}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="3" Text="{Binding MemoryDisplay}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="4" Text="{Binding UserDisplay}" FontSize="11.5" Classes="muted" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            <Border Grid.Column="5" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                    Background="{DynamicResource WarningSoft}" CornerRadius="5" Padding="6,1"
+                                                    IsVisible="{Binding IsProtected}">
+                                                <TextBlock Text="受保护" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Warning}" />
+                                            </Border>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- TAB 3: WebSocket PTY Mini Terminal -->
+                <Grid Grid.Row="1" x:Name="TerminalTabPanel" IsVisible="False" RowDefinitions="Auto,Auto,*,Auto">
+                    <Border Grid.Row="0" x:Name="TerminalDisabledBanner" Classes="card-subtle" Padding="12,10" Margin="0,0,0,8" IsVisible="False">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="远程迷你终端未启用（FEATURE_DISABLED）" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Warning}" />
+                            <TextBlock Text="出于安全最小权限原则，迷你终端默认关闭。请在被控端本地「本机被控 -> 轻控制台与实时仪表盘权限」手动开启「远程迷你终端」后再点击重连。"
+                                       FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Terminal Quick Actions -->
+                    <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,6">
+                        <Button x:Name="TerminalReconnectButton" Classes="primary" Padding="10,5" FontSize="11.5" Margin="0,0,6,4" Content="连接 / 重连" Click="TerminalReconnectClicked" />
+                        <Button x:Name="TerminalDisconnectButton" Classes="quiet" Padding="10,5" FontSize="11.5" Margin="0,0,10,4" Content="断开" IsEnabled="False" Click="TerminalDisconnectClicked" />
+                        <Button x:Name="TerminalQuickNvidiaBtn" Classes="quiet" Padding="9,5" FontSize="11.5" Margin="0,0,6,4" Content="nvidia-smi" Tag="nvidia-smi" Click="TerminalQuickCommandClicked" />
+                        <Button x:Name="TerminalQuickGitBtn" Classes="quiet" Padding="9,5" FontSize="11.5" Margin="0,0,6,4" Content="git status" Tag="git status" Click="TerminalQuickCommandClicked" />
+                        <Button x:Name="TerminalQuickIpBtn" Classes="quiet" Padding="9,5" FontSize="11.5" Margin="0,0,10,4" Content="ip addr" Tag="ip addr" Click="TerminalQuickCommandClicked" />
+                        <Button x:Name="TerminalCtrlCButton" Classes="danger" Padding="9,5" FontSize="11.5" Margin="0,0,6,4" Content="Ctrl+C" Click="TerminalCtrlCClicked" />
+                        <Button x:Name="TerminalClearButton" Classes="quiet" Padding="9,5" FontSize="11.5" Margin="0,0,6,4" Content="清屏" Click="TerminalClearClicked" />
+                    </WrapPanel>
+
+                    <!-- Terminal Output Viewport -->
+                    <Border Grid.Row="2" Background="#0F1115" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" CornerRadius="8" Padding="8" Margin="0,0,0,8">
+                        <TextBox x:Name="TerminalOutputBox"
+                                 IsReadOnly="True"
+                                 AcceptsReturn="True"
+                                 TextWrapping="Wrap"
+                                 FontFamily="Monospace, DejaVu Sans Mono, Liberation Mono, Consolas"
+                                 FontSize="12.5"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 Foreground="#E5E9F0"
+                                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                    </Border>
+
+                    <!-- Command Input -->
+                    <Grid Grid.Row="3" ColumnDefinitions="*,Auto">
+                        <TextBox Grid.Column="0" x:Name="TerminalInputBox"
+                                 Margin="0,0,8,0"
+                                 FontFamily="Monospace, DejaVu Sans Mono, Liberation Mono, Consolas"
+                                 Watermark="输入终端命令并按回车发送（支持 ↑/↓ 历史记录）"
+                                 KeyDown="TerminalInputKeyDown" />
+                        <Button Grid.Column="1" x:Name="TerminalSendButton" Classes="primary" Padding="14,7" FontSize="12" Content="发送" Click="TerminalSendClicked" />
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

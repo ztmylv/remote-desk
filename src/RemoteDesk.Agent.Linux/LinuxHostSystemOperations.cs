@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -490,7 +491,7 @@ internal sealed class LinuxHostSystemOperations : IDisposable
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan BridgeConnectTimeout = TimeSpan.FromMilliseconds(900);
-    private static readonly TimeSpan BridgeIoTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan BridgeIoTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(3);
     private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -499,6 +500,8 @@ internal sealed class LinuxHostSystemOperations : IDisposable
     private readonly string? _sessionBridgeSocketOverride;
     private readonly string _displayStatePath;
     private readonly LinuxPrivacyScreenController _privacyController;
+    private readonly LinuxHardwareMetricsSampler _metricsSampler = new();
+    private readonly LinuxLiteConsoleBackend _liteConsoleBackend;
     private CancellationTokenSource? _bridgePrivacySyncCts;
     private volatile bool _bridgePrivacyActive;
 
@@ -536,11 +539,23 @@ internal sealed class LinuxHostSystemOperations : IDisposable
             logger: logger,
             onEmergencyDismissedAsync: isSystemService ? NotifyBridgeEmergencyPrivacyDismissAsync : null);
 
+        _liteConsoleBackend = new LinuxLiteConsoleBackend(
+            delegateToBridge: isSystemService,
+            isPrivacyEnabled: () => IsPrivacyEnabled,
+            sharedSampler: _metricsSampler,
+            sendBridgeCommandAsync: isSystemService ? SendLiteConsoleBridgeCommandAsync : null,
+            openBridgeTerminalAsync: isSystemService ? OpenBridgeTerminalSessionAsync : null,
+            prepareHandoffForBridgeAsync: isSystemService ? PrepareUploadHandoffForBridgeAsync : null,
+            logger: logger);
+
         if (!_isSystemService)
             HydrateDisplayOverrideFromStoreUnsafe();
     }
 
     internal bool IsPrivacyEnabled => _privacyController.IsEnabled || _bridgePrivacyActive;
+
+    internal Task<HardwareMetricsSnapshot?> SampleHardwareMetricsAsync(CancellationToken ct = default) =>
+        _metricsSampler.SampleAsync(ct);
 
     internal Task<bool> RecoverPersistedPrivacyStateAsync(CancellationToken ct = default) =>
         _privacyController.RecoverLeftoverSnapshotAsync(ct);
@@ -560,7 +575,8 @@ internal sealed class LinuxHostSystemOperations : IDisposable
         GetPrivacyThemeAsync: GetPrivacyThemeAsync,
         SetPrivacyThemeAsync: SetPrivacyThemeAsync,
         GetPrivacySecurityAsync: GetPrivacySecurityAsync,
-        SetPrivacySecurityAsync: SetPrivacySecurityAsync);
+        SetPrivacySecurityAsync: SetPrivacySecurityAsync,
+        LiteConsole: _liteConsoleBackend);
 
     public async Task CleanupOnStopAsync()
     {
@@ -595,6 +611,8 @@ internal sealed class LinuxHostSystemOperations : IDisposable
         _disposed = true;
         CancelPendingPowerAction();
         StopBridgePrivacySyncMonitor();
+        _liteConsoleBackend.Dispose();
+        _metricsSampler.Dispose();
         _privacyController.Dispose();
         _bridgeLaunchLock.Dispose();
         _displayOpLock.Dispose();
@@ -1936,6 +1954,259 @@ internal sealed class LinuxHostSystemOperations : IDisposable
         catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException)
         {
             return false;
+        }
+    }
+
+    private async Task<BridgeCommandResult> SendLiteConsoleBridgeCommandAsync(
+        string command,
+        string? payloadJson,
+        CancellationToken ct)
+    {
+        var resp = await SendToSessionBridgeAsync(new SessionBridgeRequest(command, payloadJson), ct).ConfigureAwait(false);
+        return new BridgeCommandResult(resp.Ok, resp.PayloadJson, resp.Error);
+    }
+
+    private async Task<string?> PrepareUploadHandoffForBridgeAsync(string stagedFilePath, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux() || !File.Exists(stagedFilePath))
+            return null;
+
+        var activeUser = LinuxUserSessionDiscovery.DiscoverActiveUserSession();
+        if (activeUser is null)
+            return null;
+
+        var handoffDir = Path.Combine(activeUser.RuntimeDir, "remotedesk");
+        try
+        {
+            var createdDir = !Directory.Exists(handoffDir);
+            Directory.CreateDirectory(handoffDir);
+            if (createdDir)
+                TryChownForUser(handoffDir, activeUser.Uid, activeUser.Gid);
+            var handoffPath = Path.Combine(handoffDir, $"upload-handoff-{Guid.NewGuid():N}.tmp");
+            await using (var src = new FileStream(stagedFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true))
+            await using (var dst = new FileStream(handoffPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, useAsync: true))
+            {
+                await src.CopyToAsync(dst, 128 * 1024, ct).ConfigureAwait(false);
+                await dst.FlushAsync(ct).ConfigureAwait(false);
+            }
+
+            File.SetUnixFileMode(handoffPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            TryChownForUser(handoffPath, activeUser.Uid, activeUser.Gid);
+            return handoffPath;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger?.Invoke($"PrepareUploadHandoffForBridgeAsync failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private async Task<AgentTerminalOpenResult> OpenBridgeTerminalSessionAsync(int cols, int rows, CancellationToken ct)
+    {
+        var socketPath = await ResolveReachableBridgeSocketAsync(ct).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(socketPath))
+        {
+            return new AgentTerminalOpenResult(
+                false,
+                ErrorCode: LiteConsoleErrorCodes.AccessDenied,
+                Message: "桌面交互会话桥接未运行，无法在活跃用户会话中打开终端。");
+        }
+
+        Socket? socket = null;
+        NetworkStream? stream = null;
+        StreamWriter? writer = null;
+        StreamReader? reader = null;
+        try
+        {
+            socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connectCts.CancelAfter(BridgeConnectTimeout);
+            await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), connectCts.Token).ConfigureAwait(false);
+
+            stream = new NetworkStream(socket, ownsSocket: true);
+            socket = null;
+            writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+            reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+
+            var openReq = new SessionBridgeRequest(
+                AgentIpcConstants.CommandTerminalOpen,
+                JsonSerializer.Serialize(new BridgeTerminalOpenRequestDto(cols, rows), JsonOptions));
+            await writer.WriteLineAsync(JsonSerializer.Serialize(openReq, JsonOptions)).ConfigureAwait(false);
+
+            using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            handshakeCts.CancelAfter(BridgeIoTimeout);
+            var firstLine = await reader.ReadLineAsync(handshakeCts.Token).ConfigureAwait(false);
+            var bridgeResp = string.IsNullOrWhiteSpace(firstLine)
+                ? null
+                : TryDeserializePayload<SessionBridgeResponse>(firstLine);
+            var openMeta = TryDeserializePayload<BridgeTerminalOpenResponseDto>(bridgeResp?.PayloadJson);
+            if (bridgeResp is null || !bridgeResp.Ok || openMeta is null || !openMeta.Ok || string.IsNullOrEmpty(openMeta.SessionId))
+            {
+                reader.Dispose();
+                writer.Dispose();
+                stream.Dispose();
+                return new AgentTerminalOpenResult(
+                    false,
+                    ErrorCode: openMeta?.ErrorCode ?? "TERMINAL_OPEN_FAILED",
+                    Message: openMeta?.Message ?? bridgeResp?.Error ?? "桌面交互会话桥接启动终端失败。");
+            }
+
+            var proxy = new BridgeProxyTerminalSession(
+                openMeta.SessionId,
+                openMeta.Shell ?? "bash",
+                openMeta.Cols > 0 ? openMeta.Cols : cols,
+                openMeta.Rows > 0 ? openMeta.Rows : rows,
+                stream,
+                reader,
+                writer,
+                SendLiteConsoleBridgeCommandAsync);
+            return new AgentTerminalOpenResult(true, proxy);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or UnauthorizedAccessException)
+        {
+            reader?.Dispose();
+            writer?.Dispose();
+            stream?.Dispose();
+            socket?.Dispose();
+            return new AgentTerminalOpenResult(false, ErrorCode: "TERMINAL_OPEN_FAILED", Message: $"连接会话桥接终端失败：{ex.Message}");
+        }
+    }
+
+    private async Task<string?> ResolveReachableBridgeSocketAsync(CancellationToken ct)
+    {
+        foreach (var candidate in LinuxUserSessionDiscovery.DiscoverBridgeSocketCandidates(_sessionBridgeSocketOverride))
+        {
+            if (await IsUnixSocketReachableAsync(candidate, ct).ConfigureAwait(false))
+                return candidate;
+        }
+
+        if (_isSystemService && string.IsNullOrWhiteSpace(_sessionBridgeSocketOverride))
+            return await EnsureSessionBridgeLaunchedAsync(ct).ConfigureAwait(false);
+
+        return null;
+    }
+
+    private sealed class BridgeProxyTerminalSession : IAgentTerminalSession
+    {
+        private readonly string _sessionId;
+        private readonly NetworkStream _stream;
+        private readonly StreamReader _reader;
+        private readonly StreamWriter _writer;
+        private readonly Func<string, string?, CancellationToken, Task<BridgeCommandResult>> _sendCommandAsync;
+        private int _closed;
+
+        public BridgeProxyTerminalSession(
+            string sessionId,
+            string shellName,
+            int cols,
+            int rows,
+            NetworkStream stream,
+            StreamReader reader,
+            StreamWriter writer,
+            Func<string, string?, CancellationToken, Task<BridgeCommandResult>> sendCommandAsync)
+        {
+            _sessionId = sessionId;
+            ShellName = shellName;
+            Cols = cols;
+            Rows = rows;
+            _stream = stream;
+            _reader = reader;
+            _writer = writer;
+            _sendCommandAsync = sendCommandAsync;
+        }
+
+        public string ShellName { get; }
+        public int Cols { get; private set; }
+        public int Rows { get; private set; }
+
+        public async IAsyncEnumerable<AgentTerminalMessageDto> ReadOutputAsync([EnumeratorCancellation] CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested && Volatile.Read(ref _closed) == 0)
+            {
+                string? line;
+                try
+                {
+                    line = await _reader.ReadLineAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    yield break;
+                }
+                catch (IOException)
+                {
+                    yield break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    yield break;
+                }
+
+                if (line is null)
+                    yield break;
+
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+
+                var msg = TryDeserializePayload<AgentTerminalMessageDto>(line);
+                if (msg is null)
+                    continue;
+
+                yield return msg;
+                if (string.Equals(msg.Type, TerminalMessageTypes.Exit, StringComparison.OrdinalIgnoreCase))
+                    yield break;
+            }
+        }
+
+        public Task SendInputAsync(string data, CancellationToken ct) =>
+            _sendCommandAsync(
+                AgentIpcConstants.CommandTerminalInput,
+                JsonSerializer.Serialize(new BridgeTerminalInputRequestDto(_sessionId, data), JsonOptions),
+                ct);
+
+        public Task ResizeAsync(int cols, int rows, CancellationToken ct)
+        {
+            var (c, r) = LiteConsolePolicy.NormalizeTerminalSize(cols, rows);
+            Cols = c;
+            Rows = r;
+            return _sendCommandAsync(
+                AgentIpcConstants.CommandTerminalResize,
+                JsonSerializer.Serialize(new BridgeTerminalResizeRequestDto(_sessionId, c, r), JsonOptions),
+                ct);
+        }
+
+        public Task SendSignalAsync(string signal, CancellationToken ct) =>
+            _sendCommandAsync(
+                AgentIpcConstants.CommandTerminalSignal,
+                JsonSerializer.Serialize(new BridgeTerminalSignalRequestDto(_sessionId, signal), JsonOptions),
+                ct);
+
+        public async Task CloseAsync(CancellationToken ct)
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0)
+                return;
+
+            try
+            {
+                using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                closeCts.CancelAfter(TimeSpan.FromSeconds(2));
+                await _sendCommandAsync(
+                    AgentIpcConstants.CommandTerminalClose,
+                    JsonSerializer.Serialize(new BridgeTerminalCloseRequestDto(_sessionId), JsonOptions),
+                    closeCts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+
+            try { _stream.Close(); } catch { }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await CloseAsync(CancellationToken.None).ConfigureAwait(false);
+            try { _reader.Dispose(); } catch { }
+            try { _writer.Dispose(); } catch { }
+            try { _stream.Dispose(); } catch { }
         }
     }
 
