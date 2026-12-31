@@ -694,7 +694,7 @@ final class MacHostSystemOperationsTests: XCTestCase {
         // 2. Bridged listFiles succeeds
         let listRes = await daemonOps.listFiles(path: userUploadDir.path)
         XCTAssertTrue(listRes.ok, listRes.message ?? "")
-        XCTAssertTrue(listRes.entries.contains { $0.name == "handoff-ok.bin" })
+        XCTAssertTrue((listRes.entries ?? []).contains { $0.name == "handoff-ok.bin" })
 
         // 3. Bridged openFileForDownload uses commandFilesStat + commandFilesReadRange (fileURL == nil)
         let dlDesc = await daemonOps.openFileForDownload(path: savedPath)
