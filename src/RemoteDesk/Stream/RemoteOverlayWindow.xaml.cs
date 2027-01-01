@@ -21,6 +21,7 @@ public partial class RemoteOverlayWindow : Window
     private int _toastAnimGen;
     private Action? _toastActionCallback;
     private bool _intrusionIsCritical;
+    private bool _isPublicRelay;
 
     public RemoteOverlayWindow()
     {
@@ -92,10 +93,17 @@ public partial class RemoteOverlayWindow : Window
         }
     }
 
-    public void SetDeviceInfo(string deviceName, string linkHint)
+    public void SetDeviceInfo(string deviceName, string linkHint, bool isPublicRelay = false)
     {
+        _isPublicRelay = isPublicRelay;
         FsDeviceNameText.Text = deviceName;
-        HudLinkText.Text = linkHint;
+        HudLinkText.Text = isPublicRelay ? "公共中继 · 带宽受限" : linkHint;
+        var relayVis = isPublicRelay ? Visibility.Visible : Visibility.Collapsed;
+        PullTabRelayBadge.Visibility = relayVis;
+        FsPublicRelayBadge.Visibility = relayVis;
+        HudPublicRelayBadge.Visibility = relayVis;
+        if (isPublicRelay)
+            HudLinkText.Foreground = (Brush)FindResource("WarningBrush");
     }
 
     public void SetFullscreenState(bool isFullscreen)
@@ -306,8 +314,8 @@ public partial class RemoteOverlayWindow : Window
             ? $"{stats.RttMs}ms · {stats.RenderedFps:0}fps"
             : "展开控制栏";
 
-        HudLinkText.Text = linkHint;
-        HudLinkText.Foreground = dotBrush;
+        HudLinkText.Text = _isPublicRelay ? "公共中继 · 带宽受限" : linkHint;
+        HudLinkText.Foreground = _isPublicRelay ? (Brush)FindResource("WarningBrush") : dotBrush;
         HudRttText.Text = stats.RttMs > 0
             ? $" · RTT {stats.RttMs.ToString(CultureInfo.InvariantCulture)} ms"
             : " · RTT --";

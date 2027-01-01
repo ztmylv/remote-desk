@@ -41,6 +41,7 @@ public partial class RemoteSessionWindow : Window
     private readonly DeviceProfile _device;
     private readonly string _targetHost;
     private readonly string _linkHint;
+    private readonly bool _isPublicRelay;
     private readonly Func<StreamOptions, Task>? _onStreamOptionsChanged;
     private readonly AgentPeerSessionContext? _peerContext;
     private readonly RemoteSessionLockContext? _lockContext;
@@ -110,6 +111,8 @@ public partial class RemoteSessionWindow : Window
     private bool _syncLockAcquired;
     private bool _peerLockAcquired;
     private bool _sessionHeartbeatInFlight;
+    private bool _shownPublicRelayConnectTip;
+    private bool _shownPublicRelayPoorTip;
 
     internal string SessionId => _sessionId;
     internal Task TeardownTask { get; private set; } = Task.CompletedTask;
@@ -128,7 +131,8 @@ public partial class RemoteSessionWindow : Window
         bool autoMatchResolution = false,
         bool autoSyncClipboard = true,
         Action<bool, bool>? onSessionPrefsChanged = null,
-        RemoteSessionLockContext? lockContext = null)
+        RemoteSessionLockContext? lockContext = null,
+        bool isPublicRelay = false)
     {
         ArgumentNullException.ThrowIfNull(device);
         if (string.IsNullOrWhiteSpace(targetHost))
@@ -138,7 +142,10 @@ public partial class RemoteSessionWindow : Window
 
         _device = device;
         _targetHost = targetHost.Trim();
-        _linkHint = string.IsNullOrWhiteSpace(linkTypeHint) ? "直连" : linkTypeHint.Trim();
+        _isPublicRelay = isPublicRelay;
+        _linkHint = isPublicRelay
+            ? "公共中继 · 带宽受限"
+            : (string.IsNullOrWhiteSpace(linkTypeHint) ? "直连" : linkTypeHint.Trim());
         _onStreamOptionsChanged = onStreamOptionsChanged;
         _peerContext = peerContext;
         _lockContext = lockContext;
@@ -159,6 +166,19 @@ public partial class RemoteSessionWindow : Window
         Title = $"RemoteDesk · {device.Name} ({_targetHost})";
         ToolbarDeviceName.Text = device.Name;
         ToolbarLinkBadge.Text = _linkHint;
+        if (_isPublicRelay)
+        {
+            var warnBrush = (Brush)FindResource("WarningBrush");
+            ToolbarLinkBadge.Foreground = warnBrush;
+            ToolbarLinkBadge.FontWeight = FontWeights.SemiBold;
+            ToolbarLinkBadge.ToolTip = "当前走 EasyTier 公共节点中继连通（带宽受限），仍可正常使用；如画面波动建议切换「省流」画质预设或部署自建中继节点。";
+            if (ToolbarLinkBadge.Parent is Border linkBadgeBorder)
+            {
+                linkBadgeBorder.Background = new SolidColorBrush(Color.FromArgb(0x33, 0xFF, 0x9F, 0x0A));
+                linkBadgeBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x99, 0xFF, 0x9F, 0x0A));
+                linkBadgeBorder.BorderThickness = new Thickness(1);
+            }
+        }
         UpdateQualitySummaryButton();
         SyncQualityPopupControls(_currentOptions);
         UpdateCodecCapabilityHint();
@@ -220,7 +240,7 @@ public partial class RemoteSessionWindow : Window
 
         if (!hasPeer)
         {
-            const string tip = "需要同账号云同步且对方启用「后台守护服务」";
+            const string tip = "需要同账号云同步或免服务器 P2P 组网且对方启用被控服务";
             UploadFilesBtn.ToolTip = tip;
             ClipboardSyncBtn.ToolTip = tip;
             PrivacyBtn.ToolTip = tip;
@@ -246,7 +266,7 @@ public partial class RemoteSessionWindow : Window
             return;
 
         _overlay = new RemoteOverlayWindow { Owner = this };
-        _overlay.SetDeviceInfo(_device.Name, _linkHint);
+        _overlay.SetDeviceInfo(_device.Name, _linkHint, _isPublicRelay);
         _overlay.SetTelemetryHudVisible(_isHudVisible);
         _overlay.SetPointerLockState(VideoHost.InputMode, VideoHost.IsPointerLocked);
         _overlay.SetMuted(_isMuted);
@@ -966,7 +986,21 @@ public partial class RemoteSessionWindow : Window
                     return;
                 ToolbarStatusDot.Fill = (Brush)FindResource(isPoor ? "WarningBrush" : "ReadyBrush");
                 if (isPoor)
-                    _overlay?.ShowToast("当前网络波动较大，建议在「画质/帧率」中适当降低码率");
+                {
+                    if (_isPublicRelay && !_shownPublicRelayPoorTip && _currentOptions.Preset != StreamPresetKind.Saver)
+                    {
+                        _shownPublicRelayPoorTip = true;
+                        _overlay?.ShowToast(
+                            "公共中继带宽受限，当前网络波动较大，建议一键切换省流画质或部署自建中继",
+                            durationMs: 6500,
+                            actionText: "切换省流",
+                            onAction: () => _ = SwitchToSaverPresetAsync());
+                    }
+                    else
+                    {
+                        _overlay?.ShowToast("当前网络波动较大，建议在「画质/帧率」中适当降低码率");
+                    }
+                }
             });
         };
 
@@ -982,6 +1016,22 @@ public partial class RemoteSessionWindow : Window
                 {
                     _firstFrameReceived = true;
                     CancelWatchdogs();
+                    if (_isPublicRelay && !_shownPublicRelayConnectTip)
+                    {
+                        _shownPublicRelayConnectTip = true;
+                        if (_currentOptions.Preset != StreamPresetKind.Saver)
+                        {
+                            _overlay?.ShowToast(
+                                "当前经公共中继连通（带宽受限），如遇波动可一键切换省流预设或自建中继",
+                                durationMs: 6000,
+                                actionText: "切换省流",
+                                onAction: () => _ = SwitchToSaverPresetAsync());
+                        }
+                        else
+                        {
+                            _overlay?.ShowToast("当前经公共中继连通（带宽受限），已使用省流画质；如需更高带宽可自建中继", durationMs: 5000);
+                        }
+                    }
                 }
 
                 var drops = stats.DroppedFrames >= previousDrops ? stats.DroppedFrames - previousDrops : stats.DroppedFrames;
@@ -1158,7 +1208,7 @@ public partial class RemoteSessionWindow : Window
     {
         if (_peerContext is null)
         {
-            _overlay?.ShowToast("需使用云同步设备且对方开启守护服务才支持文件快传");
+            _overlay?.ShowToast("需使用云同步或免服务器 P2P 设备且对方开启被控服务才支持文件快传");
             return;
         }
 
@@ -1177,7 +1227,7 @@ public partial class RemoteSessionWindow : Window
     {
         if (_peerContext is null || _peerClient is null)
         {
-            _overlay?.ShowToast("需同账号云同步设备才支持拖拽/按钮文件快传");
+            _overlay?.ShowToast("需同账号云同步或免服务器 P2P 设备才支持拖拽/按钮文件快传");
             return;
         }
 
@@ -1571,7 +1621,7 @@ public partial class RemoteSessionWindow : Window
     {
         if (_peerContext is null || _peerClient is null)
         {
-            _overlay?.ShowToast("需使用云同步设备且对方开启守护服务才支持防窥外观与安全设置");
+            _overlay?.ShowToast("需使用云同步或免服务器 P2P 设备且对方开启被控服务才支持防窥外观与安全设置");
             return;
         }
 
@@ -3104,6 +3154,34 @@ public partial class RemoteSessionWindow : Window
         }
 
         _overlay?.ShowToast($"正在以 {w}×{h} @ {fps}fps / {bitrate}Mbps 平滑重连…");
+        await StartOrReconnectAsync(cancelExistingRemoteSession: true);
+    }
+
+    private async Task SwitchToSaverPresetAsync()
+    {
+        if (_isClosing)
+            return;
+
+        var saver = StreamOptions.FromPreset(StreamPresetKind.Saver) with
+        {
+            HardwareDecoding = _currentOptions.HardwareDecoding,
+            FullColorRange = _currentOptions.FullColorRange,
+            Enable10Bit = _currentOptions.Enable10Bit,
+            EnableYuv444 = _currentOptions.EnableYuv444,
+            SharpeningPercent = _currentOptions.SharpeningPercent,
+        };
+
+        _pendingPreset = StreamPresetKind.Saver;
+        _currentOptions = saver;
+        SyncQualityPopupControls(saver);
+        UpdateQualitySummaryButton();
+
+        if (_onStreamOptionsChanged is not null)
+        {
+            try { await _onStreamOptionsChanged(saver); } catch { }
+        }
+
+        _overlay?.ShowToast($"已切换省流预设（{saver.Width}×{saver.Height} @ {saver.Fps}fps / {saver.BitrateMbps}Mbps），正在平滑重连…");
         await StartOrReconnectAsync(cancelExistingRemoteSession: true);
     }
 

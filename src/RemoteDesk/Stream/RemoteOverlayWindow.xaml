@@ -149,6 +149,10 @@
                                 <TextBlock x:Name="PullTabRecText" Text="00:00" Foreground="#FF6961" FontSize="10.5" FontWeight="SemiBold" />
                             </StackPanel>
                         </Border>
+                        <Border x:Name="PullTabRelayBadge" Visibility="Collapsed" Background="#33FF9F0A" BorderBrush="#88FF9F0A"
+                                BorderThickness="1" CornerRadius="6" Padding="6,1" Margin="0,0,7,0" VerticalAlignment="Center">
+                            <TextBlock Text="公共中继 · 带宽受限" Foreground="{StaticResource WarningBrush}" FontSize="10.5" FontWeight="SemiBold" />
+                        </Border>
                         <Border Width="24" Height="3" CornerRadius="1.5" Background="#88D1D1D6" Margin="0,0,8,0" />
                         <TextBlock x:Name="PullTabHintText" Text="展开控制栏" Foreground="{StaticResource TextMuted}" FontSize="11" />
                     </StackPanel>
@@ -189,6 +193,21 @@
                                FontWeight="SemiBold"
                                VerticalAlignment="Center"
                                Margin="0,0,10,0" />
+                    <Border x:Name="FsPublicRelayBadge"
+                            Visibility="Collapsed"
+                            Background="#33FF9F0A"
+                            BorderBrush="#99FF9F0A"
+                            BorderThickness="1"
+                            CornerRadius="7"
+                            Padding="7,2"
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Center"
+                            ToolTip="当前经 EasyTier 公共节点中继连通（带宽受限）。如画面波动可在「画质/帧率」切换「省流」预设，或部署自建中继节点。">
+                        <TextBlock Text="公共中继 · 带宽受限"
+                                   Foreground="{StaticResource WarningBrush}"
+                                   FontSize="11"
+                                   FontWeight="SemiBold" />
+                    </Border>
 
                     <Border Background="#18FFFFFF" BorderBrush="#18FFFFFF" BorderThickness="1"
                             CornerRadius="9" Padding="2" Margin="0,0,8,0">
@@ -365,6 +384,20 @@
                 <DropShadowEffect Color="#000000" BlurRadius="14" ShadowDepth="2" Opacity="0.3" />
             </Border.Effect>
             <StackPanel>
+                <Border x:Name="HudPublicRelayBadge"
+                        Visibility="Collapsed"
+                        Background="#33FF9F0A"
+                        BorderBrush="#99FF9F0A"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="7,2"
+                        Margin="0,0,0,5"
+                        HorizontalAlignment="Left">
+                    <TextBlock Text="公共中继 · 带宽受限（建议省流预设或自建中继）"
+                               Foreground="{StaticResource WarningBrush}"
+                               FontSize="10.5"
+                               FontWeight="SemiBold" />
+                </Border>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
                     <TextBlock x:Name="HudLinkText" Text="P2P 直连" Foreground="{StaticResource ReadyBrush}" FontSize="11.5" FontWeight="SemiBold" />
                     <TextBlock x:Name="HudRttText" Text=" · RTT -- ms" Foreground="{StaticResource TextPrimary}" FontSize="11.5" />

@@ -65,15 +65,11 @@ public partial class MainWindow
         if (!OperatingSystem.IsWindows() || localHostPeerHost is null)
             return;
 
-        if (!IsAccountLoggedIn() || !settings.HostModeEnabled || WindowsServiceInstaller.GetServiceStatus().Running)
+        if (!TryGetActiveAgentAuthKey(out var authKey) || !settings.HostModeEnabled || WindowsServiceInstaller.GetServiceStatus().Running)
         {
             localHostPeerHost.Stop();
             return;
         }
-
-        string? authKey = null;
-        if (!string.IsNullOrEmpty(settings.Account?.MeshConfig?.AgentAuthKey))
-            SecretProtector.TryUnprotect(settings.Account.MeshConfig.AgentAuthKey, out authKey);
 
         localHostPeerHost.Reconcile(
             shouldRun: !string.IsNullOrEmpty(authKey),
@@ -155,6 +151,22 @@ public partial class MainWindow
 
     private async Task TryAutoSyncOnLaunchAsync()
     {
+        if (IsDirectP2PMode())
+        {
+            accountSyncTimer.Stop();
+            ReconcileLocalPeerHost();
+            RefreshDirectP2PUi();
+            RefreshAccountUi();
+            await RefreshDaemonAndEasyTierAsync();
+            if (IsDirectP2PConfigured())
+            {
+                directP2PDiscoveryTimer.Start();
+                await DiscoverDirectP2PDevicesAsync(refreshEasyTierFirst: false);
+                _ = EnsureRequiredEnginesSilentlyAsync();
+            }
+            return;
+        }
+
         if (!IsAccountLoggedIn())
         {
             await RefreshDaemonAndEasyTierAsync();
@@ -304,17 +316,20 @@ public partial class MainWindow
 
             SaveSettings(settings with
             {
+                NetworkMode = NetworkMode.CloudSync,
                 Account = account,
                 EasyTier = autoMesh,
                 HostModeEnabled = true,
             });
 
+            directP2PDiscoveryTimer.Stop();
             SyncPasswordBox.Password = "";
             SyncInviteCodeInput.Text = "";
 
             accountSyncTimer.Start();
             await SyncWithServerAndApplyAsync(userInitiated: true);
             RefreshAccountUi();
+            RefreshNetworkModeSwitcherUi(animate: false);
             SyncEasyTierFormFromSettings();
             RefreshHostStatus();
             ShowSyncFeedback($"已登录账号 {auth.User.Username}，已自动同步虚拟网络与设备列表。", warning: false);
@@ -395,7 +410,7 @@ public partial class MainWindow
 
     private async Task SafeBackgroundSyncTickAsync()
     {
-        if (!IsAccountLoggedIn() || isAccountBusy)
+        if (IsDirectP2PMode() || !IsAccountLoggedIn() || isAccountBusy)
             return;
 
         try
@@ -453,7 +468,7 @@ public partial class MainWindow
 
     private async Task SyncWithServerAndApplyAsync(bool userInitiated)
     {
-        if (!IsAccountLoggedIn() || settings.Account is not { } acc)
+        if (IsDirectP2PMode() || !IsAccountLoggedIn() || settings.Account is not { } acc)
             return;
 
         if (!SecretProtector.TryUnprotect(acc.ProtectedSessionToken, out var token) || string.IsNullOrEmpty(token))
@@ -639,13 +654,39 @@ public partial class MainWindow
 
     private AgentApplyConfigPayload BuildAgentConfigPayload()
     {
+        if (IsDirectP2PMode())
+        {
+            TryGetDirectP2PAuthKey(out var derivedAuthKey);
+            return new AgentApplyConfigPayload(
+                EasyTierExecutablePath: ResolveEasyTierExecutable(),
+                SunshineExecutablePath: ResolveSunshineExecutable(),
+                EasyTier: GetEffectiveEasyTierConfigForRuntime(),
+                HostModeEnabled: settings.HostModeEnabled,
+                DeviceKey: EnsureLocalDeviceKeyPersisted(),
+                DeviceName: GetEffectiveLocalDeviceName(),
+                AccountId: null,
+                AgentAuthKey: string.IsNullOrEmpty(derivedAuthKey) ? null : derivedAuthKey,
+                AgentPort: AgentIpcConstants.DefaultAgentPort,
+                SecurityPinRequired: settings.SecurityPinRequired,
+                SecurityPinSalt: settings.SecurityPinSalt,
+                SecurityPinHash: settings.SecurityPinHash,
+                SyncServerUrl: null,
+                SyncServerCertThumbprint: null,
+                SyncSessionToken: null,
+                LiteConsoleFilesEnabled: settings.LiteConsoleFilesEnabled,
+                LiteConsoleProcessesEnabled: settings.LiteConsoleProcessesEnabled,
+                LiteConsoleTerminalEnabled: settings.LiteConsoleTerminalEnabled,
+                LiveThumbnailEnabled: settings.LiveThumbnailEnabled);
+        }
+
         var acc = settings.Account;
+        var cloudLoggedIn = IsAccountLoggedIn();
         string? authKey = null;
-        if (!string.IsNullOrEmpty(acc?.MeshConfig?.AgentAuthKey))
+        if (cloudLoggedIn && !string.IsNullOrEmpty(acc?.MeshConfig?.AgentAuthKey))
             SecretProtector.TryUnprotect(acc.MeshConfig.AgentAuthKey, out authKey);
 
         string? sessionToken = null;
-        if (!string.IsNullOrEmpty(acc?.ProtectedSessionToken))
+        if (cloudLoggedIn && !string.IsNullOrEmpty(acc?.ProtectedSessionToken))
             SecretProtector.TryUnprotect(acc.ProtectedSessionToken, out sessionToken);
 
         return new AgentApplyConfigPayload(
@@ -655,14 +696,14 @@ public partial class MainWindow
             HostModeEnabled: settings.HostModeEnabled,
             DeviceKey: EnsureLocalDeviceKeyPersisted(),
             DeviceName: GetEffectiveLocalDeviceName(),
-            AccountId: IsAccountLoggedIn() ? acc?.UserId : null,
+            AccountId: cloudLoggedIn ? acc?.UserId : null,
             AgentAuthKey: authKey,
             AgentPort: AgentIpcConstants.DefaultAgentPort,
             SecurityPinRequired: settings.SecurityPinRequired,
             SecurityPinSalt: settings.SecurityPinSalt,
             SecurityPinHash: settings.SecurityPinHash,
-            SyncServerUrl: IsAccountLoggedIn() ? acc?.ServerUrl : null,
-            SyncServerCertThumbprint: acc?.ServerCertThumbprint,
+            SyncServerUrl: cloudLoggedIn ? acc?.ServerUrl : null,
+            SyncServerCertThumbprint: cloudLoggedIn ? acc?.ServerCertThumbprint : null,
             SyncSessionToken: sessionToken,
             LiteConsoleFilesEnabled: settings.LiteConsoleFilesEnabled,
             LiteConsoleProcessesEnabled: settings.LiteConsoleProcessesEnabled,
@@ -696,7 +737,8 @@ public partial class MainWindow
         if (await PushConfigToDaemonIfRunningAsync())
             return;
 
-        if (!autoStartMesh || settings.EasyTier is not { Enabled: true } etCfg)
+        var etCfg = GetEffectiveEasyTierConfigForRuntime();
+        if (!autoStartMesh || etCfg is not { Enabled: true })
             return;
 
         var coreExe = ResolveEasyTierExecutable();
@@ -735,6 +777,31 @@ public partial class MainWindow
             AccountNetworkNameText.Text = acc.MeshConfig?.NetworkName ?? "--";
             AccountServerText.Text = acc.ServerUrl;
 
+            if (loggedIn && !wasAccountLoggedIn)
+                ManualEasyTierExpander.IsExpanded = false;
+        }
+        else
+        {
+            SetHostBadge(AccountStatusBadge, AccountStatusBadgeText, "未登录", "SurfaceSubtle", "Muted");
+        }
+
+        if (IsDirectP2PMode())
+        {
+            var dp = settings.DirectP2P;
+            var configured = IsDirectP2PConfigured();
+            var running = lastEasyTierStatus is { Running: true };
+            RailAccountTitle.Text = !string.IsNullOrWhiteSpace(dp?.Label) ? dp.Label! : "免服务器 P2P 组网";
+            RailAccountSubtitle.Text = !configured
+                ? "点击创建或导入口令"
+                : (!string.IsNullOrWhiteSpace(currentEasyTierVirtualIpv4)
+                    ? $"虚拟 IP {currentEasyTierVirtualIpv4}"
+                    : (running ? "P2P 组网运行中" : "已配置 P2P 口令"));
+            RailAccountDot.SetResourceReference(Shape.FillProperty, running ? "Ready" : (configured ? "Accent" : "Muted"));
+            RailAccountDot.Opacity = running ? 1.0 : (configured ? 0.9 : 0.5);
+            MotionBehaviors.SetEnablePulse(RailAccountDot, running);
+        }
+        else if (loggedIn && acc is not null)
+        {
             RailAccountTitle.Text = acc.Username;
             RailAccountSubtitle.Text = string.IsNullOrWhiteSpace(acc.AssignedVirtualIpv4)
                 ? "已开启云同步"
@@ -742,15 +809,11 @@ public partial class MainWindow
             RailAccountDot.SetResourceReference(Shape.FillProperty, "Ready");
             RailAccountDot.Opacity = 1.0;
             MotionBehaviors.SetEnablePulse(RailAccountDot, true);
-
-            if (loggedIn && !wasAccountLoggedIn)
-                ManualEasyTierExpander.IsExpanded = false;
         }
         else
         {
-            SetHostBadge(AccountStatusBadge, AccountStatusBadgeText, "未登录", "SurfaceSubtle", "Muted");
-            RailAccountTitle.Text = "登录同步账号";
-            RailAccountSubtitle.Text = "免配置自动组网";
+            RailAccountTitle.Text = "组网与账号";
+            RailAccountSubtitle.Text = "免服务器 P2P / 云同步";
             MotionBehaviors.SetEnablePulse(RailAccountDot, false);
             RailAccountDot.SetResourceReference(Shape.FillProperty, "Muted");
             RailAccountDot.Opacity = 0.5;
@@ -770,8 +833,10 @@ public partial class MainWindow
         {
             SetHostBadge(HostDaemonBadge, HostDaemonBadgeText, "运行中 (System)", "ReadySoft", "Ready");
             ToggleDaemonServiceButton.Content = "卸载守护服务";
-            HostDaemonDetailText.Text = "后台守护服务正在以系统权限运行，自动维护 EasyTier 虚拟网卡、Sunshine 被控端与账号云心跳。";
+            HostDaemonDetailText.Text = "后台守护服务正在以系统权限运行，自动维护 EasyTier 虚拟网卡、Sunshine 被控端与远程控制通道。";
             AccountEnableDaemonButton.Visibility = Visibility.Collapsed;
+            if (DirectP2PDaemonGuideBanner is not null)
+                DirectP2PDaemonGuideBanner.Visibility = Visibility.Collapsed;
         }
         else if (installed)
         {
@@ -779,6 +844,8 @@ public partial class MainWindow
             ToggleDaemonServiceButton.Content = "启动/修复守护服务";
             HostDaemonDetailText.Text = "守护服务已注册但当前未运行，点击按钮可恢复后台服务。";
             AccountEnableDaemonButton.Visibility = Visibility.Visible;
+            if (DirectP2PDaemonGuideBanner is not null)
+                DirectP2PDaemonGuideBanner.Visibility = IsDirectP2PConfigured() ? Visibility.Visible : Visibility.Collapsed;
         }
         else
         {
@@ -786,6 +853,8 @@ public partial class MainWindow
             ToggleDaemonServiceButton.Content = "启用后台守护服务";
             HostDaemonDetailText.Text = "以系统权限后台常驻运行 EasyTier 与 Sunshine，彻底解决虚拟 IP 分配失败、免 UAC 弹窗且支持开机锁屏直连。";
             AccountEnableDaemonButton.Visibility = Visibility.Visible;
+            if (DirectP2PDaemonGuideBanner is not null)
+                DirectP2PDaemonGuideBanner.Visibility = IsDirectP2PConfigured() ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -801,6 +870,8 @@ public partial class MainWindow
         ToggleDaemonServiceButton.IsEnabled = false;
         FixEasyTierElevationButton.IsEnabled = false;
         AccountEnableDaemonButton.IsEnabled = false;
+        if (DirectP2PEnableDaemonButton is not null)
+            DirectP2PEnableDaemonButton.IsEnabled = false;
 
         try
         {
@@ -834,6 +905,8 @@ public partial class MainWindow
             ToggleDaemonServiceButton.IsEnabled = true;
             FixEasyTierElevationButton.IsEnabled = true;
             AccountEnableDaemonButton.IsEnabled = true;
+            if (DirectP2PEnableDaemonButton is not null)
+                DirectP2PEnableDaemonButton.IsEnabled = true;
         }
     }
 
@@ -912,20 +985,23 @@ public partial class MainWindow
     {
         var localKey = EnsureLocalDeviceKeyPersisted();
         var localName = GetEffectiveLocalDeviceName();
-        var acc = settings.Account;
+        var useCloud = !IsDirectP2PMode() && IsAccountLoggedIn();
+        var acc = useCloud ? settings.Account : null;
         string? token = null;
-        if (!string.IsNullOrEmpty(acc?.ProtectedSessionToken))
+        if (useCloud && !string.IsNullOrEmpty(acc?.ProtectedSessionToken))
             SecretProtector.TryUnprotect(acc.ProtectedSessionToken, out token);
 
         return new RemoteSessionLockContext(
             LocalDeviceKey: localKey,
             LocalDeviceName: localName,
             TargetDeviceKey: synced?.DeviceKey,
-            SyncServerUrl: IsAccountLoggedIn() ? acc?.ServerUrl : null,
+            SyncServerUrl: useCloud ? acc?.ServerUrl : null,
             SyncSessionToken: token,
-            SyncServerCertThumbprint: acc?.ServerCertThumbprint,
+            SyncServerCertThumbprint: useCloud ? acc?.ServerCertThumbprint : null,
             OnSyncedDevicesUpdated: updated => Dispatcher.BeginInvoke(() =>
             {
+                if (IsDirectP2PMode())
+                    return;
                 syncedDevices = updated;
                 var selectedKey = (DeviceList.SelectedItem as DeviceListItem)?.UniqueKey;
                 RefreshDevices(DeviceList.SelectedIndex, selectedKey, preserveTransientUi: true);
@@ -933,35 +1009,48 @@ public partial class MainWindow
             OnRenewLocalControllingLeaseAsync: RenewLocalControllingLeaseAsync);
     }
 
-    private string ResolveLinkTypeHint(string targetHost, SyncedDeviceInfo? synced)
+    private string ResolveLinkTypeHint(string targetHost, SyncedDeviceInfo? synced, out bool isPublicRelay)
     {
+        isPublicRelay = false;
         var peer = easyTierPeers.FirstOrDefault(p =>
-            string.Equals(p.Peer.VirtualIpv4, targetHost, StringComparison.OrdinalIgnoreCase));
+            string.Equals(NormalizeVirtualIpForMatch(p.Peer.VirtualIpv4), NormalizeVirtualIpForMatch(targetHost), StringComparison.OrdinalIgnoreCase));
         if (peer is not null)
         {
             if (peer.ConnectionType == EasyTierManager.ConnectionTypeP2P)
                 return "P2P 直连";
             if (peer.ConnectionType == EasyTierManager.ConnectionTypeRelay)
+            {
+                if (IsDirectP2PMode() && PublicRelayCatalog.UsesPublicRelayPeers(settings.DirectP2P, settings.PublicRelayCache))
+                {
+                    isPublicRelay = true;
+                    return "公共中继 · 带宽受限";
+                }
                 return "中继转发";
+            }
         }
 
         if (synced is not null && string.Equals(synced.VirtualIpv4, targetHost, StringComparison.OrdinalIgnoreCase))
-            return settings.EasyTier?.RouteMode == EasyTierRouteMode.ForceRelay ? "中继转发" : "虚拟内网";
+        {
+            var routeMode = GetEffectiveEasyTierConfigForRuntime()?.RouteMode ?? EasyTierRouteMode.AutoDirect;
+            if (routeMode == EasyTierRouteMode.ForceRelay)
+            {
+                if (IsDirectP2PMode() && PublicRelayCatalog.UsesPublicRelayPeers(settings.DirectP2P, settings.PublicRelayCache))
+                {
+                    isPublicRelay = true;
+                    return "公共中继 · 带宽受限";
+                }
+                return "中继转发";
+            }
+            return "虚拟内网";
+        }
 
         return "局域网/直连";
     }
 
     private AgentPeerSessionContext? BuildPeerSessionContext(SyncedDeviceInfo? synced)
     {
-        if (synced is null || !IsAccountLoggedIn())
+        if (synced is null || !TryGetActiveAgentAuthKey(out var authKey))
             return null;
-
-        if (string.IsNullOrEmpty(settings.Account?.MeshConfig?.AgentAuthKey) ||
-            !SecretProtector.TryUnprotect(settings.Account.MeshConfig.AgentAuthKey, out var authKey) ||
-            string.IsNullOrEmpty(authKey))
-        {
-            return null;
-        }
 
         var port = synced.AgentPort > 0 ? synced.AgentPort : AgentIpcConstants.DefaultAgentPort;
         return new AgentPeerSessionContext(port, authKey);
@@ -990,7 +1079,7 @@ public partial class MainWindow
     {
         if (!item.CanOpenLiteConsole || item.SyncedDevice is not { } synced)
         {
-            ShowStatus("轻控制台仅支持同一账号下在线的可控设备。", warning: true);
+            ShowStatus("轻控制台仅支持同一账号或免服务器 P2P 组网下在线的可控设备。", warning: true);
             return;
         }
 
@@ -1006,7 +1095,11 @@ public partial class MainWindow
         var peerContext = BuildPeerSessionContext(synced);
         if (peerContext is null)
         {
-            ShowStatus("缺少同账号安全认证密钥，请先在「网络节点」重新同步账号。", warning: true);
+            ShowStatus(
+                IsDirectP2PMode()
+                    ? "缺少 P2P 组网口令密钥，请先在「网络节点」创建或导入私密组网口令。"
+                    : "缺少同账号安全认证密钥，请先在「网络节点」重新同步账号。",
+                warning: true);
             return;
         }
 
@@ -1026,7 +1119,7 @@ public partial class MainWindow
         try
         {
             await EnsureEasyTierPeersFreshForConnectAsync(synced.VirtualIpv4);
-            var activeRouteMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect;
+            var activeRouteMode = GetEffectiveEasyTierConfigForRuntime()?.RouteMode ?? EasyTierRouteMode.AutoDirect;
             using var probePeerClient = new AgentPeerClient();
             var resolution = await TargetHostResolver.ResolveAsync(
                 synced,
@@ -1093,7 +1186,10 @@ public partial class MainWindow
 
         var synced = listItem?.SyncedDevice;
         var targetDeviceKey = synced?.DeviceKey;
-        var linkHint = ResolveLinkTypeHint(targetHost, synced);
+        var linkHint = ResolveLinkTypeHint(targetHost, synced, out var resolvedPublicRelay);
+        var isPublicRelay = resolvedPublicRelay || (listItem?.IsPublicRelay == true);
+        if (isPublicRelay)
+            linkHint = "公共中继 · 带宽受限";
         var peerContext = BuildPeerSessionContext(synced);
         var lockContext = BuildSessionLockContext(synced);
         var sessionWindow = new RemoteSessionWindow(
@@ -1114,7 +1210,8 @@ public partial class MainWindow
                 {
                 }
             }),
-            lockContext);
+            lockContext,
+            isPublicRelay: isPublicRelay);
 
         activeStreamWindows[targetHost] = sessionWindow;
         if (!string.IsNullOrWhiteSpace(targetDeviceKey))
@@ -1130,7 +1227,9 @@ public partial class MainWindow
             var remainingSessionId = activeStreamWindows.Values.FirstOrDefault()?.SessionId;
             UpdateLocalControllingState(isControlling: activeStreamWindows.Count > 0, sessionId: remainingSessionId);
             RefreshDevices(DeviceList.SelectedIndex, SelectedListItem?.UniqueKey, preserveTransientUi: true);
-            if (IsAccountLoggedIn())
+            if (IsDirectP2PMode())
+                _ = DiscoverDirectP2PDevicesAsync(refreshEasyTierFirst: false);
+            else if (IsAccountLoggedIn())
                 _ = SafeBackgroundSyncTickAsync();
         };
         sessionWindow.Show();
@@ -1142,7 +1241,8 @@ public partial class MainWindow
     {
         try
         {
-            if (listItem is { IsCloudSynced: true } || SelectedListItem?.IsCloudSynced == true)
+            if (listItem is { IsCloudSynced: true } or { IsDirectP2P: true } ||
+                SelectedListItem is { IsCloudSynced: true } or { IsDirectP2P: true })
             {
                 SaveSettings(settings with { DefaultStream = nextStreamWithFallback(nextOptions) });
             }
@@ -1205,13 +1305,13 @@ public partial class MainWindow
         {
             var primaryHost = targetHost;
             var pairedIds = settings.PairedDeviceIds ?? [];
-            var alreadyPaired = pairedIds.Contains(synced.Id, StringComparer.OrdinalIgnoreCase);
+            var alreadyPaired = pairedIds.Contains(synced.Id, StringComparer.OrdinalIgnoreCase) ||
+                                (!string.IsNullOrWhiteSpace(synced.DeviceKey) &&
+                                 pairedIds.Contains(synced.DeviceKey, StringComparer.OrdinalIgnoreCase));
             var needsPair = !alreadyPaired || forcePair;
             var agentPort = synced.AgentPort > 0 ? synced.AgentPort : AgentIpcConstants.DefaultAgentPort;
 
-            string? plainAuthKey = null;
-            if (!string.IsNullOrEmpty(settings.Account?.MeshConfig?.AgentAuthKey))
-                SecretProtector.TryUnprotect(settings.Account.MeshConfig.AgentAuthKey, out plainAuthKey);
+            TryGetActiveAgentAuthKey(out var plainAuthKey);
 
             ConnectButton.IsEnabled = false;
             PairButton.IsEnabled = false;
@@ -1221,7 +1321,7 @@ public partial class MainWindow
                 if (!string.IsNullOrEmpty(plainAuthKey))
                 {
                     await EnsureEasyTierPeersFreshForConnectAsync(synced.VirtualIpv4);
-                    var activeRouteMode = settings.EasyTier?.RouteMode ?? EasyTierRouteMode.AutoDirect;
+                    var activeRouteMode = GetEffectiveEasyTierConfigForRuntime()?.RouteMode ?? EasyTierRouteMode.AutoDirect;
                     ShowStatus($"正在探测「{synced.Name}」最佳连接链路…");
                     using var probePeerClient = new AgentPeerClient();
                     resolution = await TargetHostResolver.ResolveAsync(
@@ -1283,7 +1383,11 @@ public partial class MainWindow
                 {
                     if (string.IsNullOrEmpty(plainAuthKey))
                     {
-                        ShowStatus("缺少同账号安全认证密钥，请尝试在「网络节点」重新同步账号。", warning: true);
+                        ShowStatus(
+                            IsDirectP2PMode()
+                                ? "缺少免服务器 P2P 组网口令密钥，请先在「网络节点」创建或导入口令。"
+                                : "缺少同账号安全认证密钥，请尝试在「网络节点」重新同步账号。",
+                            warning: true);
                         return;
                     }
 
@@ -1327,7 +1431,10 @@ public partial class MainWindow
                     pendingSecurityPinItem = null;
                     if (!alreadyPaired)
                     {
-                        var updatedPaired = pairedIds.Append(synced.Id).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                        var nextPaired = pairedIds.Append(synced.Id);
+                        if (!string.IsNullOrWhiteSpace(synced.DeviceKey))
+                            nextPaired = nextPaired.Append(synced.DeviceKey);
+                        var updatedPaired = nextPaired.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                         SaveSettings(settings with { PairedDeviceIds = updatedPaired });
                     }
 

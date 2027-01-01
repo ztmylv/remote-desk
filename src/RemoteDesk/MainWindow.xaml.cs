@@ -33,11 +33,17 @@ internal sealed record DeviceListItem(
     string? ControlledByName = null,
     string? ControllingTargetName = null,
     bool IsLocalDevice = false,
-    HardwareMetricsSnapshot? HardwareMetrics = null)
+    HardwareMetricsSnapshot? HardwareMetrics = null,
+    bool IsDirectP2P = false,
+    bool IsPublicRelay = false,
+    string? PublicRelayTooltip = null,
+    DirectP2PDiscoveredDevice? DirectP2PDevice = null)
 {
-    public string UniqueKey => SyncedDevice is not null
-        ? $"cloud:{SyncedDevice.Id}"
-        : (LocalProfile is null && IsLocalDevice ? "local-self" : $"local:{Name}:{HostAddress}");
+    public string UniqueKey => DirectP2PDevice is not null
+        ? $"p2p:{DirectP2PDevice.DeviceKey}"
+        : (SyncedDevice is not null
+            ? $"cloud:{SyncedDevice.Id}"
+            : (LocalProfile is null && IsLocalDevice ? "local-self" : $"local:{Name}:{HostAddress}"));
 
     public bool SupportsStream => !IsLocalDevice && !string.IsNullOrWhiteSpace(HostAddress);
 
@@ -45,7 +51,9 @@ internal sealed record DeviceListItem(
 
     public bool IsRemoteBusy => IsBeingControlled || IsControllingOther;
 
-    public bool CanOpenLiteConsole => !IsLocalDevice && IsCloudSynced && IsOnline && SyncedDevice is not null;
+    public bool ShowOnlineDot => IsCloudSynced || IsDirectP2P;
+
+    public bool CanOpenLiteConsole => !IsLocalDevice && (IsCloudSynced || IsDirectP2P) && IsOnline && SyncedDevice is not null;
 
     public bool HasHardwareMetrics => HardwareMetrics is { } m &&
         (m.CpuPercent.HasValue || m.MemoryPercent.HasValue || m.MemoryTotalMb.HasValue ||
@@ -256,6 +264,90 @@ internal sealed record DeviceListItem(
             IsLocalDevice: false,
             HardwareMetrics: synced.HardwareMetrics);
     }
+
+    public static DeviceListItem FromDirectP2PDevice(
+        DirectP2PDiscoveredDevice discovered,
+        StreamOptions defaultStream,
+        bool isControlledByLocal = false,
+        string? displayNameOverride = null,
+        HardwareMetricsSnapshot? hardwareMetrics = null)
+    {
+        var displayName = !string.IsNullOrWhiteSpace(displayNameOverride)
+            ? displayNameOverride.Trim()
+            : discovered.DisplayName;
+        var host = string.IsNullOrWhiteSpace(discovered.VirtualIpv4) ? null : discovered.VirtualIpv4.Trim();
+
+        var isBeingControlled = isControlledByLocal || discovered.IsBeingControlled;
+        var isControllingOther = !isBeingControlled && discovered.IsControllingOther;
+        var controlledByLocal = isControlledByLocal;
+
+        string statusText;
+        string badge;
+        if (isBeingControlled)
+        {
+            badge = "被远控";
+            statusText = controlledByLocal
+                ? "被远控（本机）"
+                : (!string.IsNullOrWhiteSpace(discovered.ControlledByName)
+                    ? $"被 {discovered.ControlledByName} 远控"
+                    : "被远控");
+        }
+        else if (isControllingOther)
+        {
+            badge = "远控中";
+            statusText = "远控中";
+        }
+        else if (!discovered.IsOnline)
+        {
+            badge = "P2P · 离线";
+            statusText = "离线（已缓存）";
+        }
+        else if (discovered.IsPublicRelay)
+        {
+            badge = "P2P · 中继";
+            statusText = discovered.LatencyMs is { } ms ? $"在线 · {ms:0.#} ms" : "在线 · 中继";
+        }
+        else
+        {
+            badge = "P2P 直连";
+            statusText = discovered.LatencyMs is { } ms ? $"在线 · {ms:0.#} ms" : "在线";
+        }
+
+        var pinTag = discovered.SecurityPinRequired ? " · 需密码" : "";
+        var subtitle = $"{host ?? "待分配 IP"} · {statusText}{pinTag}";
+        var relayTooltip = discovered.IsPublicRelay
+            ? $"当前经 EasyTier 公共节点中继转发（带宽受限）{(discovered.LatencyMs is { } rtt ? $"，RTT 约 {rtt:0.#} ms" : "")}。仍可直接连接，如画面卡顿建议切「省流」画质或自建中继。"
+            : null;
+
+        var syncedView = discovered.ToSyncedDeviceInfo() with
+        {
+            Name = displayName,
+            HardwareMetrics = hardwareMetrics,
+        };
+
+        return new DeviceListItem(
+            LocalProfile: null,
+            Name: displayName,
+            HostAddress: host,
+            Stream: defaultStream,
+            StreamAppName: DeviceProfile.DefaultStreamAppName,
+            TargetSubtitle: subtitle,
+            ModeBadgeText: badge,
+            IsCloudSynced: false,
+            IsOnline: discovered.IsOnline,
+            SyncedDevice: syncedView,
+            IsBeingControlled: isBeingControlled,
+            IsControllingOther: isControllingOther,
+            IsControlledByLocal: controlledByLocal,
+            ControlledByName: controlledByLocal ? "本机" : discovered.ControlledByName,
+            ControllingTargetName: null,
+            IsLocalDevice: false,
+            HardwareMetrics: hardwareMetrics,
+            IsDirectP2P: true,
+            IsPublicRelay: discovered.IsOnline && discovered.IsPublicRelay,
+            PublicRelayTooltip: relayTooltip,
+            DirectP2PDevice: discovered);
+    }
 }
 
 public partial class MainWindow : Window
@@ -379,11 +471,15 @@ public partial class MainWindow : Window
             localHostPeerHost?.Dispose();
             localHostPeerHost = null;
             accountSyncTimer.Stop();
+            directP2PDiscoveryTimer.Stop();
             updateTimer.Stop();
             updateCts?.Cancel();
             updateCts?.Dispose();
             easyTierQueryCts?.Cancel();
             easyTierQueryCts?.Dispose();
+            directP2PDiscoveryCts?.Cancel();
+            directP2PDiscoveryCts?.Dispose();
+            directP2PPeerClient.Dispose();
         };
     }
 
@@ -545,6 +641,11 @@ public partial class MainWindow : Window
             ShowStatus($"「{cloudItem.Name}」由账号云同步自动管理，如需修改显示名称请点击「重命名」。");
             return;
         }
+        if (SelectedListItem is { IsDirectP2P: true } p2pItem)
+        {
+            ShowStatus($"「{p2pItem.Name}」由免服务器 P2P 组网自动发现并按设备身份绑定，如需修改显示名称请点击「重命名」。");
+            return;
+        }
         if (SelectedListItem is { IsLocalDevice: true, LocalProfile: null })
         {
             BeginRenameDeviceClicked(sender, e);
@@ -656,7 +757,9 @@ public partial class MainWindow : Window
         pendingRemovalItem = item;
         RemovalMessage.Text = item.IsCloudSynced
             ? $"确定要从云端同步账号中永久移除「{item.Name}」吗？"
-            : $"将从本机列表中移除「{item.Name}」。之后可以重新添加该电脑。";
+            : item.IsDirectP2P
+                ? $"确定要从本地免服务器 P2P 缓存中移除「{item.Name}」吗？若该设备仍在同一私密组网中在线，下次刷新将自动重新发现。"
+                : $"将从本机列表中移除「{item.Name}」。之后可以重新添加该电脑。";
         DeviceView.Visibility = Visibility.Collapsed;
         EditorView.Visibility = Visibility.Collapsed;
         SetDeviceListEnabled(false);
@@ -686,6 +789,46 @@ public partial class MainWindow : Window
             return;
 
         var targetItem = pendingRemovalItem ?? SelectedListItem;
+        if (targetItem is { IsDirectP2P: true, DirectP2PDevice: { } p2pDevice })
+        {
+            try
+            {
+                var updatedCache = DirectP2PPeerDiscovery.RemoveCachedDevice(
+                    settings.DirectP2PCachedDevices,
+                    p2pDevice.DeviceKey);
+                directP2PDevices = directP2PDevices
+                    .Where(d => !string.Equals(d.DeviceKey, p2pDevice.DeviceKey, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                directP2PMetricsByKey.Remove(p2pDevice.DeviceKey);
+
+                IReadOnlyDictionary<string, string>? nextAliases = settings.DeviceAliases;
+                if (settings.DeviceAliases is not null && settings.DeviceAliases.ContainsKey(p2pDevice.DeviceKey))
+                {
+                    var aliases = new Dictionary<string, string>(settings.DeviceAliases, StringComparer.OrdinalIgnoreCase);
+                    aliases.Remove(p2pDevice.DeviceKey);
+                    nextAliases = aliases.Count > 0 ? aliases : null;
+                }
+
+                SaveSettings(settings with
+                {
+                    DirectP2PCachedDevices = updatedCache.Count > 0 ? updatedCache : null,
+                    DeviceAliases = nextAliases,
+                });
+
+                pendingRemovalItem = null;
+                RefreshDirectP2PDeviceStatsUi();
+                RefreshDevices(Math.Max(0, DeviceList.SelectedIndex - 1));
+                ShowStatus($"已从本地 P2P 设备缓存中移除「{targetItem.Name}」。");
+                FocusDeviceAction();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                KeepDevice(sender, e);
+                ShowStatus($"移除 P2P 缓存设备失败：{error.Message}", warning: true);
+            }
+            return;
+        }
+
         if (targetItem is { IsCloudSynced: true, SyncedDevice: { } synced })
         {
             if (!IsAccountLoggedIn() ||
@@ -1021,7 +1164,7 @@ public partial class MainWindow : Window
 
     private void PersistUpdatedSelectedItemStream(DeviceListItem item, StreamOptions nextStream)
     {
-        if (item.IsCloudSynced)
+        if (item.IsCloudSynced || item.IsDirectP2P)
         {
             try
             {
@@ -1055,7 +1198,7 @@ public partial class MainWindow : Window
 
     private int FindLocalDeviceIndex(DeviceListItem? item)
     {
-        if (item is null || item.IsCloudSynced || item.LocalProfile is null)
+        if (item is null || item.IsCloudSynced || item.IsDirectP2P || item.LocalProfile is null)
             return -1;
 
         for (var i = 0; i < settings.Devices.Count; i++)
@@ -1092,7 +1235,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (item.IsCloudSynced)
+        if (item.IsCloudSynced || item.IsDirectP2P)
         {
             await ConnectSyncedOrAutoPairDeviceAsync(item, securityPin: null, forcePair: false);
             return;
@@ -1127,7 +1270,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (item.IsCloudSynced)
+        if (item.IsCloudSynced || item.IsDirectP2P)
         {
             await ConnectSyncedOrAutoPairDeviceAsync(item, securityPin: null, forcePair: true);
             return;
@@ -1157,12 +1300,9 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (IsAccountLoggedIn() &&
-                !string.IsNullOrEmpty(settings.Account?.MeshConfig?.AgentAuthKey) &&
-                SecretProtector.TryUnprotect(settings.Account.MeshConfig.AgentAuthKey, out var authKey) &&
-                !string.IsNullOrEmpty(authKey))
+            if (TryGetActiveAgentAuthKey(out var authKey))
             {
-                ShowStatus($"正在尝试对 {item.HostAddress} 执行同账号静默自动配对…");
+                ShowStatus($"正在尝试对 {item.HostAddress} 执行静默自动配对…");
                 var localHostName = HostServiceManager.GetLocalNetworkInfo().HostName;
                 var autoRes = await autoPairOrchestrator.NativeAutoPairAsync(
                     gsClient,
@@ -1207,55 +1347,89 @@ public partial class MainWindow : Window
         var localKey = EnsureLocalDeviceKeyPersisted();
         var localName = GetEffectiveLocalDeviceName();
         var netInfo = HostServiceManager.GetLocalNetworkInfo();
-        var localVirtualIp = currentEasyTierVirtualIpv4 ?? settings.Account?.AssignedVirtualIpv4;
+        var activeMode = GetActiveNetworkMode();
+        var localVirtualIp = currentEasyTierVirtualIpv4
+            ?? (activeMode == NetworkMode.CloudSync ? settings.Account?.AssignedVirtualIpv4 : null);
         var defaultStream = settings.DefaultStream ?? StreamOptions.FromPreset(StreamPresetKind.High2K);
-        var cloudHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var managedHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var hasSelfItem = false;
 
-        foreach (var synced in syncedDevices)
+        if (activeMode == NetworkMode.DirectP2P)
         {
-            var isSelf = string.Equals(synced.DeviceKey, localKey, StringComparison.OrdinalIgnoreCase);
-            if (!isSelf && !DeviceIdentityHelper.IsControllableDevice(synced))
-                continue;
-            var preferredHost = !string.IsNullOrWhiteSpace(synced.VirtualIpv4)
-                ? synced.VirtualIpv4
-                : synced.LanIpv4;
-            var isLocalControlling = !isSelf &&
-                (IsHostControlledByLocal(preferredHost, synced.DeviceKey) ||
-                 (!string.IsNullOrWhiteSpace(synced.LanIpv4) && IsHostControlledByLocal(synced.LanIpv4, synced.DeviceKey)));
-
-            var displayName = DeviceIdentityHelper.ResolveSyncedDeviceDisplayName(
-                synced,
-                settings.DeviceAliases,
-                localKey,
-                settings.LocalDeviceName);
-
-            var cloudItem = DeviceListItem.FromSyncedDevice(
-                synced,
-                defaultStream,
-                localKey,
-                isLocalControlling,
-                displayNameOverride: displayName,
-                isLocalDevice: isSelf);
-
-            if (isSelf)
+            var p2pList = GetEffectiveDirectP2PDevicesForList();
+            foreach (var discovered in p2pList)
             {
-                items.Insert(0, cloudItem);
-                hasSelfItem = true;
-            }
-            else
-            {
-                items.Add(cloudItem);
-            }
+                if (string.Equals(discovered.DeviceKey, localKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
 
-            if (!string.IsNullOrWhiteSpace(synced.VirtualIpv4))
-                cloudHosts.Add(synced.VirtualIpv4);
+                var isLocalControlling = IsHostControlledByLocal(discovered.VirtualIpv4, discovered.DeviceKey);
+                string? aliasOverride = null;
+                if (settings.DeviceAliases is not null &&
+                    settings.DeviceAliases.TryGetValue(discovered.DeviceKey, out var alias) &&
+                    !string.IsNullOrWhiteSpace(alias))
+                {
+                    aliasOverride = alias.Trim();
+                }
+
+                directP2PMetricsByKey.TryGetValue(discovered.DeviceKey, out var metrics);
+                items.Add(DeviceListItem.FromDirectP2PDevice(
+                    discovered,
+                    defaultStream,
+                    isControlledByLocal: isLocalControlling,
+                    displayNameOverride: aliasOverride,
+                    hardwareMetrics: discovered.IsOnline ? metrics : null));
+
+                if (!string.IsNullOrWhiteSpace(discovered.VirtualIpv4))
+                    managedHosts.Add(discovered.VirtualIpv4);
+            }
+        }
+        else if (activeMode == NetworkMode.CloudSync)
+        {
+            foreach (var synced in syncedDevices)
+            {
+                var isSelf = string.Equals(synced.DeviceKey, localKey, StringComparison.OrdinalIgnoreCase);
+                if (!isSelf && !DeviceIdentityHelper.IsControllableDevice(synced))
+                    continue;
+                var preferredHost = !string.IsNullOrWhiteSpace(synced.VirtualIpv4)
+                    ? synced.VirtualIpv4
+                    : synced.LanIpv4;
+                var isLocalControlling = !isSelf &&
+                    (IsHostControlledByLocal(preferredHost, synced.DeviceKey) ||
+                     (!string.IsNullOrWhiteSpace(synced.LanIpv4) && IsHostControlledByLocal(synced.LanIpv4, synced.DeviceKey)));
+
+                var displayName = DeviceIdentityHelper.ResolveSyncedDeviceDisplayName(
+                    synced,
+                    settings.DeviceAliases,
+                    localKey,
+                    settings.LocalDeviceName);
+
+                var cloudItem = DeviceListItem.FromSyncedDevice(
+                    synced,
+                    defaultStream,
+                    localKey,
+                    isLocalControlling,
+                    displayNameOverride: displayName,
+                    isLocalDevice: isSelf);
+
+                if (isSelf)
+                {
+                    items.Insert(0, cloudItem);
+                    hasSelfItem = true;
+                }
+                else
+                {
+                    items.Add(cloudItem);
+                }
+
+                if (!string.IsNullOrWhiteSpace(synced.VirtualIpv4))
+                    managedHosts.Add(synced.VirtualIpv4);
+            }
         }
 
         foreach (var local in settings.Devices)
         {
             if (!string.IsNullOrWhiteSpace(local.HostAddress) &&
-                cloudHosts.Contains(local.HostAddress) &&
+                managedHosts.Contains(local.HostAddress) &&
                 string.Equals(local.StreamAppName, DeviceProfile.DefaultStreamAppName, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
@@ -1387,7 +1561,7 @@ public partial class MainWindow : Window
             DeviceActiveModeText.Text = item.IsControlledByLocal ? "被远控（本机连接中）" : "被远控";
             DeviceActiveModeBadge.SetResourceReference(Border.BackgroundProperty, "WarningSoft");
             DeviceActiveModeText.SetResourceReference(TextBlock.ForegroundProperty, "Warning");
-            if (item is { IsCloudSynced: true, SyncedDevice: { } syncedBusy })
+            if (item is { SyncedDevice: { } syncedBusy } && (item.IsCloudSynced || item.IsDirectP2P))
             {
                 DeviceHostText.Text = syncedBusy.VirtualIpv4 is not null ? $"虚拟内网 {syncedBusy.VirtualIpv4}" : "待分配虚拟 IP";
                 DeviceSecondaryText.Text = item.IsControlledByLocal
@@ -1409,6 +1583,43 @@ public partial class MainWindow : Window
             DeviceSecondaryText.Text = !string.IsNullOrWhiteSpace(item.ControllingTargetName)
                 ? $"正在远控 {item.ControllingTargetName}"
                 : "正在远控其他设备";
+        }
+        else if (item is { IsDirectP2P: true, DirectP2PDevice: { } p2p })
+        {
+            if (!p2p.IsOnline)
+            {
+                DeviceActiveModeText.Text = "免服务器 P2P · 离线";
+                DeviceActiveModeBadge.SetResourceReference(Border.BackgroundProperty, "SurfaceSubtle");
+                DeviceActiveModeText.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+                DeviceHostText.Text = !string.IsNullOrWhiteSpace(p2p.VirtualIpv4)
+                    ? $"上次虚拟 IP {p2p.VirtualIpv4}"
+                    : "待发现虚拟 IP";
+                DeviceSecondaryText.Text = "重启换 IP 后将按设备身份自动重绑";
+            }
+            else if (p2p.IsPublicRelay)
+            {
+                DeviceActiveModeText.Text = "免服务器 P2P · 公共中继";
+                DeviceActiveModeBadge.SetResourceReference(Border.BackgroundProperty, "WarningSoft");
+                DeviceActiveModeText.SetResourceReference(TextBlock.ForegroundProperty, "Warning");
+                DeviceHostText.Text = !string.IsNullOrWhiteSpace(p2p.VirtualIpv4)
+                    ? $"虚拟内网 {p2p.VirtualIpv4}"
+                    : "待分配虚拟 IP";
+                var rttStr = p2p.LatencyMs is { } ms ? $"{ms:0.#} ms" : "--";
+                var protoStr = string.IsNullOrWhiteSpace(p2p.Protocol) ? "" : $" · {p2p.Protocol.ToUpperInvariant()}";
+                DeviceSecondaryText.Text = $"公共中继 · {rttStr}{protoStr}";
+            }
+            else
+            {
+                DeviceActiveModeText.Text = "免服务器 P2P · 直连在线";
+                DeviceActiveModeBadge.SetResourceReference(Border.BackgroundProperty, "ReadySoft");
+                DeviceActiveModeText.SetResourceReference(TextBlock.ForegroundProperty, "Ready");
+                DeviceHostText.Text = !string.IsNullOrWhiteSpace(p2p.VirtualIpv4)
+                    ? $"虚拟内网 {p2p.VirtualIpv4}"
+                    : "待分配虚拟 IP";
+                var rttStr = p2p.LatencyMs is { } ms ? $"{ms:0.#} ms" : "低延迟";
+                var protoStr = string.IsNullOrWhiteSpace(p2p.Protocol) ? "" : $" · {p2p.Protocol.ToUpperInvariant()}";
+                DeviceSecondaryText.Text = $"P2P 直连 · {rttStr}{protoStr}";
+            }
         }
         else if (item is { IsCloudSynced: true, SyncedDevice: { } synced })
         {
@@ -1444,11 +1655,22 @@ public partial class MainWindow : Window
             DeviceHardwareMetricsStrip.Visibility = Visibility.Collapsed;
         }
 
+        if (item.IsPublicRelay && item.IsOnline && DevicePublicRelayBanner is not null)
+        {
+            var rttText = item.DirectP2PDevice?.LatencyMs is { } ms ? $"（当前 RTT 约 {ms:0.#} ms）" : "";
+            DevicePublicRelayDetailText.Text = $"P2P 打洞暂未成功，当前经 EasyTier 公共节点中继连通{rttText}，仍可直接连接。建议先切「省流」画质预设，或前往「网络节点」配置自建中继。";
+            DevicePublicRelayBanner.Visibility = Visibility.Visible;
+        }
+        else if (DevicePublicRelayBanner is not null)
+        {
+            DevicePublicRelayBanner.Visibility = Visibility.Collapsed;
+        }
+
         OpenLiteConsoleButton.Visibility = item.CanOpenLiteConsole ? Visibility.Visible : Visibility.Collapsed;
         OpenLiteConsoleButton.IsEnabled = item.CanOpenLiteConsole;
 
         RenameDeviceButton.Visibility = Visibility.Visible;
-        EditDeviceButton.Visibility = item.IsCloudSynced || (item.IsLocalDevice && item.LocalProfile is null)
+        EditDeviceButton.Visibility = item.IsCloudSynced || item.IsDirectP2P || (item.IsLocalDevice && item.LocalProfile is null)
             ? Visibility.Collapsed
             : Visibility.Visible;
         DeleteDeviceButton.Visibility = item.IsLocalDevice
@@ -1483,13 +1705,13 @@ public partial class MainWindow : Window
         }
         else
         {
-            ConnectButtonText.Text = item.IsCloudSynced ? "一键高刷连接" : "发起高刷连接";
+            ConnectButtonText.Text = (item.IsCloudSynced || item.IsDirectP2P) ? "一键高刷连接" : "发起高刷连接";
             ConnectButton.IsEnabled = true;
             PairButton.IsEnabled = true;
         }
 
         ConnectButtonIcon.Text = "\uE945";
-        PairButton.Visibility = item.IsCloudSynced || item.IsLocalDevice ? Visibility.Collapsed : Visibility.Visible;
+        PairButton.Visibility = item.IsCloudSynced || item.IsDirectP2P || item.IsLocalDevice ? Visibility.Collapsed : Visibility.Visible;
         ActionTargetSummary.Text = item.IsLocalDevice
             ? "当前为本机设备"
             : (item.HostAddress is not null
@@ -1777,6 +1999,32 @@ public partial class MainWindow : Window
         if (item.IsLocalDevice && item.LocalProfile is null)
         {
             return await ApplyLocalDeviceNameAsync(newName, item.UniqueKey);
+        }
+
+        if (item.IsDirectP2P && item.DirectP2PDevice is { } p2p)
+        {
+            var aliases = settings.DeviceAliases is not null
+                ? new Dictionary<string, string>(settings.DeviceAliases, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            aliases[p2p.DeviceKey] = newName;
+
+            var updatedCache = settings.DirectP2PCachedDevices?
+                .Select(c => string.Equals(c.DeviceKey, p2p.DeviceKey, StringComparison.OrdinalIgnoreCase)
+                    ? c with { DeviceName = newName }
+                    : c)
+                .ToArray();
+            directP2PDevices = directP2PDevices
+                .Select(d => string.Equals(d.DeviceKey, p2p.DeviceKey, StringComparison.OrdinalIgnoreCase)
+                    ? d with { DisplayName = newName }
+                    : d)
+                .ToArray();
+
+            SaveSettings(settings with
+            {
+                DeviceAliases = aliases,
+                DirectP2PCachedDevices = updatedCache,
+            });
+            return (true, $"已将 P2P 设备重命名为「{newName}」。", item.UniqueKey);
         }
 
         if (item.IsCloudSynced && item.SyncedDevice is { } synced)
