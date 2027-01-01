@@ -47,6 +47,7 @@ public final class MobileRemoteSessionController: ObservableObject {
     public let targetHost: String
     public let linkHint: String
     public let usingEasyTierTunnel: Bool
+    public let isPublicRelay: Bool
     public let targetVirtualIp: String?
     public let targetSunshinePort: Int
     public let targetAgentPort: Int
@@ -203,6 +204,7 @@ public final class MobileRemoteSessionController: ObservableObject {
         self.targetHost = launch.targetHost
         self.linkHint = launch.linkHint.isEmpty ? "直连" : launch.linkHint
         self.usingEasyTierTunnel = launch.usingEasyTierTunnel
+        self.isPublicRelay = launch.isPublicRelay
         self.targetVirtualIp = launch.targetVirtualIp
         self.targetSunshinePort = launch.targetSunshinePort
         self.targetAgentPort = launch.targetAgentPort
@@ -793,7 +795,11 @@ public final class MobileRemoteSessionController: ObservableObject {
                 let hint = self.isUsingDynamicIslandMode
                     ? "轻点灵动岛查看延迟，长按展开控制栏"
                     : "拖动悬浮胶囊可停靠四边"
-                self.showToast("已连接 · \(self.touchMode.displayName) · \(hint)")
+                if self.isPublicRelay {
+                    self.showToast("已通过公共中继连通（带宽受限），如卡顿可在画质菜单一键切「省流」预设", duration: 4.5)
+                } else {
+                    self.showToast("已连接 · \(self.touchMode.displayName) · \(hint)")
+                }
             }
         }
 
@@ -1006,6 +1012,16 @@ public final class MobileRemoteSessionController: ObservableObject {
         onStreamOptionsChanged?(normalized)
         activeSheet = nil
         showToast("正在应用画质 \(normalized.width)×\(normalized.height) @ \(normalized.fps)fps…")
+        startOrReconnect(cancelExisting: true)
+    }
+
+    public func applyLowBitrateRelayPreset() {
+        let saver = StreamOptions.fromPreset(.saver)
+        draftOptions = saver
+        currentOptions = saver
+        onStreamOptionsChanged?(saver)
+        activeSheet = nil
+        showToast("正在切换省流预设（\(saver.width)×\(saver.height) @ \(saver.fps)fps · \(saver.bitrateMbps) Mbps）…")
         startOrReconnect(cancelExisting: true)
     }
 
@@ -2582,13 +2598,32 @@ public struct RemoteSessionView: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
-                Text(controller.linkHint)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
-                    .lineLimit(1)
+                if controller.isPublicRelay {
+                    Button {
+                        controller.activeSheet = .quality
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                            Text("公共中继 · 带宽受限")
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(Color(hex: 0xFFD60A))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(uiColor: .systemOrange).opacity(0.28), in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(controller.linkHint)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
+                        .lineLimit(1)
+                }
 
                 Spacer(minLength: 4)
 
@@ -2776,13 +2811,32 @@ public struct RemoteSessionView: View {
                 }
 
                 HStack(spacing: 6) {
-                    Text(controller.linkHint)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
-                        .lineLimit(1)
+                    if controller.isPublicRelay {
+                        Button {
+                            controller.activeSheet = .quality
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.caption2)
+                                Text("公共中继 · 带宽受限")
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(Color(hex: 0xFFD60A))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Color(uiColor: .systemOrange).opacity(0.28), in: Capsule(style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(controller.linkHint)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
+                            .lineLimit(1)
+                    }
 
                     if controller.latestMetrics.rttMs > 0 {
                         Text("\(controller.latestMetrics.rttMs)ms")
@@ -3659,6 +3713,35 @@ public struct RemoteSessionView: View {
             : "\(controller.currentOptions.width)×\(controller.currentOptions.height)"
 
         return VStack(alignment: .leading, spacing: 2) {
+            if controller.isPublicRelay {
+                HStack(spacing: 6) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 9))
+                        Text("公共中继 · 带宽受限")
+                            .font(.system(size: 9.5, weight: .bold))
+                    }
+                    .foregroundStyle(Color(hex: 0xFFD60A))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color(uiColor: .systemOrange).opacity(0.28), in: Capsule(style: .continuous))
+
+                    if controller.currentOptions.preset != .saver {
+                        Button {
+                            controller.applyLowBitrateRelayPreset()
+                        } label: {
+                            Text("切省流")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.18), in: Capsule(style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.bottom, 2)
+            }
             HStack(spacing: 4) {
                 Circle()
                     .fill(controller.statusDotColor)
@@ -3769,6 +3852,38 @@ private struct IOSQualitySheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if controller.isPublicRelay {
+                    Section {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Color(uiColor: .systemOrange))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("公共中继 · 带宽受限")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color(uiColor: .systemOrange))
+                                Text("当前会话通过公共节点中继转发，高码率可能导致抖动或掉帧。建议一键切换「省流」低码率预设，或部署自建中继以获得满速带宽。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Button {
+                            controller.applyLowBitrateRelayPreset()
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "bolt.shield.fill")
+                                    .imageScale(.small)
+                                Text("一键切换省流画质并重连")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .rdGlassProminentButton(tint: Color(uiColor: .systemOrange))
+                    } header: {
+                        Text("链路提示")
+                    }
+                }
+
                 Section("预设画质") {
                     ScrollView(.horizontal, showsIndicators: false) {
                         RDGlassContainer(spacing: 8) {

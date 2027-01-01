@@ -21,6 +21,7 @@ REQUIRED_FRAMEWORKS = [
     "VideoToolbox",
     "AudioToolbox",
     "AVFoundation",
+    "CoreImage",
     "CoreMedia",
     "CoreVideo",
     "CoreAudio",
@@ -149,6 +150,16 @@ def render_info_plist(
     leftover = re.findall(r"__[A-Z0-9_]+__", rendered)
     if leftover:
         raise ValueError(f"Unresolved placeholders in Info.plist: {sorted(set(leftover))}")
+
+    if "NSCameraUsageDescription" not in rendered:
+        camera_block = (
+            "\t<key>NSCameraUsageDescription</key>\n"
+            "\t<string>RemoteDesk 需要使用相机扫描免服务器 P2P 组网口令二维码以快速导入配置。</string>\n"
+        )
+        dict_close = rendered.rfind("</dict>")
+        if dict_close == -1:
+            raise ValueError("Malformed Info.plist template: missing closing </dict>")
+        rendered = rendered[:dict_close] + camera_block + rendered[dict_close:]
 
     if "networkextension" in rendered.lower():
         raise ValueError("Forbidden NetworkExtension reference detected in Info.plist")

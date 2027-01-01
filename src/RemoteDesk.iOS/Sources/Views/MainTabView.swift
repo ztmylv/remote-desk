@@ -116,8 +116,12 @@ public struct MainTabView: View {
             }
         }
         .onChange(of: selectedTab) { newTab in
-            if (newTab == .devices || newTab == .network) && vm.isLoggedIn && vm.syncedDevices.isEmpty {
-                Task { await vm.performCloudCheckin(silent: true) }
+            if newTab == .devices || newTab == .network {
+                if vm.activeNetworkMode == .cloudSync && vm.isLoggedIn && vm.syncedDevices.isEmpty {
+                    Task { await vm.performCloudCheckin(silent: true) }
+                } else if vm.activeNetworkMode == .directP2P && vm.hasDirectP2PConfig {
+                    Task { await vm.discoverDirectP2PPeers(silent: true) }
+                }
             }
         }
         .sheet(isPresented: Binding(

@@ -36,7 +36,19 @@ public struct DevicesView: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if vm.isLoggedIn {
+                if vm.activeNetworkMode == .directP2P && vm.hasDirectP2PConfig {
+                    Button {
+                        Task { await vm.refreshDirectP2PNow() }
+                    } label: {
+                        if vm.isDiscoveringDirectP2P {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(vm.isDiscoveringDirectP2P)
+                    .accessibilityLabel("刷新 P2P 设备")
+                } else if vm.isLoggedIn {
                     Button {
                         Task { await vm.syncNow() }
                     } label: {
@@ -101,9 +113,13 @@ public struct DevicesView: View {
                 vm.pendingDeleteDevice = nil
             }
         } message: { item in
-            Text(item.isCloudSynced
-                 ? "确定要从云端同步账号中移除「\(item.displayName)」吗？"
-                 : "确定要从本地列表中移除「\(item.displayName)」(\(item.primaryHost)) 吗？")
+            if item.isCloudSynced {
+                Text("确定要从云端同步账号中移除「\(item.displayName)」吗？")
+            } else if item.isDirectP2P {
+                Text("确定要从本地 P2P 离线缓存中移除「\(item.displayName)」吗？若该设备仍在同一组网在线，下次刷新会自动重新发现。")
+            } else {
+                Text("确定要从本地列表中移除「\(item.displayName)」(\(item.primaryHost)) 吗？")
+            }
         }
     }
 
@@ -124,14 +140,23 @@ public struct DevicesView: View {
                         .foregroundStyle(palette.ink)
                         .lineLimit(1)
                     RDStatusBadge("主控端", tone: .accent)
-                    if vm.easyTierRunning {
+                    if vm.activeNetworkMode == .directP2P {
+                        RDStatusBadge("免服务器 P2P", tone: vm.hasDirectP2PConfig ? .ready : .neutral)
+                    } else if vm.easyTierRunning {
                         RDStatusBadge("no-tun", tone: .ready)
                     }
                 }
                 let streamSpec = "\(String(vm.activeStreamOptions.width))×\(String(vm.activeStreamOptions.height)) @ \(vm.activeStreamOptions.fps)fps"
-                Text(vm.isLoggedIn
-                     ? "在线 \(vm.onlineRemoteDeviceCount) 台 · 共 \(vm.unifiedDevices.count) 台设备 · \(streamSpec)"
-                     : "局域网直连或云同步跨网组网 · \(streamSpec)")
+                let summaryText: String = {
+                    if vm.activeNetworkMode == .directP2P {
+                        return "P2P 在线 \(vm.onlineDirectP2PDeviceCount) 台 · 共 \(vm.unifiedDevices.count) 台设备 · \(streamSpec)"
+                    }
+                    if vm.isLoggedIn {
+                        return "在线 \(vm.onlineRemoteDeviceCount) 台 · 共 \(vm.unifiedDevices.count) 台设备 · \(streamSpec)"
+                    }
+                    return "免服务器 P2P 组网、局域网直连或云同步 · \(streamSpec)"
+                }()
+                Text(summaryText)
                     .font(.caption)
                     .foregroundStyle(palette.muted)
                     .lineLimit(2)
@@ -206,6 +231,18 @@ public struct DevicesView: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(palette.muted)
                         .lineLimit(2)
+
+                    if item.isPublicRelay && item.isOnline {
+                        HStack(spacing: 5) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(palette.warning)
+                            Text("经公共中继转发，带宽受限；可正常连接，建议切省流画质或自建中继")
+                                .font(.caption2)
+                                .foregroundStyle(palette.warning)
+                                .lineLimit(2)
+                        }
+                    }
 
                     if let busy = item.busyDetail {
                         Text(busy)
@@ -296,7 +333,7 @@ public struct DevicesView: View {
                             Label("重命名", systemImage: "pencil")
                         }
 
-                        if !item.isCloudSynced {
+                        if !item.isCloudSynced && !item.isDirectP2P {
                             Button {
                                 vm.presentEditDeviceSheet(item)
                             } label: {
@@ -309,7 +346,10 @@ public struct DevicesView: View {
                         Button(role: .destructive) {
                             vm.pendingDeleteDevice = item
                         } label: {
-                            Label("移除设备", systemImage: "trash")
+                            Label(
+                                item.isDirectP2P && !item.isOnline ? "移除离线缓存" : "移除设备",
+                                systemImage: "trash"
+                            )
                         }
                     } label: {
                         Image(systemName: "ellipsis")
@@ -339,7 +379,7 @@ public struct DevicesView: View {
                 .foregroundStyle(palette.ink)
 
             Text(vm.unifiedDevices.isEmpty
-                 ? "您可以手动添加局域网主机，或前往「网络与账号」登录云同步账号以自动发现所有在线设备并支持零 PIN 静默配对。"
+                 ? "您可以手动添加局域网主机，或前往「网络与账号」创建/扫码加入免服务器 P2P 组网，或登录云同步账号自动发现设备。"
                  : "未找到包含「\(vm.deviceSearchText)」的设备。")
                 .font(.subheadline)
                 .foregroundStyle(palette.muted)
@@ -350,12 +390,12 @@ public struct DevicesView: View {
                 RDGlassContainer(spacing: 10) {
                     HStack(spacing: 10) {
                         Button {
-                            vm.presentAddDeviceSheet()
+                            onSwitchToNetworkTab?()
                         } label: {
                             HStack(spacing: 5) {
-                                Image(systemName: "plus")
+                                Image(systemName: "qrcode.viewfinder")
                                     .imageScale(.small)
-                                Text("添加局域网主机")
+                                Text(vm.activeNetworkMode == .directP2P ? "配置 P2P / 扫码" : "前往网络配置")
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.9)
                             }
@@ -365,18 +405,21 @@ public struct DevicesView: View {
                         .controlSize(.regular)
                         .fixedSize(horizontal: true, vertical: false)
 
-                        if !vm.isLoggedIn {
-                            Button {
-                                onSwitchToNetworkTab?()
-                            } label: {
-                                Text("登录云同步")
-                                    .font(.subheadline.weight(.medium))
+                        Button {
+                            vm.presentAddDeviceSheet()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "plus")
+                                    .imageScale(.small)
+                                Text("添加局域网主机")
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.9)
                             }
-                            .rdGlassButton()
-                            .controlSize(.regular)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .font(.subheadline.weight(.medium))
                         }
+                        .rdGlassButton()
+                        .controlSize(.regular)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 .padding(.top, 4)

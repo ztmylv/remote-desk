@@ -7,6 +7,12 @@ public struct NetworkAccountView: View {
     @Environment(\.palette) private var palette
 
     @State private var isManualEasyTierExpanded: Bool = false
+    @State private var isDirectP2PAdvancedExpanded: Bool = false
+    @State private var isPublicPeersExpanded: Bool = false
+    @State private var revealDirectP2PUri: Bool = false
+    @State private var revealAdvancedSecret: Bool = false
+    @State private var showResetDirectP2PAlert: Bool = false
+    @State private var advancedValidationError: String?
     @State private var showNetworkHelpSheet: Bool = false
 
     public var onSwitchToDevicesTab: (() -> Void)?
@@ -17,7 +23,15 @@ public struct NetworkAccountView: View {
 
     public var body: some View {
         List {
-            accountSyncSection
+            networkModeSwitcherSection
+
+            if vm.selectedNetworkPanelMode == .directP2P {
+                directP2PSetupSection
+                directP2PPublicPeersSection
+            } else {
+                accountSyncSection
+            }
+
             easyTierNoTunSection
             peerTopologySection
         }
@@ -44,6 +58,491 @@ public struct NetworkAccountView: View {
             TofuTlsMismatchSheet(prompt: prompt)
                 .environmentObject(vm)
                 .environment(\.palette, palette)
+        }
+        .sheet(isPresented: $vm.isPresentingDirectP2PQRCode) {
+            if let uri = vm.activeDirectP2PInviteUri {
+                DirectP2PQRCodeSheet(
+                    inviteUri: uri,
+                    maskedUri: vm.maskedDirectP2PInviteUri,
+                    networkLabel: vm.settings.directP2P?.label,
+                    onCopyUri: { vm.copyActiveDirectP2PInviteUri() }
+                )
+                .environment(\.palette, palette)
+            }
+        }
+        .sheet(isPresented: $vm.isPresentingDirectP2PQRScanner) {
+            DirectP2PQRScannerSheet(
+                onScannedUri: { scanned in
+                    vm.importDirectP2PInviteUri(scanned)
+                },
+                onFallbackToPaste: {
+                    vm.isPresentingDirectP2PImportSheet = true
+                }
+            )
+            .environment(\.palette, palette)
+        }
+        .sheet(isPresented: $vm.isPresentingDirectP2PImportSheet) {
+            DirectP2PImportUriSheet()
+                .environmentObject(vm)
+                .environment(\.palette, palette)
+        }
+        .alert("确认重置组网口令", isPresented: $showResetDirectP2PAlert) {
+            Button("重置并轮换密钥", role: .destructive) {
+                revealDirectP2PUri = false
+                Task { await vm.resetDirectP2PNetwork() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("重置后将生成全新的高熵组网名称与密钥，旧口令和旧设备将自动失效，需要在其他设备上重新扫码或粘贴导入新口令。")
+        }
+    }
+
+    // MARK: - Mutually Exclusive Network Mode Switcher
+
+    private var networkModeSwitcherSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("网络模式", selection: Binding(
+                    get: { vm.selectedNetworkPanelMode },
+                    set: { newMode in
+                        Task { await vm.switchNetworkMode(to: newMode) }
+                    }
+                )) {
+                    Text("免服务器 P2P 组网").tag(NetworkMode.directP2P)
+                    Text("自建云同步账号").tag(NetworkMode.cloudSync)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                HStack(spacing: 8) {
+                    Image(systemName: vm.selectedNetworkPanelMode == .directP2P ? "bolt.horizontal.circle.fill" : "server.rack")
+                        .foregroundStyle(vm.selectedNetworkPanelMode == .directP2P ? palette.ready : palette.accent)
+                        .imageScale(.medium)
+                    Text(vm.selectedNetworkPanelMode == .directP2P
+                         ? "无需自建服务器，通过公共引导节点实现异地 NAT 穿透，完整支持零 PIN 配对、防窥、剪贴板、快传与轻控制台。"
+                         : "连接自建同步服务器管理账号与设备列表；切换模式时两套配置独立保存，本地手动局域网主机始终保留。")
+                        .font(.caption)
+                        .foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 4)
+        } header: {
+            HStack {
+                Text("网络模式")
+                Spacer()
+                RDStatusBadge(
+                    vm.activeNetworkMode.displayLabel,
+                    tone: vm.activeNetworkMode == .directP2P ? .ready : (vm.activeNetworkMode == .cloudSync ? .accent : .neutral)
+                )
+            }
+        }
+    }
+
+    // MARK: - Serverless DirectP2P Setup Section
+
+    @ViewBuilder
+    private var directP2PSetupSection: some View {
+        Section {
+            HStack(alignment: .top, spacing: 12) {
+                RDIconWell(
+                    systemName: vm.hasDirectP2PConfig ? "lock.shield.fill" : "point.3.connected.trianglepath.dotted",
+                    tint: vm.hasDirectP2PConfig ? palette.ready : palette.accent,
+                    size: 40
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text("免服务器 P2P 组网")
+                            .font(.headline)
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
+                        RDStatusBadge(
+                            vm.hasDirectP2PConfig ? "已配置" : "未配置",
+                            tone: vm.hasDirectP2PConfig ? .ready : .neutral
+                        )
+                    }
+                    Text("高熵随机口令 + RFC 5869 HKDF 离线鉴权")
+                        .font(.caption)
+                        .foregroundStyle(palette.muted)
+                }
+            }
+            .padding(.vertical, 2)
+
+            if vm.hasDirectP2PConfig, let d2p = vm.settings.directP2P {
+                if let label = d2p.label, !label.isEmpty {
+                    LabeledContent("组网备注", value: label)
+                }
+
+                LabeledContent("虚拟网络") {
+                    Text(d2p.networkName)
+                        .font(.caption.weight(.semibold).monospaced())
+                        .foregroundStyle(palette.accent)
+                        .lineLimit(1)
+                }
+
+                LabeledContent("已发现 P2P 设备") {
+                    Text("\(vm.onlineDirectP2PDeviceCount) 在线 / 共 \(vm.directP2PDiscoveredDevices.count) 台")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(vm.onlineDirectP2PDeviceCount > 0 ? palette.ready : palette.muted)
+                }
+
+                // Masked Invite URI Row
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("组网口令 URI")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.muted)
+                        Spacer()
+                        Button {
+                            revealDirectP2PUri.toggle()
+                        } label: {
+                            Label(
+                                revealDirectP2PUri ? "隐藏" : "显示明文",
+                                systemImage: revealDirectP2PUri ? "eye.slash" : "eye"
+                            )
+                            .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(palette.accent)
+                    }
+
+                    Text(revealDirectP2PUri ? (vm.activeDirectP2PInviteUri ?? "") : vm.maskedDirectP2PInviteUri)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(revealDirectP2PUri ? 5 : 2)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .padding(.vertical, 2)
+
+                // Security Notice
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .foregroundStyle(palette.warning)
+                    Text("口令包含私密组网密钥与设备控制鉴权凭证，拥有同等控制权限，请仅在本人设备间使用；如需分享他人临时协作，请先在被控电脑开启「独立安全密码」。")
+                        .font(.caption)
+                        .foregroundStyle(palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .background(palette.warningSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                // Primary Actions (Copy / QR Code / Scan / Paste / Reset)
+                RDGlassContainer(spacing: 8) {
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button {
+                                vm.copyActiveDirectP2PInviteUri()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "doc.on.doc")
+                                        .imageScale(.small)
+                                    Text("复制口令")
+                                        .lineLimit(1)
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                            }
+                            .rdGlassProminentButton(tint: palette.accent)
+                            .controlSize(.regular)
+
+                            Button {
+                                vm.isPresentingDirectP2PQRCode = true
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "qrcode")
+                                        .imageScale(.small)
+                                    Text("显示二维码")
+                                        .lineLimit(1)
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                            }
+                            .rdGlassButton(tint: palette.accent)
+                            .controlSize(.regular)
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                vm.isPresentingDirectP2PQRScanner = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "qrcode.viewfinder")
+                                        .imageScale(.small)
+                                    Text("扫码导入")
+                                        .lineLimit(1)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                            }
+                            .rdGlassButton()
+                            .controlSize(.small)
+
+                            Button {
+                                vm.isPresentingDirectP2PImportSheet = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "doc.on.clipboard")
+                                        .imageScale(.small)
+                                    Text("粘贴导入")
+                                        .lineLimit(1)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                            }
+                            .rdGlassButton()
+                            .controlSize(.small)
+
+                            Button(role: .destructive) {
+                                showResetDirectP2PAlert = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .imageScale(.small)
+                                    Text("重置口令")
+                                        .lineLimit(1)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                            }
+                            .rdGlassButton(tint: palette.danger)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            } else {
+                // First-time quick setup CTA
+                RDGlassContainer(spacing: 10) {
+                    VStack(spacing: 10) {
+                        Button {
+                            Task { await vm.createNewDirectP2PNetwork() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .imageScale(.small)
+                                Text("一键创建私密 P2P 组网")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .rdGlassProminentButton(tint: palette.accent)
+                        .controlSize(.regular)
+
+                        HStack(spacing: 8) {
+                            Button {
+                                vm.isPresentingDirectP2PQRScanner = true
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "qrcode.viewfinder")
+                                        .imageScale(.small)
+                                    Text("扫码加入")
+                                        .lineLimit(1)
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                            }
+                            .rdGlassButton(tint: palette.accent)
+                            .controlSize(.regular)
+
+                            Button {
+                                vm.isPresentingDirectP2PImportSheet = true
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "doc.on.clipboard")
+                                        .imageScale(.small)
+                                    Text("粘贴口令导入")
+                                        .lineLimit(1)
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                            }
+                            .rdGlassButton()
+                            .controlSize(.regular)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            // Collapsible Advanced Params with Strength Validation
+            DisclosureGroup("高级参数（自定义网络名与密钥）", isExpanded: $isDirectP2PAdvancedExpanded) {
+                TextField("组网备注（可选，最多 32 字）", text: $vm.directP2PLabelInput)
+
+                TextField("组网名称（至少 10 位，禁用常见弱名）", text: $vm.directP2PNetworkNameInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                HStack {
+                    if revealAdvancedSecret {
+                        TextField("组网密钥（至少 16 位，含 2 类以上字符）", text: $vm.directP2PNetworkSecretInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField("组网密钥（至少 16 位，含 2 类以上字符）", text: $vm.directP2PNetworkSecretInput)
+                    }
+                    Button {
+                        revealAdvancedSecret.toggle()
+                    } label: {
+                        Image(systemName: revealAdvancedSecret ? "eye.slash" : "eye")
+                            .foregroundStyle(palette.muted)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let err = advancedValidationError, !err.isEmpty {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(palette.danger)
+                } else {
+                    Text("为防止公共节点撞车或蹭网，手动参数强制执行最小长度与字符复杂度校验。")
+                        .font(.caption)
+                        .foregroundStyle(palette.muted)
+                }
+
+                Button {
+                    Task {
+                        advancedValidationError = await vm.saveDirectP2PAdvancedConfig()
+                    }
+                } label: {
+                    Text("校验并应用高级参数")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .rdGlassButton(tint: palette.accent)
+                .controlSize(.regular)
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text("私密 P2P 组网配置")
+        } footer: {
+            if let fb = vm.directP2PFeedback, !fb.isEmpty {
+                Text(fb)
+                    .foregroundStyle(vm.directP2PFeedbackIsError ? palette.danger : palette.ready)
+            }
+        }
+    }
+
+    // MARK: - Public Bootstrap Peers Manager
+
+    private var directP2PPublicPeersSection: some View {
+        Section {
+            Toggle(
+                "启用内置 / 远程公共引导节点",
+                isOn: Binding(
+                    get: { vm.directP2PUseBuiltinPeers },
+                    set: { newVal in
+                        Task { await vm.setDirectP2PUseBuiltinPeers(newVal) }
+                    }
+                )
+            )
+
+            DisclosureGroup(
+                "引导节点管理（已生效 \(vm.effectiveDirectP2PPeerUrls.count) / \(EasyTierConfig.maxEffectivePeerUrls) 个）",
+                isExpanded: $isPublicPeersExpanded
+            ) {
+                HStack {
+                    Text("公共引导节点清单")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.muted)
+                    Spacer()
+                    Button {
+                        Task { await vm.refreshPublicRelayCatalog() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if vm.isRefreshingPublicRelays {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .imageScale(.small)
+                            }
+                            Text("刷新清单")
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.accent)
+                    .disabled(vm.isRefreshingPublicRelays)
+                }
+
+                ForEach(vm.activePublicRelayPeers, id: \.url) { entry in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(entry.label)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.ink)
+                                    .lineLimit(1)
+                                if let region = entry.region, !region.isEmpty {
+                                    RDStatusBadge(region, tone: .neutral)
+                                }
+                            }
+                            Text(entry.url)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(palette.muted)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        RDStatusBadge(vm.directP2PUseBuiltinPeers ? "已启用" : "已停用", tone: vm.directP2PUseBuiltinPeers ? .ready : .neutral)
+                    }
+                    .padding(.vertical, 1)
+                }
+
+                // Custom Peer URLs
+                if !vm.directP2PCustomPeerUrls.isEmpty {
+                    Text("自定义引导 / 私有中继节点（优先）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.muted)
+                        .padding(.top, 4)
+
+                    ForEach(vm.directP2PCustomPeerUrls, id: \.self) { peerUrl in
+                        HStack(spacing: 8) {
+                            Text(peerUrl)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(palette.ink)
+                                .lineLimit(1)
+                            Spacer()
+                            Button(role: .destructive) {
+                                Task { await vm.removeDirectP2PCustomPeerUrl(peerUrl) }
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                                    .foregroundStyle(palette.danger)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("移除自定义节点")
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("添加自定义节点（tcp://host:11010）", text: $vm.directP2PNewPeerUrlInput)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.caption.monospaced())
+
+                    Button("添加") {
+                        Task { await vm.addDirectP2PCustomPeerUrl() }
+                    }
+                    .rdGlassButton(tint: palette.accent)
+                    .controlSize(.small)
+                    .disabled(vm.directP2PNewPeerUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        } header: {
+            Text("公共引导与自定义节点")
+        } footer: {
+            if let fb = vm.publicRelayFeedback, !fb.isEmpty {
+                Text(fb)
+            } else {
+                Text("多节点并行容灾（最多合并 6 个）。若穿透失败经公共中继转发，设备卡片与串流 HUD 会标注「公共中继 · 带宽受限」。")
+            }
         }
     }
 
@@ -341,7 +840,13 @@ public struct NetworkAccountView: View {
                     .disabled(!vm.easyTierRunning)
 
                     Button {
-                        Task { await vm.refreshEasyTierStatus() }
+                        Task {
+                            if vm.activeNetworkMode == .directP2P {
+                                await vm.refreshDirectP2PNow()
+                            } else {
+                                await vm.refreshEasyTierStatus()
+                            }
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.clockwise")
@@ -380,36 +885,38 @@ public struct NetworkAccountView: View {
             }
             .padding(.vertical, 2)
 
-            DisclosureGroup("手动 no-tun 组网参数配置", isExpanded: $isManualEasyTierExpanded) {
-                TextField("中继 / Peer URL（tcp://your-server:11010）", text: $vm.manualEasyTierPeerUrl)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+            if vm.selectedNetworkPanelMode != .directP2P {
+                DisclosureGroup("手动 no-tun 组网参数配置", isExpanded: $isManualEasyTierExpanded) {
+                    TextField("中继 / Peer URL（tcp://your-server:11010）", text: $vm.manualEasyTierPeerUrl)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
 
-                TextField("网络名称（remotedesk-mesh）", text: $vm.manualEasyTierNetworkName)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    TextField("网络名称（remotedesk-mesh）", text: $vm.manualEasyTierNetworkName)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
 
-                SecureField("网络密钥", text: $vm.manualEasyTierSecret)
+                    SecureField("网络密钥", text: $vm.manualEasyTierSecret)
 
-                Toggle("自动分配虚拟 IP (DHCP)", isOn: $vm.manualEasyTierAutoAssign)
+                    Toggle("自动分配虚拟 IP (DHCP)", isOn: $vm.manualEasyTierAutoAssign)
 
-                if !vm.manualEasyTierAutoAssign {
-                    TextField("静态虚拟 IPv4（10.126.126.2/24）", text: $vm.manualEasyTierVirtualIpv4)
-                        .keyboardType(.decimalPad)
+                    if !vm.manualEasyTierAutoAssign {
+                        TextField("静态虚拟 IPv4（10.126.126.2/24）", text: $vm.manualEasyTierVirtualIpv4)
+                            .keyboardType(.decimalPad)
+                    }
+
+                    Button {
+                        Task { await vm.saveManualEasyTierConfig() }
+                    } label: {
+                        Text("保存组网配置")
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .rdGlassButton(tint: palette.accent)
+                    .controlSize(.regular)
+                    .padding(.vertical, 2)
                 }
-
-                Button {
-                    Task { await vm.saveManualEasyTierConfig() }
-                } label: {
-                    Text("保存组网配置")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                }
-                .rdGlassButton(tint: palette.accent)
-                .controlSize(.regular)
-                .padding(.vertical, 2)
             }
         } header: {
             Text("虚拟内网")
@@ -783,5 +1290,90 @@ private struct IOSNetworkHelpSheet: View {
             copiedPromptId = nil
             copiedDeployCommand = false
         }
+    }
+}
+
+// MARK: - DirectP2P Paste Invite URI Import Sheet
+
+private struct DirectP2PImportUriSheet: View {
+    @EnvironmentObject private var vm: MobileAppViewModel
+    @Environment(\.palette) private var palette
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(
+                        "remotedesk://p2p/v1/...",
+                        text: $vm.directP2PImportUriInput,
+                        axis: .vertical
+                    )
+                    .font(.caption.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .lineLimit(3...6)
+
+                    Button {
+                        if let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !text.isEmpty {
+                            vm.directP2PImportUriInput = text
+                            errorMessage = nil
+                        } else {
+                            errorMessage = "剪贴板为空，请先在另一台设备复制组网口令。"
+                        }
+                    } label: {
+                        Label("从剪贴板粘贴", systemImage: "doc.on.clipboard")
+                            .font(.subheadline.weight(.medium))
+                    }
+                } header: {
+                    Text("粘贴组网口令 URI")
+                } footer: {
+                    if let errorMessage, !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .foregroundStyle(palette.danger)
+                    } else {
+                        Text("支持 Windows / Linux / macOS / Android / iOS 导出的 remotedesk://p2p/v1/... 组网口令。导入后将自动校验强度并加入私密组网。")
+                    }
+                }
+
+                Section {
+                    Button {
+                        if let err = vm.importDirectP2PInviteUri(vm.directP2PImportUriInput) {
+                            errorMessage = err
+                        } else {
+                            errorMessage = nil
+                            dismiss()
+                        }
+                    } label: {
+                        Text("验证并加入组网")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .rdGlassProminentButton(tint: palette.accent)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .disabled(vm.directP2PImportUriInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .navigationTitle("粘贴口令导入")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                        vm.isPresentingDirectP2PQRScanner = true
+                    } label: {
+                        Label("扫码", systemImage: "qrcode.viewfinder")
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
