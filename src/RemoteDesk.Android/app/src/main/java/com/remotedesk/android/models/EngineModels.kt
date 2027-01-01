@@ -107,24 +107,36 @@ data class EasyTierConfig(
     val autoAssignIpv4: Boolean = true,
     val peerUrl: String = "",
     val fallbackPeerUrl: String? = null,
+    val peerUrls: List<String>? = null,
     val enableRelayFallback: Boolean = true,
     val autoStartWithApp: Boolean = false,
     val routeMode: EasyTierRouteMode = EasyTierRouteMode.AUTO_DIRECT,
 ) {
     fun getEffectivePeerUrls(): List<String> {
         val urls = mutableListOf<String>()
-        val primary = peerUrl.trim()
-        if (primary.isNotEmpty()) {
-            urls.add(primary)
+        val seen = HashSet<String>()
+
+        fun tryAdd(raw: String?) {
+            if (urls.size >= MAX_EFFECTIVE_PEER_URLS || raw.isNullOrBlank()) return
+            val trimmed = raw.trim()
+            if (seen.add(trimmed.lowercase())) {
+                urls.add(trimmed)
+            }
         }
-        val fb = fallbackPeerUrl?.trim()
-        if (!fb.isNullOrEmpty() && urls.none { it.equals(fb, ignoreCase = true) }) {
-            urls.add(fb)
+
+        tryAdd(peerUrl)
+        tryAdd(fallbackPeerUrl)
+        if (peerUrls != null) {
+            for (extra in peerUrls) {
+                tryAdd(extra)
+                if (urls.size >= MAX_EFFECTIVE_PEER_URLS) break
+            }
         }
         return urls
     }
 
     companion object {
+        const val MAX_EFFECTIVE_PEER_URLS = 6
         private const val MAX_TOKEN_LENGTH = 128
         private const val MAX_PEER_URL_LENGTH = 256
         private val ALLOWED_PEER_SCHEMES = setOf("tcp", "udp", "wg", "ws", "wss")
@@ -150,6 +162,34 @@ data class EasyTierConfig(
                 }
             }
 
+            var validatedPeerUrls: List<String>? = null
+            if (config.peerUrls != null) {
+                val seen = HashSet<String>()
+                var totalEffective = 0
+                if (peer.isNotEmpty() && seen.add(peer.lowercase())) {
+                    totalEffective++
+                }
+                if (!fallback.isNullOrEmpty() && seen.add(fallback.lowercase())) {
+                    totalEffective++
+                }
+
+                val extras = mutableListOf<String>()
+                for (rawExtra in config.peerUrls) {
+                    if (rawExtra.isEmpty()) continue
+                    val validatedExtra = validatePeerUrl(rawExtra)
+                    if (validatedExtra.isNotEmpty() &&
+                        seen.add(validatedExtra.lowercase()) &&
+                        totalEffective < MAX_EFFECTIVE_PEER_URLS
+                    ) {
+                        extras.add(validatedExtra)
+                        totalEffective++
+                    }
+                }
+                if (extras.isNotEmpty()) {
+                    validatedPeerUrls = extras
+                }
+            }
+
             var v4 = config.virtualIpv4
             if (!config.autoAssignIpv4 && !v4.isNullOrEmpty()) {
                 v4 = validateVirtualIpv4(v4)
@@ -161,6 +201,7 @@ data class EasyTierConfig(
                 virtualIpv4 = v4,
                 peerUrl = peer,
                 fallbackPeerUrl = fallback,
+                peerUrls = validatedPeerUrls,
             )
         }
 

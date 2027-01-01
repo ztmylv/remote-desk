@@ -111,12 +111,19 @@ fun DevicesScreen(
                     titleContentColor = palette.ink,
                 ),
                 actions = {
-                    if (uiState.isLoggedIn) {
+                    if (uiState.isLoggedIn || uiState.isDirectP2PMode) {
+                        val refreshing = uiState.isSyncingDevices || uiState.isDiscoveringDirectP2P
                         IconButton(
-                            onClick = { viewModel.syncNow() },
-                            enabled = !uiState.isSyncingDevices,
+                            onClick = {
+                                if (uiState.isDirectP2PMode) {
+                                    viewModel.refreshDirectP2PNow()
+                                } else {
+                                    viewModel.syncNow()
+                                }
+                            },
+                            enabled = !refreshing,
                         ) {
-                            if (uiState.isSyncingDevices) {
+                            if (refreshing) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
@@ -125,7 +132,7 @@ fun DevicesScreen(
                             } else {
                                 Icon(
                                     imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "同步刷新",
+                                    contentDescription = if (uiState.isDirectP2PMode) "探测 P2P 设备" else "同步刷新",
                                     tint = palette.accent,
                                 )
                             }
@@ -244,10 +251,10 @@ fun DevicesScreen(
             title = { Text("确认移除设备", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    if (item.isCloudSynced) {
-                        "确定要从云端同步账号中移除「${item.displayName}」吗？"
-                    } else {
-                        "确定要从本地列表中移除「${item.displayName}」(${item.primaryHost}) 吗？"
+                    when {
+                        item.isCloudSynced -> "确定要从云端同步账号中移除「${item.displayName}」吗？"
+                        item.isDirectP2P -> "确定要从本地 P2P 缓存列表中移除「${item.displayName}」吗？（若该设备仍在线，下次探测后会重新出现）"
+                        else -> "确定要从本地列表中移除「${item.displayName}」(${item.primaryHost}) 吗？"
                     },
                 )
             },
@@ -293,16 +300,22 @@ private fun HeaderStatusCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     RDStatusBadge("主控端", tone = RDBadgeTone.ACCENT)
+                    if (uiState.isDirectP2PMode) {
+                        RDStatusBadge("免服务器 P2P", tone = RDBadgeTone.PURPLE)
+                    }
                     if (uiState.easyTierRunning) {
                         RDStatusBadge("no-tun", tone = RDBadgeTone.READY)
                     }
                 }
                 val opts = uiState.activeStreamOptions
                 Text(
-                    text = if (uiState.isLoggedIn) {
-                        "在线 ${uiState.onlineRemoteDeviceCount} 台 · 共 ${uiState.unifiedDevices.size} 台设备 · ${opts.width}×${opts.height} @ ${opts.fps}fps"
-                    } else {
-                        "支持局域网直连或登录账号跨网组网 · ${opts.width}×${opts.height} @ ${opts.fps}fps"
+                    text = when {
+                        uiState.isDirectP2PMode ->
+                            "P2P 在线 ${uiState.onlineDirectP2PDeviceCount} 台 · 共 ${uiState.unifiedDevices.size} 台设备 · ${opts.width}×${opts.height} @ ${opts.fps}fps"
+                        uiState.isLoggedIn ->
+                            "在线 ${uiState.onlineRemoteDeviceCount} 台 · 共 ${uiState.unifiedDevices.size} 台设备 · ${opts.width}×${opts.height} @ ${opts.fps}fps"
+                        else ->
+                            "支持局域网直连、免服务器 P2P 或登录账号跨网组网 · ${opts.width}×${opts.height} @ ${opts.fps}fps"
                     },
                     fontSize = 12.sp,
                     color = palette.muted,
@@ -454,7 +467,7 @@ private fun DeviceCard(
                     Text("连接", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
 
-                if (item.isCloudSynced) {
+                if (item.supportsAgentFeatures) {
                     RDQuietButton(
                         onClick = onOpenLiteConsole,
                         enabled = !isBusyGlobal && item.isOnline,
@@ -516,7 +529,7 @@ private fun DeviceCard(
                                 onRename()
                             },
                         )
-                        if (!item.isCloudSynced) {
+                        if (!item.supportsAgentFeatures) {
                             DropdownMenuItem(
                                 text = { Text("编辑主机地址", color = palette.ink) },
                                 leadingIcon = {
@@ -576,7 +589,7 @@ private fun EmptyDeviceStateCard(
             )
             Text(
                 text = if (uiState.unifiedDevices.isEmpty()) {
-                    "您可以手动添加局域网主机，或前往「网络与账号」登录云同步账号以自动发现所有在线设备并支持零 PIN 静默配对。"
+                    "您可以手动添加局域网主机，或前往「网络与账号」一键开启免服务器 P2P 组网 / 登录云同步账号以自动发现设备。"
                 } else {
                     "未找到包含「${uiState.deviceSearchText}」的设备。"
                 },
@@ -594,9 +607,9 @@ private fun EmptyDeviceStateCard(
                         Spacer(Modifier.width(4.dp))
                         Text("添加局域网主机", fontWeight = FontWeight.SemiBold)
                     }
-                    if (!uiState.isLoggedIn) {
+                    if (!uiState.isLoggedIn && !uiState.hasDirectP2PCredentials) {
                         RDQuietButton(onClick = onSwitchToNetworkTab) {
-                            Text("登录云同步", fontWeight = FontWeight.Medium)
+                            Text("免服务器 P2P / 登录", fontWeight = FontWeight.Medium)
                         }
                     }
                 }

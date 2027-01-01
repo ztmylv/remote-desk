@@ -1138,6 +1138,28 @@ class RemoteSessionController(
         startOrReconnect(cancelExisting = true)
     }
 
+    fun applyPublicRelayBandwidthSaver() {
+        val current = _uiState.value.currentOptions
+        val saver = StreamOptions.normalize(
+            current.copy(
+                preset = StreamQualityPreset.Custom,
+                width = 1920,
+                height = 1080,
+                fps = 30,
+                bitrateMbps = 8,
+            ),
+        )
+        _uiState.update {
+            it.copy(
+                currentOptions = saver,
+                draftOptions = saver,
+            )
+        }
+        onStreamOptionsChanged(saver)
+        showToast("已切换公共中继省流预设（1080p 30fps · 8 Mbps）")
+        startOrReconnect(cancelExisting = true)
+    }
+
     fun restoreRemoteResolution() {
         val pCtx = launch.peerContext ?: return
         val pClient = peerClient ?: return
@@ -2447,8 +2469,14 @@ fun RemoteSessionScreen(
             ) {
                 TelemetryHudCard(
                     linkHint = controller.linkHint,
+                    isPublicRelay = controller.launch.isPublicRelay,
                     options = state.currentOptions,
                     metrics = state.latestMetrics,
+                    onApplyBandwidthSaver = if (controller.launch.isPublicRelay) {
+                        { controller.applyPublicRelayBandwidthSaver() }
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -3341,14 +3369,20 @@ private fun ExpandedCapsulePanel(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color.White.copy(alpha = 0.12f))
+                            .background(
+                                if (controller.launch.isPublicRelay) {
+                                    Color(0xFFFF9F0A).copy(alpha = 0.24f)
+                                } else {
+                                    Color.White.copy(alpha = 0.12f)
+                                },
+                            )
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            text = controller.linkHint,
+                            text = if (controller.launch.isPublicRelay) "公共中继 · 带宽受限" else controller.linkHint,
                             fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFFD1D1D6),
+                            fontWeight = if (controller.launch.isPublicRelay) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (controller.launch.isPublicRelay) Color(0xFFFFB340) else Color(0xFFD1D1D6),
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -4939,8 +4973,10 @@ private fun FunctionKeyCap(
 @Composable
 private fun TelemetryHudCard(
     linkHint: String,
+    isPublicRelay: Boolean,
     options: StreamOptions,
     metrics: StreamMetrics,
+    onApplyBandwidthSaver: (() -> Unit)? = null,
 ) {
     val mbps = if (metrics.bitrateKbps > 0) metrics.bitrateKbps / 1000.0 else options.bitrateMbps.toDouble()
     val resText = if (metrics.videoWidth > 0 && metrics.videoHeight > 0) {
@@ -4951,12 +4987,51 @@ private fun TelemetryHudCard(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = Color(0xFF1C1C1E).copy(alpha = 0.84f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        border = BorderStroke(
+            1.dp,
+            if (isPublicRelay) Color(0xFFFF9F0A).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.16f),
+        ),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
+            if (isPublicRelay) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color(0xFFFF9F0A).copy(alpha = 0.22f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "公共中继 · 带宽受限",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFFB340),
+                        )
+                    }
+                    if (onApplyBandwidthSaver != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .clickable(onClick = onApplyBandwidthSaver)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "省流预设",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFF5F5F7),
+                            )
+                        }
+                    }
+                }
+            }
             Text(
                 text = "$linkHint · $resText",
                 fontSize = 11.sp,

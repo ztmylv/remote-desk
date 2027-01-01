@@ -79,7 +79,7 @@ fun QuickSendSheet(
     var pinInput by remember(quickSend.requiresPinForDevice?.uniqueKey) { mutableStateOf("") }
 
     val onlineTargets = remember(uiState.unifiedDevices) {
-        uiState.unifiedDevices.filter { it.isCloudSynced && it.isOnline }
+        uiState.unifiedDevices.filter { it.supportsAgentFeatures && it.isOnline }
     }
 
     ModalBottomSheet(

@@ -3,10 +3,14 @@ package com.remotedesk.android.storage
 import android.content.Context
 import com.remotedesk.android.models.AccountSettings
 import com.remotedesk.android.models.DeviceProfile
+import com.remotedesk.android.models.DirectP2PCachedDevice
+import com.remotedesk.android.models.DirectP2PConfig
 import com.remotedesk.android.models.EasyTierConfig
+import com.remotedesk.android.models.NetworkMode
 import com.remotedesk.android.models.RemoteDeskException
 import com.remotedesk.android.models.ReplaySettingsPolicy
 import com.remotedesk.android.models.StreamOptions
+import com.remotedesk.android.network.PublicRelayCache
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -27,6 +31,10 @@ data class AppSettings(
     val hostModeEnabled: Boolean = false,
     val defaultStream: StreamOptions? = null,
     val account: AccountSettings? = null,
+    val networkMode: NetworkMode? = null,
+    val directP2P: DirectP2PConfig? = null,
+    val directP2PCachedDevices: List<DirectP2PCachedDevice>? = null,
+    val publicRelayCache: PublicRelayCache? = null,
     val localDeviceKey: String? = null,
     val localDeviceName: String? = null,
     val deviceAliases: Map<String, String>? = null,
@@ -39,12 +47,15 @@ data class AppSettings(
     val replayBufferEnabled: Boolean = ReplaySettingsPolicy.DEFAULT_ENABLED,
     val replayDurationSeconds: Int = ReplaySettingsPolicy.DEFAULT_DURATION_SECONDS,
     val replayMaxMemoryMb: Int = ReplaySettingsPolicy.DEFAULT_MAX_MEMORY_MB,
-)
+) {
+    fun getEffectiveNetworkMode(): NetworkMode = NetworkMode.resolveEffective(this)
+}
 
 class SettingsStore(
     val settingsFile: File,
+    private val keyDirectoryOverride: File? = null,
 ) {
-    constructor(context: Context) : this(getDefaultSettingsFile(context))
+    constructor(context: Context) : this(getDefaultSettingsFile(context), null)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -72,6 +83,10 @@ class SettingsStore(
         val hostModeEnabled: Boolean? = null,
         val defaultStream: StreamOptions? = null,
         val account: AccountSettings? = null,
+        val networkMode: NetworkMode? = null,
+        val directP2P: DirectP2PConfig? = null,
+        val directP2PCachedDevices: List<DirectP2PCachedDevice>? = null,
+        val publicRelayCache: PublicRelayCache? = null,
         val localDeviceKey: String? = null,
         val localDeviceName: String? = null,
         val deviceAliases: Map<String, String>? = null,
@@ -153,6 +168,8 @@ class SettingsStore(
             dict.takeIf { it.isNotEmpty() }
         }
 
+        val normalizedCachedDevices = normalizeCachedDevices(stored.directP2PCachedDevices)
+
         return AppSettings(
             devices = migratedDevices,
             sunshinePath = stored.sunshinePath,
@@ -164,6 +181,10 @@ class SettingsStore(
             hostModeEnabled = stored.hostModeEnabled ?: false,
             defaultStream = validatedDefaultStream,
             account = stored.account,
+            networkMode = stored.networkMode,
+            directP2P = stored.directP2P,
+            directP2PCachedDevices = normalizedCachedDevices,
+            publicRelayCache = stored.publicRelayCache,
             localDeviceKey = stored.localDeviceKey,
             localDeviceName = normalizedLocalName,
             deviceAliases = normalizedAliases,
@@ -185,7 +206,12 @@ class SettingsStore(
             EasyTierConfig.validate(settings.easyTier)
         }
 
+        val protectedDirectP2P = settings.directP2P?.ensureSecretProtected(keyDirectoryOverride = keyDirectoryOverride)
+        val normalizedCachedDevices = normalizeCachedDevices(settings.directP2PCachedDevices)
+
         val normalized = settings.copy(
+            directP2P = protectedDirectP2P,
+            directP2PCachedDevices = normalizedCachedDevices,
             replayDurationSeconds = ReplaySettingsPolicy.normalizeDurationSeconds(settings.replayDurationSeconds),
             replayMaxMemoryMb = ReplaySettingsPolicy.normalizeMaxMemoryMb(settings.replayMaxMemoryMb),
         )
@@ -213,6 +239,27 @@ class SettingsStore(
                 tempFile.delete()
             }
         }
+    }
+
+    private fun normalizeCachedDevices(
+        devices: List<DirectP2PCachedDevice>?,
+    ): List<DirectP2PCachedDevice>? {
+        if (devices.isNullOrEmpty()) return null
+        val byKey = LinkedHashMap<String, DirectP2PCachedDevice>()
+        for (item in devices) {
+            val key = item.deviceKey.trim()
+            if (key.isEmpty()) continue
+            val existing = byKey[key.lowercase()]
+            if (existing == null || item.lastSeenUtc >= existing.lastSeenUtc) {
+                byKey[key.lowercase()] = item.copy(deviceKey = key)
+            }
+        }
+        return byKey.values
+            .sortedWith(
+                compareByDescending<DirectP2PCachedDevice> { it.lastSeenUtc }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.deviceKey },
+            )
+            .takeIf { it.isNotEmpty() }
     }
 
     companion object {

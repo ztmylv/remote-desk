@@ -135,11 +135,12 @@ fun MainScreen(
     }
 
     LaunchedEffect(selectedTab) {
-        if ((selectedTab == MobileTab.DEVICES || selectedTab == MobileTab.NETWORK) &&
-            uiState.isLoggedIn &&
-            uiState.syncedDevices.isEmpty()
-        ) {
-            viewModel.performCloudCheckin(silent = true)
+        if (selectedTab == MobileTab.DEVICES || selectedTab == MobileTab.NETWORK) {
+            if (uiState.isDirectP2PMode && uiState.hasDirectP2PCredentials) {
+                viewModel.discoverDirectP2PPeersNow(silent = true)
+            } else if (uiState.isLoggedIn && uiState.syncedDevices.isEmpty()) {
+                viewModel.performCloudCheckin(silent = true)
+            }
         }
     }
 

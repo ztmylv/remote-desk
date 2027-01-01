@@ -2,6 +2,7 @@ package com.remotedesk.android.network
 
 import com.remotedesk.android.models.AccountMeshConfig
 import com.remotedesk.android.models.DeviceProfile
+import com.remotedesk.android.models.DirectP2PConfig
 import com.remotedesk.android.models.EasyTierConfig
 import com.remotedesk.android.models.EasyTierPeerHelpers
 import com.remotedesk.android.models.EasyTierRouteMode
@@ -77,6 +78,7 @@ data class EasyTierNoTunConfig(
         val normalizedPeers = mutableListOf<String>()
         val seenPeers = HashSet<String>()
         for (rawPeer in peerUrls) {
+            if (normalizedPeers.size >= EasyTierConfig.MAX_EFFECTIVE_PEER_URLS) break
             val trimmed = rawPeer.trim()
             if (trimmed.isEmpty()) continue
             val validPeer = EasyTierConfig.validatePeerUrl(trimmed)
@@ -234,6 +236,47 @@ object EasyTierNoTunConfigBuilder {
     const val DEFAULT_VIDEO_UDP_PORT = 47998
     const val DEFAULT_CONTROL_UDP_PORT = 47999
     const val DEFAULT_AUDIO_UDP_PORT = 48000
+    const val DISCOVERY_PROBE_PORT_BASE = 48100
+    const val MAX_DISCOVERY_PROBE_FORWARDS = 16
+
+    fun discoveryProbeForwards(
+        peerVirtualIps: List<String>,
+        agentPort: Int = DEFAULT_AGENT_PORT,
+        baseLocalPort: Int = DISCOVERY_PROBE_PORT_BASE,
+        bindHost: String = DEFAULT_BIND_HOST,
+    ): Pair<List<EasyTierPortForwardRule>, Map<String, Int>> {
+        if (agentPort !in 1..65535 || baseLocalPort !in 1024..60000) {
+            return emptyList<EasyTierPortForwardRule>() to emptyMap()
+        }
+        val rules = mutableListOf<EasyTierPortForwardRule>()
+        val portMap = LinkedHashMap<String, Int>()
+        val seen = HashSet<String>()
+        var slot = 0
+        for (rawIp in peerVirtualIps) {
+            if (slot >= MAX_DISCOVERY_PROBE_FORWARDS) break
+            val clean = EasyTierPeerHelpers.stripCidrSuffix(rawIp).trim()
+            if (clean.isEmpty() || !seen.add(clean.lowercase())) continue
+            val validatedHost = try {
+                DeviceProfile.validateHostAddress(clean)
+            } catch (_: Exception) {
+                continue
+            }
+            val localPort = baseLocalPort + slot
+            if (localPort > 65535) break
+            rules.add(
+                EasyTierPortForwardRule.forPort(
+                    localPort = localPort,
+                    targetVirtualIp = validatedHost,
+                    targetPort = agentPort,
+                    proto = EasyTierPortForwardProto.TCP,
+                    bindHost = bindHost,
+                ),
+            )
+            portMap[validatedHost] = localPort
+            slot++
+        }
+        return rules to portMap
+    }
 
     fun defaultPortForwards(
         targetVirtualIp: String,
@@ -367,5 +410,44 @@ object EasyTierNoTunConfigBuilder {
             latencyFirst = easyTierConfig.routeMode.usesLatencyFirst,
             disableP2p = easyTierConfig.routeMode.disablesP2p,
         )
+    }
+
+    fun build(
+        directP2P: DirectP2PConfig,
+        plaintextNetworkSecret: String,
+        cachedRemotePublicPeerUrls: Collection<String>? = null,
+        targetVirtualIp: String? = null,
+        extraPortForwards: List<EasyTierPortForwardRule> = emptyList(),
+        sunshinePort: Int = DEFAULT_SUNSHINE_PORT,
+        agentPort: Int = DEFAULT_AGENT_PORT,
+        hostname: String? = null,
+        instanceName: String = DEFAULT_INSTANCE_NAME,
+        enableEncryption: Boolean = true,
+    ): EasyTierNoTunConfig {
+        val easyTier = directP2P.toEasyTierConfig(
+            plaintextNetworkSecret = plaintextNetworkSecret,
+            cachedRemotePublicPeerUrls = cachedRemotePublicPeerUrls,
+        )
+        val base = build(
+            easyTierConfig = easyTier,
+            targetVirtualIp = targetVirtualIp,
+            sunshinePort = sunshinePort,
+            agentPort = agentPort,
+            hostname = hostname,
+            instanceName = instanceName,
+            enableEncryption = enableEncryption,
+        )
+        if (extraPortForwards.isEmpty()) return base
+        val merged = LinkedHashMap<String, EasyTierPortForwardRule>()
+        for (rule in base.portForwards) {
+            merged["${rule.proto.wireValue}:${rule.bindAddr.lowercase()}"] = rule
+        }
+        for (rule in extraPortForwards) {
+            val key = "${rule.proto.wireValue}:${rule.bindAddr.lowercase()}"
+            if (!merged.containsKey(key)) {
+                merged[key] = rule
+            }
+        }
+        return base.copy(portForwards = merged.values.toList()).validated()
     }
 }

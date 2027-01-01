@@ -24,12 +24,17 @@ import com.remotedesk.android.models.AgentClipboardSetRequestDto
 import com.remotedesk.android.models.AgentIpcConstants
 import com.remotedesk.android.models.AgentPeerInfoDto
 import com.remotedesk.android.models.DeviceProfile
+import com.remotedesk.android.models.DirectP2PCachedDevice
+import com.remotedesk.android.models.DirectP2PConfig
+import com.remotedesk.android.models.DirectP2PInviteUri
+import com.remotedesk.android.models.DirectP2PKeyDeriver
 import com.remotedesk.android.models.EasyTierConfig
 import com.remotedesk.android.models.EasyTierPeerHelpers
 import com.remotedesk.android.models.EasyTierPeerInfo
 import com.remotedesk.android.models.EasyTierRouteMode
 import com.remotedesk.android.models.HardwareMetricsSnapshot
 import com.remotedesk.android.models.LiteConsoleErrorCodes
+import com.remotedesk.android.models.NetworkMode
 import com.remotedesk.android.models.RemoteFileEntry
 import com.remotedesk.android.models.RemoteFileLocation
 import com.remotedesk.android.models.RemoteProcessInfo
@@ -43,9 +48,16 @@ import com.remotedesk.android.models.TerminalMessage
 import com.remotedesk.android.models.TerminalMessageTypes
 import com.remotedesk.android.models.ThumbnailResult
 import com.remotedesk.android.network.AgentPeerClient
+import com.remotedesk.android.network.DirectP2PDiscoveredDevice
+import com.remotedesk.android.network.DirectP2PPeerDiscovery
 import com.remotedesk.android.network.EasyTierFfiBridge
 import com.remotedesk.android.network.EasyTierNoTunConfig
 import com.remotedesk.android.network.EasyTierNoTunConfigBuilder
+import com.remotedesk.android.network.EasyTierPortForwardProto
+import com.remotedesk.android.network.EasyTierPortForwardRule
+import com.remotedesk.android.network.PublicRelayCache
+import com.remotedesk.android.network.PublicRelayCatalog
+import com.remotedesk.android.network.PublicRelayPeerEntry
 import com.remotedesk.android.network.SyncApiClient
 import com.remotedesk.android.network.TerminalSessionListener
 import com.remotedesk.android.network.TerminalWebSocketHandle
@@ -224,7 +236,10 @@ data class QuickSendUiState(
 data class UnifiedDeviceItem(
     val uniqueKey: String,
     val isCloudSynced: Boolean,
+    val isDirectP2P: Boolean = false,
+    val isPublicRelay: Boolean = false,
     val syncedDevice: SyncedDeviceInfo?,
+    val directP2PDevice: DirectP2PDiscoveredDevice? = null,
     val manualProfile: DeviceProfile?,
     val displayName: String,
     val primaryHost: String,
@@ -241,6 +256,9 @@ data class UnifiedDeviceItem(
     val deviceKey: String?,
     val hardwareMetrics: HardwareMetricsSnapshot? = null,
 ) {
+    val supportsAgentFeatures: Boolean
+        get() = isCloudSynced || isDirectP2P
+
     fun toDeviceProfile(overrideHost: String? = null): DeviceProfile {
         if (manualProfile != null && overrideHost == null) {
             return manualProfile
@@ -298,6 +316,7 @@ data class ActiveMobileSessionLaunch(
     val targetHost: String,
     val linkHint: String,
     val usingEasyTierTunnel: Boolean,
+    val isPublicRelay: Boolean = false,
     val targetVirtualIp: String?,
     val targetSunshinePort: Int,
     val targetAgentPort: Int,
@@ -374,9 +393,43 @@ data class MobileAppUiState(
     val localNetworkInfo: LocalNetworkInfo = LocalNetworkInfo(Build.MODEL ?: "Android", emptyList(), emptyList()),
     val localHostRenameInput: String = "",
     val localDeviceKey: String = "",
+    val directP2PDevices: List<DirectP2PDiscoveredDevice> = emptyList(),
+    val directP2PInviteUri: String? = null,
+    val directP2PInviteUriRevealed: Boolean = false,
+    val directP2PPasteUriInput: String = "",
+    val directP2PAdvancedLabelInput: String = "",
+    val directP2PAdvancedNetworkNameInput: String = "",
+    val directP2PAdvancedNetworkSecretInput: String = "",
+    val directP2PCustomPeerInput: String = "",
+    val isDiscoveringDirectP2P: Boolean = false,
+    val isRefreshingPublicRelays: Boolean = false,
+    val directP2PFeedback: String? = null,
+    val directP2PFeedbackIsError: Boolean = false,
+    val directP2PPublicRelayFeedback: String? = null,
     val liteConsole: LiteConsoleUiState = LiteConsoleUiState(),
     val quickSend: QuickSendUiState = QuickSendUiState(),
 ) {
+    val effectiveNetworkMode: NetworkMode
+        get() = settings.getEffectiveNetworkMode()
+
+    val isDirectP2PMode: Boolean
+        get() = effectiveNetworkMode == NetworkMode.DIRECT_P2P
+
+    val hasDirectP2PCredentials: Boolean
+        get() = settings.directP2P?.hasCredentials == true
+
+    val directP2PMaskedInviteUri: String
+        get() = DirectP2PInviteUri.maskForDisplay(directP2PInviteUri)
+
+    val activePublicRelayPeers: List<PublicRelayPeerEntry>
+        get() = PublicRelayCatalog.getActivePublicPeers(settings.publicRelayCache)
+
+    val onlineDirectP2PDeviceCount: Int
+        get() = directP2PDevices.count { it.isOnline }
+
+    val onlineManagedDeviceCount: Int
+        get() = if (isDirectP2PMode) onlineDirectP2PDeviceCount else onlineRemoteDeviceCount
+
     val isLoggedIn: Boolean
         get() {
             val acct = settings.account ?: return false
@@ -442,6 +495,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
     private var lastAgentProbeError: String? = null
     private var pollingJob: Job? = null
     private var easyTierRouteRefreshJob: Job? = null
+    private var directP2PDiscoveryJob: Job? = null
     private var syncMutationVersion: Long = 0L
 
     private data class CachedConsoleToken(val token: String, val expiresAtUtc: Long)
@@ -463,6 +517,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         pollingJob?.cancel()
         easyTierRouteRefreshJob?.cancel()
+        directP2PDiscoveryJob?.cancel()
         liteConsoleOpenJob?.cancel()
         liteConsolePollingJob?.cancel()
         liteConsoleTransferJob?.cancel()
@@ -515,6 +570,33 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         )
         val acct = loadedSettings.account
         val et = loadedSettings.easyTier ?: EasyTierConfig()
+        val p2p = loadedSettings.directP2P
+        val p2pSecret = p2p?.tryUnprotectNetworkSecret()
+        val p2pInviteUri = if (p2p != null && !p2pSecret.isNullOrEmpty()) {
+            try {
+                DirectP2PInviteUri.format(p2p, p2pSecret, includeCustomPeers = true)
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        val initialP2PDevices = if (!loadedSettings.directP2PCachedDevices.isNullOrEmpty()) {
+            DirectP2PPeerDiscovery.mergeDiscoveryResults(
+                onlineProbes = emptyList(),
+                existingCachedDevices = loadedSettings.directP2PCachedDevices,
+                deviceAliases = loadedSettings.deviceAliases,
+                localDeviceKey = loadedSettings.localDeviceKey,
+                usingPublicRelay = PublicRelayCatalog.usesPublicRelayPeers(p2p, loadedSettings.publicRelayCache),
+            ).devices
+        } else {
+            emptyList()
+        }
+        val effectiveRouteMode = if (loadedSettings.getEffectiveNetworkMode() == NetworkMode.DIRECT_P2P && p2p != null) {
+            p2p.routeMode
+        } else {
+            et.routeMode
+        }
 
         _uiState.update {
             it.copy(
@@ -537,7 +619,12 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                 manualEasyTierSecret = et.networkSecret,
                 manualEasyTierVirtualIpv4 = et.virtualIpv4.orEmpty(),
                 manualEasyTierAutoAssign = et.autoAssignIpv4,
-                easyTierRouteMode = et.routeMode,
+                easyTierRouteMode = effectiveRouteMode,
+                directP2PDevices = initialP2PDevices,
+                directP2PInviteUri = p2pInviteUri,
+                directP2PAdvancedLabelInput = p2p?.label.orEmpty(),
+                directP2PAdvancedNetworkNameInput = p2p?.networkName.orEmpty(),
+                directP2PAdvancedNetworkSecretInput = p2pSecret.orEmpty(),
             )
         }
 
@@ -551,7 +638,8 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         pollingJob = viewModelScope.launch {
             while (isActive) {
                 refreshAllRuntimeState(includeCloudSync = true)
-                delay(25_000L)
+                val intervalMs = if (_uiState.value.isDirectP2PMode) 15_000L else 25_000L
+                delay(intervalMs)
             }
         }
     }
@@ -560,11 +648,15 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         val netInfo = withContext(Dispatchers.IO) { queryLocalNetworkInfo() }
         _uiState.update { it.copy(localNetworkInfo = netInfo) }
         refreshCapabilities()
-        if (includeCloudSync && _uiState.value.isLoggedIn) {
+        val mode = _uiState.value.effectiveNetworkMode
+        if (includeCloudSync && mode == NetworkMode.CLOUD_SYNC && _uiState.value.isLoggedIn) {
             performCloudCheckin(silent = true)
         }
         ensureEasyTierStartedIfConfigured()
-        refreshEasyTierStatus()
+        refreshEasyTierStatusNow()
+        if (mode == NetworkMode.DIRECT_P2P && _uiState.value.hasDirectP2PCredentials) {
+            discoverDirectP2PPeersNow(silent = true)
+        }
         rebuildUnifiedDevices()
     }
 
@@ -716,7 +808,12 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setEasyTierRouteMode(mode: EasyTierRouteMode) {
         val state = _uiState.value
-        val previousMode = state.settings.easyTier?.routeMode ?: EasyTierRouteMode.AUTO_DIRECT
+        val isP2P = state.isDirectP2PMode
+        val previousMode = if (isP2P) {
+            state.settings.directP2P?.routeMode ?: EasyTierRouteMode.AUTO_DIRECT
+        } else {
+            state.settings.easyTier?.routeMode ?: EasyTierRouteMode.AUTO_DIRECT
+        }
         if (previousMode == mode) {
             if (state.easyTierRouteMode != mode) {
                 _uiState.update { it.copy(easyTierRouteMode = mode) }
@@ -726,7 +823,11 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
 
         val currentEt = state.settings.easyTier ?: EasyTierConfig()
         val updatedEt = currentEt.copy(routeMode = mode)
-        val updatedSettings = state.settings.copy(easyTier = updatedEt)
+        val updatedP2P = state.settings.directP2P?.copy(routeMode = mode)
+        val updatedSettings = state.settings.copy(
+            easyTier = updatedEt,
+            directP2P = updatedP2P ?: state.settings.directP2P,
+        )
         persistSettingsQuietly(updatedSettings)
         _uiState.update {
             it.copy(
@@ -742,30 +843,23 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         easyTierRouteRefreshJob = viewModelScope.launch {
             try {
                 val refreshedState = _uiState.value
-                val et = refreshedState.settings.easyTier
                 val rawTargetIp = activeTunnelTargetIp
-                    ?: refreshedState.remoteSyncedDevices.firstOrNull { it.isOnline && it.virtualIpv4.isNotEmpty() }?.virtualIpv4
+                    ?: if (refreshedState.isDirectP2PMode) {
+                        refreshedState.directP2PDevices.firstOrNull { it.isOnline && it.virtualIpv4.isNotEmpty() }?.virtualIpv4
+                    } else {
+                        refreshedState.remoteSyncedDevices.firstOrNull { it.isOnline && it.virtualIpv4.isNotEmpty() }?.virtualIpv4
+                    }
                 val targetIp = rawTargetIp?.let { EasyTierPeerHelpers.stripCidrSuffix(it).trim() }?.ifEmpty { null }
                 withContext(Dispatchers.IO) {
-                    val mesh = refreshedState.settings.account?.meshConfig
-                    if (mesh != null) {
-                        easyTierBridge.reconfigure(
-                            targetVirtualIp = targetIp,
-                            sunshinePort = activeTunnelSunshinePort,
-                            agentPort = activeTunnelAgentPort,
-                            meshConfig = mesh,
-                            assignedVirtualIp = refreshedState.settings.account?.assignedVirtualIpv4,
-                            hostname = refreshedState.localDisplayName,
-                            routeMode = mode,
-                        )
-                    } else if (et != null && et.networkName.isNotEmpty() && et.networkSecret.isNotEmpty()) {
-                        val noTunCfg = buildNoTunConfig(
-                            config = et,
-                            targetVirtualIp = targetIp,
-                            sunshinePort = activeTunnelSunshinePort,
-                            agentPort = activeTunnelAgentPort,
-                        )
-                        easyTierBridge.start(noTunCfg)
+                    val activeNoTun = buildActiveNoTunConfig(
+                        state = refreshedState,
+                        targetVirtualIp = targetIp,
+                        sunshinePort = activeTunnelSunshinePort,
+                        agentPort = activeTunnelAgentPort,
+                        routeModeOverride = mode,
+                    )
+                    if (activeNoTun != null) {
+                        easyTierBridge.start(activeNoTun)
                     } else if (easyTierBridge.currentConfig != null) {
                         easyTierBridge.reconfigure(
                             targetVirtualIp = targetIp,
@@ -790,7 +884,12 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                     val hasRemotePeer = _uiState.value.easyTierPeerRows.any {
                         !it.isSelf && it.peer.virtualIpv4.trim().isNotEmpty()
                     }
-                    if (hasRemotePeer) break
+                    if (hasRemotePeer) {
+                        if (_uiState.value.isDirectP2PMode) {
+                            discoverDirectP2PPeersNow(silent = true)
+                        }
+                        break
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -810,79 +909,138 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         val aliases = state.settings.deviceAliases
         val peers = state.easyTierPeerRows.map { it.peer }
         val list = mutableListOf<UnifiedDeviceItem>()
-        val cloudVirtualIps = HashSet<String>()
+        val managedVirtualIps = HashSet<String>()
+        val mode = state.effectiveNetworkMode
 
-        val sortedCloud = state.syncedDevices
-            .filter {
-                DeviceIdentityHelper.isControllableDevice(it) &&
-                    !it.deviceKey.equals(myKey, ignoreCase = true)
-            }
-            .sortedWith(
-                compareByDescending<SyncedDeviceInfo> { it.isOnline }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) {
-                        DeviceIdentityHelper.resolveSyncedDeviceDisplayName(
-                            device = it,
-                            aliases = aliases,
-                            localDeviceKey = myKey,
-                            configuredLocalName = state.settings.localDeviceName,
-                        )
-                    },
-            )
+        if (mode == NetworkMode.DIRECT_P2P) {
+            for (p2pDev in state.directP2PDevices) {
+                if (p2pDev.deviceKey.equals(myKey, ignoreCase = true)) continue
+                if (p2pDev.virtualIpv4.isNotEmpty()) {
+                    managedVirtualIps.add(p2pDev.virtualIpv4.lowercase())
+                }
+                val displayName = aliases?.entries
+                    ?.firstOrNull { it.key.equals(p2pDev.deviceKey, ignoreCase = true) }
+                    ?.value?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: p2pDev.displayName
 
-        for (synced in sortedCloud) {
-            if (synced.virtualIpv4.isNotEmpty()) {
-                cloudVirtualIps.add(synced.virtualIpv4.lowercase())
-            }
-            val displayName = DeviceIdentityHelper.resolveSyncedDeviceDisplayName(
-                device = synced,
-                aliases = aliases,
-                localDeviceKey = myKey,
-                configuredLocalName = state.settings.localDeviceName,
-            )
-            val osBadge = parseOsBadge(synced.osVersion)
-            val primaryHost = synced.virtualIpv4.ifEmpty { synced.lanIpv4 ?: synced.hostname }
-            val subtitleParts = mutableListOf<String>()
-            if (synced.virtualIpv4.isNotEmpty()) subtitleParts.add(synced.virtualIpv4)
-            val lan = synced.lanIpv4
-            if (!lan.isNullOrEmpty() && lan != synced.virtualIpv4) {
-                subtitleParts.add("LAN $lan")
-            }
-            val gpu = synced.gpuEncoder
-            if (!gpu.isNullOrEmpty()) {
-                subtitleParts.add(gpu)
-            }
-            val subtitle = if (subtitleParts.isEmpty()) synced.hostname else subtitleParts.joinToString(" · ")
+                val subtitleParts = mutableListOf<String>()
+                if (p2pDev.virtualIpv4.isNotEmpty()) subtitleParts.add(p2pDev.virtualIpv4)
+                if (p2pDev.isOnline && p2pDev.latencyMs != null) {
+                    subtitleParts.add(String.format("%.0f ms", p2pDev.latencyMs))
+                }
+                if (p2pDev.isOnline && p2pDev.protocol.isNotEmpty()) {
+                    subtitleParts.add(p2pDev.protocol.uppercase())
+                }
+                if (!p2pDev.isOnline && p2pDev.virtualIpv4.isNotEmpty()) {
+                    subtitleParts.add("离线缓存")
+                } else if (!p2pDev.isOnline) {
+                    subtitleParts.add("离线缓存 · 等待重连")
+                }
+                val subtitle = if (subtitleParts.isEmpty()) p2pDev.hostname else subtitleParts.joinToString(" · ")
 
-            val lockStatus = DeviceLockStatus.parse(synced.remoteControlState)
-            val isControlledByMe = synced.controlledByDeviceKey?.equals(myKey, ignoreCase = true) == true
-            val badge = resolveCloudDeviceBadge(synced, peers, lockStatus, isControlledByMe)
+                val badge = resolveDirectP2PDeviceBadge(p2pDev)
+                list.add(
+                    UnifiedDeviceItem(
+                        uniqueKey = "p2p:${p2pDev.deviceKey}",
+                        isCloudSynced = false,
+                        isDirectP2P = true,
+                        isPublicRelay = p2pDev.isPublicRelay,
+                        syncedDevice = p2pDev.toSyncedDeviceInfo(),
+                        directP2PDevice = p2pDev,
+                        manualProfile = null,
+                        displayName = displayName,
+                        primaryHost = p2pDev.virtualIpv4.ifEmpty { p2pDev.hostname },
+                        targetSubtitle = subtitle,
+                        osBadge = "P2P",
+                        isOnline = p2pDev.isOnline,
+                        linkBadgeText = badge.text,
+                        linkBadgeTone = badge.tone,
+                        isBusy = badge.isBusy,
+                        busyDetail = badge.busyDetail,
+                        streamOptions = StreamOptions.normalize(state.settings.defaultStream),
+                        streamAppName = DeviceProfile.DEFAULT_STREAM_APP_NAME,
+                        securityPinRequired = p2pDev.securityPinRequired,
+                        deviceKey = p2pDev.deviceKey,
+                        hardwareMetrics = null,
+                    ),
+                )
+            }
+        } else {
+            val sortedCloud = state.syncedDevices
+                .filter {
+                    DeviceIdentityHelper.isControllableDevice(it) &&
+                        !it.deviceKey.equals(myKey, ignoreCase = true)
+                }
+                .sortedWith(
+                    compareByDescending<SyncedDeviceInfo> { it.isOnline }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) {
+                            DeviceIdentityHelper.resolveSyncedDeviceDisplayName(
+                                device = it,
+                                aliases = aliases,
+                                localDeviceKey = myKey,
+                                configuredLocalName = state.settings.localDeviceName,
+                            )
+                        },
+                )
 
-            list.add(
-                UnifiedDeviceItem(
-                    uniqueKey = "cloud:${synced.id}",
-                    isCloudSynced = true,
-                    syncedDevice = synced,
-                    manualProfile = null,
-                    displayName = displayName,
-                    primaryHost = primaryHost,
-                    targetSubtitle = subtitle,
-                    osBadge = osBadge,
-                    isOnline = synced.isOnline,
-                    linkBadgeText = badge.text,
-                    linkBadgeTone = badge.tone,
-                    isBusy = badge.isBusy,
-                    busyDetail = badge.busyDetail,
-                    streamOptions = StreamOptions.normalize(state.settings.defaultStream),
-                    streamAppName = DeviceProfile.DEFAULT_STREAM_APP_NAME,
-                    securityPinRequired = synced.securityPinRequired,
-                    deviceKey = synced.deviceKey,
-                    hardwareMetrics = LiteConsolePolicy.sanitizeHardwareMetrics(synced.hardwareMetrics),
-                ),
-            )
+            for (synced in sortedCloud) {
+                if (synced.virtualIpv4.isNotEmpty()) {
+                    managedVirtualIps.add(synced.virtualIpv4.lowercase())
+                }
+                val displayName = DeviceIdentityHelper.resolveSyncedDeviceDisplayName(
+                    device = synced,
+                    aliases = aliases,
+                    localDeviceKey = myKey,
+                    configuredLocalName = state.settings.localDeviceName,
+                )
+                val osBadge = parseOsBadge(synced.osVersion)
+                val primaryHost = synced.virtualIpv4.ifEmpty { synced.lanIpv4 ?: synced.hostname }
+                val subtitleParts = mutableListOf<String>()
+                if (synced.virtualIpv4.isNotEmpty()) subtitleParts.add(synced.virtualIpv4)
+                val lan = synced.lanIpv4
+                if (!lan.isNullOrEmpty() && lan != synced.virtualIpv4) {
+                    subtitleParts.add("LAN $lan")
+                }
+                val gpu = synced.gpuEncoder
+                if (!gpu.isNullOrEmpty()) {
+                    subtitleParts.add(gpu)
+                }
+                val subtitle = if (subtitleParts.isEmpty()) synced.hostname else subtitleParts.joinToString(" · ")
+
+                val lockStatus = DeviceLockStatus.parse(synced.remoteControlState)
+                val isControlledByMe = synced.controlledByDeviceKey?.equals(myKey, ignoreCase = true) == true
+                val badge = resolveCloudDeviceBadge(synced, peers, lockStatus, isControlledByMe)
+
+                list.add(
+                    UnifiedDeviceItem(
+                        uniqueKey = "cloud:${synced.id}",
+                        isCloudSynced = true,
+                        isDirectP2P = false,
+                        isPublicRelay = false,
+                        syncedDevice = synced,
+                        directP2PDevice = null,
+                        manualProfile = null,
+                        displayName = displayName,
+                        primaryHost = primaryHost,
+                        targetSubtitle = subtitle,
+                        osBadge = osBadge,
+                        isOnline = synced.isOnline,
+                        linkBadgeText = badge.text,
+                        linkBadgeTone = badge.tone,
+                        isBusy = badge.isBusy,
+                        busyDetail = badge.busyDetail,
+                        streamOptions = StreamOptions.normalize(state.settings.defaultStream),
+                        streamAppName = DeviceProfile.DEFAULT_STREAM_APP_NAME,
+                        securityPinRequired = synced.securityPinRequired,
+                        deviceKey = synced.deviceKey,
+                        hardwareMetrics = LiteConsolePolicy.sanitizeHardwareMetrics(synced.hardwareMetrics),
+                    ),
+                )
+            }
         }
 
         for (profile in state.settings.devices) {
-            if (cloudVirtualIps.contains(profile.hostAddress.lowercase()) &&
+            if (managedVirtualIps.contains(profile.hostAddress.lowercase()) &&
                 profile.streamAppName.equals(DeviceProfile.DEFAULT_STREAM_APP_NAME, ignoreCase = true)
             ) {
                 continue
@@ -901,7 +1059,10 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                 UnifiedDeviceItem(
                     uniqueKey = "local:${profile.name}:${profile.hostAddress}",
                     isCloudSynced = false,
+                    isDirectP2P = false,
+                    isPublicRelay = false,
                     syncedDevice = null,
+                    directP2PDevice = null,
                     manualProfile = profile,
                     displayName = profile.name,
                     primaryHost = profile.hostAddress,
@@ -936,8 +1097,8 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun presentEditDeviceSheet(item: UnifiedDeviceItem) {
-        if (item.isCloudSynced || item.manualProfile == null) {
-            showBanner("云同步设备请使用「重命名」，地址由同步服务器自动维护。", RDBadgeTone.NEUTRAL)
+        if (item.supportsAgentFeatures || item.manualProfile == null) {
+            showBanner("自动发现设备请使用「重命名」，地址由组网自动维护。", RDBadgeTone.NEUTRAL)
             return
         }
         _uiState.update { it.copy(editingManualDevice = item.manualProfile, isPresentingDeviceSheet = true) }
@@ -1046,6 +1207,29 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                 } catch (e: Exception) {
                     showBanner("移除云端设备失败：${e.message ?: "未知错误"}", RDBadgeTone.DANGER)
                 }
+            } else if (item.isDirectP2P && item.deviceKey != null) {
+                val updatedCache = DirectP2PPeerDiscovery.removeCachedDevice(
+                    cachedDevices = state.settings.directP2PCachedDevices,
+                    deviceKey = item.deviceKey,
+                )
+                val aliases = state.settings.deviceAliases?.toMutableMap()?.apply {
+                    keys.filter { it.equals(item.deviceKey, ignoreCase = true) }.forEach { remove(it) }
+                }?.takeIf { it.isNotEmpty() }
+                val updatedSettings = state.settings.copy(
+                    directP2PCachedDevices = updatedCache.takeIf { it.isNotEmpty() },
+                    deviceAliases = aliases,
+                )
+                persistSettingsQuietly(updatedSettings)
+                _uiState.update { s ->
+                    s.copy(
+                        settings = updatedSettings,
+                        directP2PDevices = s.directP2PDevices.filterNot {
+                            it.deviceKey.equals(item.deviceKey, ignoreCase = true)
+                        },
+                    )
+                }
+                rebuildUnifiedDevices()
+                showBanner("已移除 P2P 缓存设备「${item.displayName}」。", RDBadgeTone.READY)
             } else if (item.manualProfile != null) {
                 val updatedDevices = state.settings.devices.filterNot { it == item.manualProfile }
                 val updatedSettings = state.settings.copy(devices = updatedDevices)
@@ -1092,6 +1276,37 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(
                         settings = updatedSettings,
                         syncedDevices = updatedList,
+                        renamingDeviceItem = null,
+                    )
+                }
+                rebuildUnifiedDevices()
+                showBanner("设备名称已更新为「$normalized」。", RDBadgeTone.READY)
+            } else if (dev.isDirectP2P && dev.deviceKey != null) {
+                val aliases = (state.settings.deviceAliases ?: emptyMap()).toMutableMap()
+                aliases.keys.filter { it.equals(dev.deviceKey, ignoreCase = true) }.forEach { aliases.remove(it) }
+                aliases[dev.deviceKey] = normalized
+                val updatedCache = state.settings.directP2PCachedDevices?.map {
+                    if (it.deviceKey.equals(dev.deviceKey, ignoreCase = true)) {
+                        it.copy(deviceName = normalized)
+                    } else {
+                        it
+                    }
+                }
+                val updatedSettings = state.settings.copy(
+                    deviceAliases = aliases,
+                    directP2PCachedDevices = updatedCache,
+                )
+                persistSettingsQuietly(updatedSettings)
+                _uiState.update { s ->
+                    s.copy(
+                        settings = updatedSettings,
+                        directP2PDevices = s.directP2PDevices.map {
+                            if (it.deviceKey.equals(dev.deviceKey, ignoreCase = true)) {
+                                it.copy(displayName = normalized)
+                            } else {
+                                it
+                            }
+                        },
                         renamingDeviceItem = null,
                     )
                 }
@@ -1213,6 +1428,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         val targetHost: String,
         val linkHint: String,
         val usingEasyTierTunnel: Boolean,
+        val isPublicRelay: Boolean = false,
         val targetVirtualIp: String?,
         val sunshinePort: Int,
         val agentPort: Int,
@@ -1220,12 +1436,42 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
     )
 
     private fun hasEasyTierNetworkCredentials(state: MobileAppUiState): Boolean {
+        if (state.isDirectP2PMode) {
+            val p2p = state.settings.directP2P
+            if (p2p != null && p2p.hasCredentials && !p2p.tryUnprotectNetworkSecret().isNullOrEmpty()) {
+                return true
+            }
+        }
         val mesh = state.settings.account?.meshConfig
         if (mesh != null && mesh.networkName.trim().isNotEmpty() && mesh.networkSecret.trim().isNotEmpty()) {
             return true
         }
         val et = state.settings.easyTier
         return et != null && et.networkName.trim().isNotEmpty() && et.networkSecret.trim().isNotEmpty()
+    }
+
+    private fun resolveDirectP2PAgentAuthKey(state: MobileAppUiState): String {
+        val p2p = state.settings.directP2P ?: return ""
+        val secret = p2p.tryUnprotectNetworkSecret() ?: return ""
+        return try {
+            DirectP2PKeyDeriver.deriveAgentAuthKey(p2p.networkName, secret)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun resolveAgentAuthKeyForDevice(state: MobileAppUiState, dev: UnifiedDeviceItem?): String {
+        if (dev?.isDirectP2P == true) {
+            return resolveDirectP2PAgentAuthKey(state)
+        }
+        if (dev?.isCloudSynced == true) {
+            return state.settings.account?.meshConfig?.agentAuthKey?.trim().orEmpty()
+        }
+        return if (state.isDirectP2PMode) {
+            resolveDirectP2PAgentAuthKey(state)
+        } else {
+            state.settings.account?.meshConfig?.agentAuthKey?.trim().orEmpty()
+        }
     }
 
     private fun isLikelyLocalTunnelUnreachableError(error: String?): Boolean {
@@ -1342,6 +1588,41 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     private suspend fun resolveRouteForDevice(dev: UnifiedDeviceItem): ResolvedRoute? {
         val state = _uiState.value
+        val p2pDev = dev.directP2PDevice
+        if (dev.isDirectP2P && p2pDev != null) {
+            val agentPort = if (p2pDev.agentPort > 0) p2pDev.agentPort else AgentIpcConstants.DEFAULT_AGENT_PORT
+            val sunshinePort = if (p2pDev.sunshinePort > 0) p2pDev.sunshinePort else 47989
+            val virtualIp = EasyTierPeerHelpers.stripCidrSuffix(p2pDev.virtualIpv4).trim()
+            if (virtualIp.isEmpty()) {
+                lastRouteFailureReason = "「${dev.displayName}」当前离线且缺少历史虚拟 IP，请等待对方重新上线。"
+                return null
+            }
+            val authKey = resolveDirectP2PAgentAuthKey(state)
+            if (authKey.isEmpty()) {
+                lastRouteFailureReason = "免服务器 P2P 密钥不可用，请重新导入或创建组网口令。"
+                return null
+            }
+            val linkHint = when {
+                p2pDev.isPublicRelay -> "公共中继 · 带宽受限"
+                p2pDev.connectionType == EasyTierPeerHelpers.CONNECTION_TYPE_P2P -> "EasyTier P2P"
+                DirectP2PPeerDiscovery.isRelayConnection(p2pDev.connectionType) -> "EasyTier 中继"
+                else -> "EasyTier P2P 隧道"
+            }
+            _uiState.update { it.copy(connectingStatusMessage = "正在建立 P2P no-tun 隧道 ($virtualIp)…") }
+            val (tunnelRoute, failureReason) = probeTunnelAgentWithRecovery(
+                targetVirtualIp = virtualIp,
+                sunshinePort = sunshinePort,
+                agentPort = agentPort,
+                agentAuthKey = authKey,
+                linkHint = linkHint,
+            )
+            if (tunnelRoute != null) {
+                return tunnelRoute.copy(isPublicRelay = p2pDev.isPublicRelay)
+            }
+            lastRouteFailureReason = failureReason ?: "无法连接 P2P 设备「${dev.displayName}」($virtualIp)。"
+            return null
+        }
+
         val synced = dev.syncedDevice
         val acct = state.settings.account
         val mesh = acct?.meshConfig
@@ -1439,7 +1720,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         val isMeshIpTarget = isMeshPeerIp || ((state.easyTierRunning || hasEasyTierNetworkCredentials(state)) && isPrivateMeshIp(host))
         if (isMeshIpTarget) {
             _uiState.update { it.copy(connectingStatusMessage = "正在通过 EasyTier no-tun 转发至 $host…") }
-            val authKey = state.settings.account?.meshConfig?.agentAuthKey?.trim().orEmpty()
+            val authKey = resolveAgentAuthKeyForDevice(state, dev)
             if (authKey.isNotEmpty()) {
                 val (tunnelRoute, failureReason) = probeTunnelAgentWithRecovery(
                     targetVirtualIp = host,
@@ -1528,6 +1809,8 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                 val synced = dev.syncedDevice
                 val acct = latestState.settings.account
                 val mesh = acct?.meshConfig
+                val resolvedAuthKey = resolveAgentAuthKeyForDevice(latestState, dev)
+
                 if (dev.isCloudSynced && synced != null && acct != null && mesh != null) {
                     if (mesh.agentAuthKey.isNotEmpty()) {
                         peerContext = AgentPeerSessionContext(route.agentPort, mesh.agentAuthKey)
@@ -1547,8 +1830,21 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                             }
                         },
                     )
+                } else if (dev.isDirectP2P && resolvedAuthKey.isNotEmpty()) {
+                    peerContext = AgentPeerSessionContext(route.agentPort, resolvedAuthKey)
+                    lockContext = RemoteSessionLockContext(
+                        localDeviceKey = latestState.localDeviceKey,
+                        localDeviceName = latestState.localDisplayName,
+                        targetDeviceKey = dev.deviceKey,
+                        syncServerUrl = null,
+                        syncSessionToken = null,
+                        syncServerCertThumbprint = null,
+                        onSyncedDevicesUpdated = null,
+                    )
+                }
 
-                    if (peerContext != null) {
+                if (dev.supportsAgentFeatures && peerContext != null) {
+                    run {
                         _uiState.update { it.copy(connectingStatusMessage = "正在核验设备配对状态…") }
                         val gsClient = makeGameStreamClient()
                         var infoError: Exception? = null
@@ -1617,7 +1913,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 var profile = dev.toDeviceProfile(overrideHost = route.targetHost)
-                if (dev.isCloudSynced) {
+                if (dev.supportsAgentFeatures) {
                     profile = try {
                         DeviceProfile.create(
                             name = dev.displayName,
@@ -1639,6 +1935,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                             targetHost = route.targetHost,
                             linkHint = route.linkHint,
                             usingEasyTierTunnel = route.usingEasyTierTunnel,
+                            isPublicRelay = route.isPublicRelay || dev.isPublicRelay,
                             targetVirtualIp = route.targetVirtualIp,
                             targetSunshinePort = route.sunshinePort,
                             targetAgentPort = route.agentPort,
@@ -1671,15 +1968,18 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                 val host = route?.targetHost ?: dev.primaryHost
                 val state = _uiState.value
                 val synced = dev.syncedDevice
-                val mesh = state.settings.account?.meshConfig
-                if (dev.isCloudSynced && synced != null && mesh != null && mesh.agentAuthKey.isNotEmpty()) {
-                    val port = route?.agentPort ?: if (synced.agentPort > 0) synced.agentPort else AgentIpcConstants.DEFAULT_AGENT_PORT
+                val autoPairAuthKey = resolveAgentAuthKeyForDevice(state, dev)
+                if (dev.supportsAgentFeatures && autoPairAuthKey.isNotEmpty()) {
+                    val port = route?.agentPort
+                        ?: synced?.agentPort?.takeIf { it > 0 }
+                        ?: dev.directP2PDevice?.agentPort?.takeIf { it > 0 }
+                        ?: AgentIpcConstants.DEFAULT_AGENT_PORT
                     val result = withContext(Dispatchers.IO) {
                         autoPairOrchestrator.nativeAutoPair(
                             gsClient = gsClient,
                             targetHost = host,
                             agentPort = port,
-                            agentAuthKey = mesh.agentAuthKey,
+                            agentAuthKey = autoPairAuthKey,
                             clientName = state.localDisplayName,
                             securityPin = state.connectSecurityPinInput.ifEmpty { null },
                         )
@@ -1814,6 +2114,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                 val updatedSettings = state.settings.copy(
                     account = updatedAccount,
                     easyTier = updatedEasyTier,
+                    networkMode = NetworkMode.CLOUD_SYNC,
                 )
                 settingsStore.save(updatedSettings)
 
@@ -2103,6 +2404,12 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         val state = _uiState.value
         if (!easyTierBridge.isAvailable || state.easyTierRunning) return
         if (state.isConnectingOrPairing || state.liteConsole.isConnecting) return
+        if (state.isDirectP2PMode) {
+            val p2p = state.settings.directP2P ?: return
+            if (!p2p.enabled || !p2p.hasCredentials || !p2p.autoStartWithApp) return
+            startEasyTierInternal(silent = true)
+            return
+        }
         val et = state.settings.easyTier ?: return
         if (!et.enabled || et.networkName.isEmpty() || et.networkSecret.isEmpty()) return
         startEasyTierInternal(silent = true)
@@ -2128,24 +2435,32 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
             if (silent && (state.isConnectingOrPairing || state.liteConsole.isConnecting)) {
                 return@withLock false
             }
-            val config = state.settings.easyTier
-            if (config == null || config.networkName.isEmpty() || config.networkSecret.isEmpty()) {
-                if (!silent) {
-                    showBanner("请先登录同步账号或展开填写手动组网参数。", RDBadgeTone.WARNING)
-                }
-                return@withLock false
-            }
 
             try {
                 val rawTargetIp = activeTunnelTargetIp
-                    ?: state.remoteSyncedDevices.firstOrNull { it.isOnline && it.virtualIpv4.isNotEmpty() }?.virtualIpv4
+                    ?: if (state.isDirectP2PMode) {
+                        state.directP2PDevices.firstOrNull { it.isOnline && it.virtualIpv4.isNotEmpty() }?.virtualIpv4
+                    } else {
+                        state.remoteSyncedDevices.firstOrNull { it.isOnline && it.virtualIpv4.isNotEmpty() }?.virtualIpv4
+                    }
                 val targetIp = rawTargetIp?.let { EasyTierPeerHelpers.stripCidrSuffix(it).trim() }?.ifEmpty { null }
-                val noTunCfg = buildNoTunConfig(
-                    config = config,
+                val noTunCfg = buildActiveNoTunConfig(
+                    state = state,
                     targetVirtualIp = targetIp,
                     sunshinePort = activeTunnelSunshinePort,
                     agentPort = activeTunnelAgentPort,
                 )
+                if (noTunCfg == null) {
+                    if (!silent) {
+                        val hint = if (state.isDirectP2PMode) {
+                            "请先创建或导入免服务器 P2P 组网口令。"
+                        } else {
+                            "请先登录同步账号或展开填写手动组网参数。"
+                        }
+                        showBanner(hint, RDBadgeTone.WARNING)
+                    }
+                    return@withLock false
+                }
                 withContext(Dispatchers.IO) {
                     if (!easyTierBridge.isRunning || easyTierBridge.currentConfig != noTunCfg) {
                         easyTierBridge.start(noTunCfg)
@@ -2170,6 +2485,9 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         if (started) {
             delay(350L)
             refreshEasyTierStatusNow()
+            if (_uiState.value.isDirectP2PMode) {
+                discoverDirectP2PPeersNow(silent = true)
+            }
             if (!silent) {
                 showBanner("EasyTier no-tun 虚拟组网已启动。", RDBadgeTone.READY)
             }
@@ -2290,19 +2608,30 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         var didReconfigure = false
         val configError: String? = easyTierMutex.withLock {
             val state = _uiState.value
-            val validMesh = state.settings.account?.meshConfig?.takeIf {
-                it.networkName.trim().isNotEmpty() && it.networkSecret.trim().isNotEmpty()
-            }
-            val validManualConfig = state.settings.easyTier?.takeIf {
-                it.networkName.trim().isNotEmpty() && it.networkSecret.trim().isNotEmpty()
+            val desiredNoTun = buildActiveNoTunConfig(
+                state = state,
+                targetVirtualIp = cleanTargetIp,
+                sunshinePort = sunshinePort,
+                agentPort = agentPort,
+            )
+            if (desiredNoTun == null) {
+                return@withLock if (state.isDirectP2PMode) {
+                    "尚未配置免服务器 P2P 组网参数，请先创建或导入组网口令。"
+                } else {
+                    "尚未配置 EasyTier 组网参数，请先登录同步账号或手动填写组网信息。"
+                }
             }
 
-            if (validMesh == null && validManualConfig == null) {
-                return@withLock "尚未配置 EasyTier 组网参数，请先登录同步账号或手动填写组网信息。"
+            val routeMode = if (state.isDirectP2PMode) {
+                state.settings.directP2P?.routeMode ?: state.easyTierRouteMode
+            } else {
+                state.settings.easyTier?.routeMode ?: state.easyTierRouteMode
             }
-
-            val routeMode = state.settings.easyTier?.routeMode ?: state.easyTierRouteMode
             val activeCfg = easyTierBridge.currentConfig
+            val networkIdentityMismatch = activeCfg != null && (
+                activeCfg.networkName != desiredNoTun.networkName ||
+                    activeCfg.networkSecret != desiredNoTun.networkSecret
+                )
             val routeModeMismatch = activeCfg != null && (
                 activeCfg.latencyFirst != routeMode.usesLatencyFirst ||
                     activeCfg.disableP2p != routeMode.disablesP2p
@@ -2314,6 +2643,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
             val needsReconfigure = forceRestart ||
                 !state.easyTierRunning ||
                 !bridgeHasForward ||
+                networkIdentityMismatch ||
                 routeModeMismatch ||
                 !activeTunnelTargetIp.equals(cleanTargetIp, ignoreCase = true) ||
                 activeTunnelSunshinePort != sunshinePort ||
@@ -2322,26 +2652,7 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
             if (needsReconfigure) {
                 try {
                     withContext(Dispatchers.IO) {
-                        if (validMesh != null) {
-                            easyTierBridge.reconfigure(
-                                targetVirtualIp = cleanTargetIp,
-                                sunshinePort = sunshinePort,
-                                agentPort = agentPort,
-                                meshConfig = validMesh,
-                                assignedVirtualIp = state.settings.account?.assignedVirtualIpv4,
-                                hostname = state.localDisplayName,
-                                routeMode = routeMode,
-                                forceRestart = forceRestart,
-                            )
-                        } else if (validManualConfig != null) {
-                            val noTunCfg = buildNoTunConfig(
-                                config = validManualConfig,
-                                targetVirtualIp = cleanTargetIp,
-                                sunshinePort = sunshinePort,
-                                agentPort = agentPort,
-                            )
-                            easyTierBridge.start(noTunCfg)
-                        }
+                        easyTierBridge.start(desiredNoTun)
                     }
                     activeTunnelTargetIp = cleanTargetIp
                     activeTunnelSunshinePort = sunshinePort
@@ -2402,6 +2713,61 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
             "EasyTier 尚未分配本机虚拟 IP（DHCP 初始化中，已发现 $lastPeerCount 个节点），请等待数秒后重试连接。"
         }
         return false to reason
+    }
+
+    private fun buildActiveNoTunConfig(
+        state: MobileAppUiState,
+        targetVirtualIp: String?,
+        extraPortForwards: List<EasyTierPortForwardRule> = emptyList(),
+        sunshinePort: Int = EasyTierNoTunConfigBuilder.DEFAULT_SUNSHINE_PORT,
+        agentPort: Int = EasyTierNoTunConfigBuilder.DEFAULT_AGENT_PORT,
+        routeModeOverride: EasyTierRouteMode? = null,
+    ): EasyTierNoTunConfig? {
+        if (state.isDirectP2PMode) {
+            val p2p = state.settings.directP2P ?: return null
+            val secret = p2p.tryUnprotectNetworkSecret() ?: return null
+            val effectiveP2P = if (routeModeOverride != null) p2p.copy(routeMode = routeModeOverride) else p2p
+            val cachedRemoteUrls = state.settings.publicRelayCache?.peers
+                ?.filter { it.enabledByDefault }
+                ?.map { it.url }
+            return EasyTierNoTunConfigBuilder.build(
+                directP2P = effectiveP2P,
+                plaintextNetworkSecret = secret,
+                cachedRemotePublicPeerUrls = cachedRemoteUrls,
+                targetVirtualIp = targetVirtualIp,
+                extraPortForwards = extraPortForwards,
+                sunshinePort = sunshinePort,
+                agentPort = agentPort,
+                hostname = state.localDisplayName,
+            )
+        }
+
+        val mesh = state.settings.account?.meshConfig?.takeIf {
+            it.networkName.trim().isNotEmpty() && it.networkSecret.trim().isNotEmpty()
+        }
+        if (mesh != null && state.effectiveNetworkMode == NetworkMode.CLOUD_SYNC) {
+            val mode = routeModeOverride ?: state.settings.easyTier?.routeMode ?: state.easyTierRouteMode
+            return EasyTierNoTunConfigBuilder.build(
+                meshConfig = mesh,
+                assignedVirtualIp = state.settings.account.assignedVirtualIpv4,
+                targetVirtualIp = targetVirtualIp,
+                sunshinePort = sunshinePort,
+                agentPort = agentPort,
+                hostname = state.localDisplayName,
+                routeMode = mode,
+            )
+        }
+
+        val et = state.settings.easyTier?.takeIf {
+            it.networkName.trim().isNotEmpty() && it.networkSecret.trim().isNotEmpty()
+        } ?: return null
+        val effectiveEt = if (routeModeOverride != null) et.copy(routeMode = routeModeOverride) else et
+        return buildNoTunConfig(
+            config = effectiveEt,
+            targetVirtualIp = targetVirtualIp,
+            sunshinePort = sunshinePort,
+            agentPort = agentPort,
+        )
     }
 
     private fun buildNoTunConfig(
@@ -2522,9 +2888,9 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openLiteConsole(device: UnifiedDeviceItem) {
-        val authKey = _uiState.value.settings.account?.meshConfig?.agentAuthKey?.trim().orEmpty()
-        if (!device.isCloudSynced || authKey.isEmpty()) {
-            showBanner("轻控制台需要已登录同步账号并连接云同步设备。", RDBadgeTone.WARNING)
+        val authKey = resolveAgentAuthKeyForDevice(_uiState.value, device)
+        if (!device.supportsAgentFeatures || authKey.isEmpty()) {
+            showBanner("轻控制台需要已登录云同步或已连接免服务器 P2P 组网。", RDBadgeTone.WARNING)
             return
         }
 
@@ -3529,10 +3895,10 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun sendSharedPayloadToDevice(device: UnifiedDeviceItem, securityPin: String? = null) {
         val state = _uiState.value
         val payload = state.quickSend.payload ?: return
-        val authKey = state.settings.account?.meshConfig?.agentAuthKey?.trim().orEmpty()
-        if (!device.isCloudSynced || authKey.isEmpty()) {
+        val authKey = resolveAgentAuthKeyForDevice(state, device)
+        if (!device.supportsAgentFeatures || authKey.isEmpty()) {
             _uiState.update { s ->
-                s.copy(quickSend = s.quickSend.copy(errorMessage = "请先登录同步账号，再向在线云端电脑快传。"))
+                s.copy(quickSend = s.quickSend.copy(errorMessage = "请先登录云同步或加入免服务器 P2P 组网，再向在线电脑快传。"))
             }
             return
         }
@@ -3742,6 +4108,672 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    // MARK: - DirectP2P Serverless Mesh & Discovery
+
+    fun setDirectP2PInviteUriRevealed(revealed: Boolean) {
+        _uiState.update { it.copy(directP2PInviteUriRevealed = revealed) }
+    }
+
+    fun setDirectP2PPasteUriInput(value: String) {
+        _uiState.update { it.copy(directP2PPasteUriInput = value) }
+    }
+
+    fun setDirectP2PAdvancedLabelInput(value: String) {
+        _uiState.update { it.copy(directP2PAdvancedLabelInput = value) }
+    }
+
+    fun setDirectP2PAdvancedNetworkNameInput(value: String) {
+        _uiState.update { it.copy(directP2PAdvancedNetworkNameInput = value) }
+    }
+
+    fun setDirectP2PAdvancedNetworkSecretInput(value: String) {
+        _uiState.update { it.copy(directP2PAdvancedNetworkSecretInput = value) }
+    }
+
+    fun setDirectP2PCustomPeerInput(value: String) {
+        _uiState.update { it.copy(directP2PCustomPeerInput = value) }
+    }
+
+    fun switchNetworkMode(targetMode: NetworkMode) {
+        val state = _uiState.value
+        val currentMode = state.effectiveNetworkMode
+        if (currentMode == targetMode && state.settings.networkMode == targetMode) {
+            return
+        }
+
+        viewModelScope.launch {
+            directP2PDiscoveryJob?.cancel()
+            easyTierRouteRefreshJob?.cancel()
+
+            val latest = _uiState.value
+            val nextRouteMode = when (targetMode) {
+                NetworkMode.DIRECT_P2P -> latest.settings.directP2P?.routeMode ?: latest.easyTierRouteMode
+                else -> latest.settings.easyTier?.routeMode ?: latest.easyTierRouteMode
+            }
+            val updatedSettings = latest.settings.copy(networkMode = targetMode)
+            persistSettingsQuietly(updatedSettings)
+
+            val initialP2P = if (targetMode == NetworkMode.DIRECT_P2P &&
+                latest.directP2PDevices.isEmpty() &&
+                !updatedSettings.directP2PCachedDevices.isNullOrEmpty()
+            ) {
+                DirectP2PPeerDiscovery.mergeDiscoveryResults(
+                    onlineProbes = emptyList(),
+                    existingCachedDevices = updatedSettings.directP2PCachedDevices,
+                    deviceAliases = updatedSettings.deviceAliases,
+                    localDeviceKey = latest.localDeviceKey,
+                    usingPublicRelay = PublicRelayCatalog.usesPublicRelayPeers(
+                        updatedSettings.directP2P,
+                        updatedSettings.publicRelayCache,
+                    ),
+                ).devices
+            } else {
+                latest.directP2PDevices
+            }
+
+            _uiState.update {
+                it.copy(
+                    settings = updatedSettings,
+                    easyTierRouteMode = nextRouteMode,
+                    directP2PDevices = initialP2P,
+                    directP2PFeedback = null,
+                    directP2PFeedbackIsError = false,
+                )
+            }
+
+            // Stop active tunnel cleanly before switching to the other mode's mesh.
+            easyTierMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    try {
+                        easyTierBridge.stop()
+                    } catch (_: Exception) {
+                    }
+                }
+                activeTunnelTargetIp = null
+                _uiState.update {
+                    it.copy(
+                        easyTierRunning = false,
+                        easyTierPeerRows = emptyList(),
+                        easyTierVirtualIpv4 = null,
+                    )
+                }
+            }
+
+            rebuildUnifiedDevices()
+            startBackgroundLoop()
+
+            when (targetMode) {
+                NetworkMode.DIRECT_P2P -> {
+                    if (updatedSettings.directP2P?.hasCredentials == true) {
+                        startEasyTierInternal(silent = true)
+                    }
+                    showBanner("已切换至免服务器 P2P 组网模式（原有云同步与局域网配置均已保留）。", RDBadgeTone.READY)
+                }
+                NetworkMode.CLOUD_SYNC -> {
+                    if (_uiState.value.isLoggedIn) {
+                        performCloudCheckin(silent = true)
+                    }
+                    ensureEasyTierStartedIfConfigured()
+                    showBanner("已切换至自建云同步账号模式（免服务器 P2P 配置已保留）。", RDBadgeTone.ACCENT)
+                }
+                NetworkMode.MANUAL -> {
+                    ensureEasyTierStartedIfConfigured()
+                    showBanner("已切换至手动 / 局域网模式。", RDBadgeTone.NEUTRAL)
+                }
+            }
+        }
+    }
+
+    fun createDirectP2PMesh(label: String? = null) {
+        viewModelScope.launch {
+            try {
+                val state = _uiState.value
+                val effectiveLabel = (label ?: state.directP2PAdvancedLabelInput).trim().ifEmpty { "我的私密 P2P 组网" }
+                val existingPeers = state.settings.directP2P?.peerUrls
+                val generated = DirectP2PInviteUri.generate(
+                    label = effectiveLabel,
+                    peerUrls = existingPeers,
+                )
+                val config = DirectP2PConfig.createProtected(
+                    networkName = generated.networkName,
+                    plaintextNetworkSecret = generated.networkSecret,
+                    label = generated.label,
+                    peerUrls = generated.peerUrls.takeIf { it.isNotEmpty() },
+                    useBuiltinPublicPeers = state.settings.directP2P?.useBuiltinPublicPeers ?: true,
+                    routeMode = state.easyTierRouteMode,
+                    enabled = true,
+                    autoStartWithApp = true,
+                )
+                val inviteUri = DirectP2PInviteUri.format(config, generated.networkSecret, includeCustomPeers = true)
+                val updatedSettings = state.settings.copy(
+                    networkMode = NetworkMode.DIRECT_P2P,
+                    directP2P = config,
+                )
+                settingsStore.save(updatedSettings)
+                _uiState.update {
+                    it.copy(
+                        settings = updatedSettings,
+                        directP2PInviteUri = inviteUri,
+                        directP2PInviteUriRevealed = false,
+                        directP2PAdvancedLabelInput = config.label.orEmpty(),
+                        directP2PAdvancedNetworkNameInput = config.networkName,
+                        directP2PAdvancedNetworkSecretInput = generated.networkSecret,
+                        directP2PFeedback = "已创建高熵私密 P2P 组网，可复制口令或展示二维码给本人其他设备导入。",
+                        directP2PFeedbackIsError = false,
+                    )
+                }
+                restartEasyTierForDirectP2P()
+                showBanner("已创建免服务器 P2P 组网。", RDBadgeTone.READY)
+            } catch (e: Exception) {
+                val msg = e.message ?: "创建 P2P 组网失败。"
+                _uiState.update { it.copy(directP2PFeedback = msg, directP2PFeedbackIsError = true) }
+                showBanner(msg, RDBadgeTone.DANGER)
+            }
+        }
+    }
+
+    fun importDirectP2PInviteUri(rawUri: String): String? {
+        val parsed = DirectP2PInviteUri.tryParse(rawUri)
+        if (!parsed.ok || parsed.payload == null) {
+            val err = parsed.error ?: "组网口令无效。"
+            _uiState.update { it.copy(directP2PFeedback = err, directP2PFeedbackIsError = true) }
+            return err
+        }
+        val payload = parsed.payload
+        return try {
+            val state = _uiState.value
+            val useBuiltin = state.settings.directP2P?.useBuiltinPublicPeers ?: true
+            val config = DirectP2PConfig.createProtected(
+                networkName = payload.networkName,
+                plaintextNetworkSecret = payload.networkSecret,
+                label = payload.label,
+                peerUrls = payload.peerUrls.takeIf { it.isNotEmpty() },
+                useBuiltinPublicPeers = useBuiltin || payload.peerUrls.isEmpty(),
+                routeMode = state.settings.directP2P?.routeMode ?: state.easyTierRouteMode,
+                enabled = true,
+                autoStartWithApp = true,
+            )
+            val formattedUri = DirectP2PInviteUri.format(config, payload.networkSecret, includeCustomPeers = true)
+            val updatedSettings = state.settings.copy(
+                networkMode = NetworkMode.DIRECT_P2P,
+                directP2P = config,
+            )
+            settingsStore.save(updatedSettings)
+            _uiState.update {
+                it.copy(
+                    settings = updatedSettings,
+                    directP2PInviteUri = formattedUri,
+                    directP2PInviteUriRevealed = false,
+                    directP2PPasteUriInput = "",
+                    directP2PAdvancedLabelInput = config.label.orEmpty(),
+                    directP2PAdvancedNetworkNameInput = config.networkName,
+                    directP2PAdvancedNetworkSecretInput = payload.networkSecret,
+                    directP2PFeedback = "已成功导入 P2P 组网「${config.label ?: config.networkName}」，正在加入虚拟内网并探测设备…",
+                    directP2PFeedbackIsError = false,
+                )
+            }
+            viewModelScope.launch {
+                restartEasyTierForDirectP2P()
+            }
+            showBanner("已导入 P2P 组网口令并切换至免服务器模式。", RDBadgeTone.READY)
+            null
+        } catch (e: Exception) {
+            val err = e.message ?: "导入 P2P 组网失败。"
+            _uiState.update { it.copy(directP2PFeedback = err, directP2PFeedbackIsError = true) }
+            err
+        }
+    }
+
+    fun resetDirectP2PKeyRotation() {
+        viewModelScope.launch {
+            try {
+                val state = _uiState.value
+                val existing = state.settings.directP2P
+                val generated = DirectP2PInviteUri.generate(
+                    label = existing?.label ?: "我的私密 P2P 组网",
+                    peerUrls = existing?.peerUrls,
+                )
+                val config = DirectP2PConfig.createProtected(
+                    networkName = generated.networkName,
+                    plaintextNetworkSecret = generated.networkSecret,
+                    label = generated.label,
+                    peerUrls = generated.peerUrls.takeIf { it.isNotEmpty() },
+                    useBuiltinPublicPeers = existing?.useBuiltinPublicPeers ?: true,
+                    routeMode = existing?.routeMode ?: state.easyTierRouteMode,
+                    enabled = true,
+                    autoStartWithApp = existing?.autoStartWithApp ?: true,
+                )
+                val inviteUri = DirectP2PInviteUri.format(config, generated.networkSecret, includeCustomPeers = true)
+                val updatedSettings = state.settings.copy(
+                    networkMode = NetworkMode.DIRECT_P2P,
+                    directP2P = config,
+                    directP2PCachedDevices = null,
+                )
+                settingsStore.save(updatedSettings)
+                _uiState.update {
+                    it.copy(
+                        settings = updatedSettings,
+                        directP2PDevices = emptyList(),
+                        directP2PInviteUri = inviteUri,
+                        directP2PInviteUriRevealed = false,
+                        directP2PAdvancedLabelInput = config.label.orEmpty(),
+                        directP2PAdvancedNetworkNameInput = config.networkName,
+                        directP2PAdvancedNetworkSecretInput = generated.networkSecret,
+                        directP2PFeedback = "已轮换组网口令与 HKDF 鉴权密钥，旧口令设备已自动失效，请在新设备上重新导入。",
+                        directP2PFeedbackIsError = false,
+                    )
+                }
+                rebuildUnifiedDevices()
+                restartEasyTierForDirectP2P()
+                showBanner("已重置 P2P 组网口令（密钥已轮换）。", RDBadgeTone.READY)
+            } catch (e: Exception) {
+                val msg = e.message ?: "重置口令失败。"
+                _uiState.update { it.copy(directP2PFeedback = msg, directP2PFeedbackIsError = true) }
+                showBanner(msg, RDBadgeTone.DANGER)
+            }
+        }
+    }
+
+    fun saveDirectP2PAdvancedConfig() {
+        val state = _uiState.value
+        val name = state.directP2PAdvancedNetworkNameInput.trim()
+        val secret = state.directP2PAdvancedNetworkSecretInput.trim()
+        val label = state.directP2PAdvancedLabelInput.trim().ifEmpty { null }
+        val existing = state.settings.directP2P
+
+        val strengthErr = DirectP2PInviteUri.validateStrengthError(name, secret)
+        if (strengthErr != null) {
+            _uiState.update { it.copy(directP2PFeedback = strengthErr, directP2PFeedbackIsError = true) }
+            showBanner(strengthErr, RDBadgeTone.WARNING)
+            return
+        }
+
+        try {
+            val config = DirectP2PConfig.createProtected(
+                networkName = name,
+                plaintextNetworkSecret = secret,
+                label = label,
+                peerUrls = existing?.peerUrls,
+                useBuiltinPublicPeers = existing?.useBuiltinPublicPeers ?: true,
+                routeMode = existing?.routeMode ?: state.easyTierRouteMode,
+                enabled = true,
+                autoStartWithApp = existing?.autoStartWithApp ?: true,
+            )
+            val inviteUri = DirectP2PInviteUri.format(config, secret, includeCustomPeers = true)
+            val updatedSettings = state.settings.copy(
+                networkMode = NetworkMode.DIRECT_P2P,
+                directP2P = config,
+            )
+            settingsStore.save(updatedSettings)
+            _uiState.update {
+                it.copy(
+                    settings = updatedSettings,
+                    directP2PInviteUri = inviteUri,
+                    directP2PFeedback = "已保存高级 P2P 参数并更新口令。",
+                    directP2PFeedbackIsError = false,
+                )
+            }
+            viewModelScope.launch {
+                restartEasyTierForDirectP2P()
+            }
+            showBanner("已保存 P2P 组网参数。", RDBadgeTone.READY)
+        } catch (e: Exception) {
+            val msg = e.message ?: "保存 P2P 参数失败。"
+            _uiState.update { it.copy(directP2PFeedback = msg, directP2PFeedbackIsError = true) }
+        }
+    }
+
+    fun setDirectP2PUseBuiltinPublicPeers(enabled: Boolean) {
+        val state = _uiState.value
+        val existing = state.settings.directP2P ?: return
+        if (!enabled && existing.peerUrls.isNullOrEmpty()) {
+            _uiState.update {
+                it.copy(
+                    directP2PFeedback = "关闭内置公共节点前，请至少添加一个自定义引导节点。",
+                    directP2PFeedbackIsError = true,
+                )
+            }
+            return
+        }
+        val updatedConfig = existing.copy(useBuiltinPublicPeers = enabled)
+        val updatedSettings = state.settings.copy(directP2P = updatedConfig)
+        persistSettingsQuietly(updatedSettings)
+        _uiState.update {
+            it.copy(
+                settings = updatedSettings,
+                directP2PFeedback = if (enabled) "已启用内置/远程公共引导节点。" else "已切换为仅使用自定义引导节点。",
+                directP2PFeedbackIsError = false,
+            )
+        }
+        if (state.isDirectP2PMode) {
+            viewModelScope.launch { restartEasyTierForDirectP2P() }
+        }
+    }
+
+    fun addDirectP2PCustomPeer() {
+        val state = _uiState.value
+        val rawUrl = state.directP2PCustomPeerInput.trim()
+        if (rawUrl.isEmpty()) return
+        val existing = state.settings.directP2P
+        if (existing == null) {
+            _uiState.update {
+                it.copy(directP2PFeedback = "请先创建或导入 P2P 组网。", directP2PFeedbackIsError = true)
+            }
+            return
+        }
+        try {
+            val validated = EasyTierConfig.validatePeerUrl(rawUrl)
+            val currentPeers = existing.peerUrls.orEmpty().toMutableList()
+            if (currentPeers.any { it.equals(validated, ignoreCase = true) }) {
+                _uiState.update {
+                    it.copy(directP2PCustomPeerInput = "", directP2PFeedback = "该引导节点已存在。", directP2PFeedbackIsError = false)
+                }
+                return
+            }
+            if (currentPeers.size >= EasyTierConfig.MAX_EFFECTIVE_PEER_URLS) {
+                _uiState.update {
+                    it.copy(
+                        directP2PFeedback = "最多支持配置 ${EasyTierConfig.MAX_EFFECTIVE_PEER_URLS} 个引导节点。",
+                        directP2PFeedbackIsError = true,
+                    )
+                }
+                return
+            }
+            currentPeers.add(0, validated)
+            val updatedConfig = existing.copy(peerUrls = currentPeers)
+            val secret = updatedConfig.tryUnprotectNetworkSecret()
+            val updatedUri = if (!secret.isNullOrEmpty()) {
+                runCatching { DirectP2PInviteUri.format(updatedConfig, secret, includeCustomPeers = true) }.getOrNull()
+            } else {
+                state.directP2PInviteUri
+            }
+            val updatedSettings = state.settings.copy(directP2P = updatedConfig)
+            persistSettingsQuietly(updatedSettings)
+            _uiState.update {
+                it.copy(
+                    settings = updatedSettings,
+                    directP2PCustomPeerInput = "",
+                    directP2PInviteUri = updatedUri,
+                    directP2PFeedback = "已添加自定义引导节点并置顶：$validated",
+                    directP2PFeedbackIsError = false,
+                )
+            }
+            if (state.isDirectP2PMode) {
+                viewModelScope.launch { restartEasyTierForDirectP2P() }
+            }
+        } catch (e: Exception) {
+            _uiState.update {
+                it.copy(directP2PFeedback = e.message ?: "节点地址无效。", directP2PFeedbackIsError = true)
+            }
+        }
+    }
+
+    fun removeDirectP2PCustomPeer(url: String) {
+        val state = _uiState.value
+        val existing = state.settings.directP2P ?: return
+        val remaining = existing.peerUrls.orEmpty().filterNot { it.equals(url, ignoreCase = true) }
+        val useBuiltin = if (remaining.isEmpty()) true else existing.useBuiltinPublicPeers
+        val updatedConfig = existing.copy(
+            peerUrls = remaining.takeIf { it.isNotEmpty() },
+            useBuiltinPublicPeers = useBuiltin,
+        )
+        val secret = updatedConfig.tryUnprotectNetworkSecret()
+        val updatedUri = if (!secret.isNullOrEmpty()) {
+            runCatching { DirectP2PInviteUri.format(updatedConfig, secret, includeCustomPeers = true) }.getOrNull()
+        } else {
+            state.directP2PInviteUri
+        }
+        val updatedSettings = state.settings.copy(directP2P = updatedConfig)
+        persistSettingsQuietly(updatedSettings)
+        _uiState.update {
+            it.copy(
+                settings = updatedSettings,
+                directP2PInviteUri = updatedUri,
+                directP2PFeedback = "已移除自定义引导节点。",
+                directP2PFeedbackIsError = false,
+            )
+        }
+        if (state.isDirectP2PMode) {
+            viewModelScope.launch { restartEasyTierForDirectP2P() }
+        }
+    }
+
+    fun refreshPublicRelayCatalog() {
+        if (_uiState.value.isRefreshingPublicRelays) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingPublicRelays = true, directP2PPublicRelayFeedback = null) }
+            try {
+                val settings = _uiState.value.settings
+                val result = PublicRelayCatalog.fetchRemotePeers(
+                    updateRepository = settings.updateRepository,
+                    downloadMirrorPrefix = settings.downloadMirrorPrefix,
+                )
+                if (result.succeeded) {
+                    val cache = PublicRelayCache(
+                        peers = result.peers,
+                        fetchedAtUtc = result.fetchedAtUtc,
+                        sourceUrl = result.sourceUrl,
+                    )
+                    val updatedSettings = _uiState.value.settings.copy(publicRelayCache = cache)
+                    persistSettingsQuietly(updatedSettings)
+                    _uiState.update {
+                        it.copy(
+                            settings = updatedSettings,
+                            directP2PPublicRelayFeedback = "已刷新公共引导节点清单（共 ${result.peers.size} 个可用节点）。",
+                        )
+                    }
+                    if (_uiState.value.isDirectP2PMode && _uiState.value.easyTierRunning) {
+                        restartEasyTierForDirectP2P()
+                    }
+                    showBanner("公共引导节点清单已刷新（${result.peers.size} 个）。", RDBadgeTone.READY)
+                } else {
+                    val msg = result.errorMessage ?: "远程公共节点清单获取失败，继续使用内置节点。"
+                    _uiState.update { it.copy(directP2PPublicRelayFeedback = msg) }
+                    showBanner(msg, RDBadgeTone.WARNING)
+                }
+            } finally {
+                _uiState.update { it.copy(isRefreshingPublicRelays = false) }
+            }
+        }
+    }
+
+    fun refreshDirectP2PNow() {
+        directP2PDiscoveryJob?.cancel()
+        directP2PDiscoveryJob = viewModelScope.launch {
+            ensureEasyTierStartedIfConfigured()
+            refreshEasyTierStatusNow()
+            discoverDirectP2PPeersNow(silent = false)
+        }
+    }
+
+    private suspend fun restartEasyTierForDirectP2P() {
+        easyTierMutex.withLock {
+            withContext(Dispatchers.IO) {
+                try {
+                    easyTierBridge.stop()
+                } catch (_: Exception) {
+                }
+            }
+            activeTunnelTargetIp = null
+            _uiState.update { it.copy(easyTierRunning = false) }
+        }
+        startEasyTierInternal(silent = true)
+        delay(600L)
+        refreshEasyTierStatusNow()
+        discoverDirectP2PPeersNow(silent = true)
+    }
+
+    suspend fun discoverDirectP2PPeersNow(silent: Boolean) {
+        val state = _uiState.value
+        if (!state.isDirectP2PMode) return
+        val p2p = state.settings.directP2P ?: return
+        val authKey = resolveDirectP2PAgentAuthKey(state)
+        if (authKey.isEmpty()) return
+
+        _uiState.update { it.copy(isDiscoveringDirectP2P = true) }
+        try {
+            val allPeers = if (easyTierBridge.isAvailable) {
+                withContext(Dispatchers.IO) {
+                    try {
+                        easyTierBridge.collectNetworkInfos().flatMap { it.peers }
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            } else {
+                emptyList()
+            }
+
+            val candidates = DirectP2PPeerDiscovery.filterProbeCandidates(
+                easyTierPeers = allPeers,
+                localVirtualIpv4 = state.effectiveLocalVirtualIpv4,
+                localHostName = state.localNetworkInfo.hostName,
+            )
+
+            // On Android no-tun mode, map candidate peer IPs to local 127.0.0.1 loopback probe ports
+            // when not currently streaming/connecting so GET /agent/v1/info reaches each peer.
+            val agentPort = AgentIpcConstants.DEFAULT_AGENT_PORT
+            var forwardPortByIp = extractTcpAgentForwardPortMap(easyTierBridge.currentConfig, agentPort)
+            val missingIps = candidates.map { it.virtualIpv4 }.filter { !forwardPortByIp.containsKey(it.lowercase()) }
+            val latest = _uiState.value
+            val canAttachProbeForwards = missingIps.isNotEmpty() &&
+                easyTierBridge.isAvailable &&
+                latest.activeSessionLaunch == null &&
+                !latest.isConnectingOrPairing &&
+                !latest.liteConsole.isConnecting &&
+                !latest.quickSend.isSending
+
+            if (canAttachProbeForwards) {
+                val (probeRules, _) = EasyTierNoTunConfigBuilder.discoveryProbeForwards(
+                    peerVirtualIps = candidates.map { it.virtualIpv4 },
+                    agentPort = agentPort,
+                )
+                if (probeRules.isNotEmpty()) {
+                    var restartedForDiscovery = false
+                    easyTierMutex.withLock {
+                        val lockedState = _uiState.value
+                        if (lockedState.activeSessionLaunch == null &&
+                            !lockedState.isConnectingOrPairing &&
+                            !lockedState.liteConsole.isConnecting
+                        ) {
+                            val nextCfg = buildActiveNoTunConfig(
+                                state = lockedState,
+                                targetVirtualIp = activeTunnelTargetIp,
+                                extraPortForwards = probeRules,
+                                sunshinePort = activeTunnelSunshinePort,
+                                agentPort = activeTunnelAgentPort,
+                            )
+                            if (nextCfg != null && nextCfg != easyTierBridge.currentConfig) {
+                                withContext(Dispatchers.IO) {
+                                    try {
+                                        easyTierBridge.start(nextCfg)
+                                        restartedForDiscovery = true
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (restartedForDiscovery) {
+                        delay(450L)
+                        forwardPortByIp = extractTcpAgentForwardPortMap(easyTierBridge.currentConfig, agentPort)
+                    }
+                }
+            }
+
+            val usingPublicRelay = PublicRelayCatalog.usesPublicRelayPeers(
+                config = p2p,
+                cache = _uiState.value.settings.publicRelayCache,
+            )
+
+            val result = withContext(Dispatchers.IO) {
+                DirectP2PPeerDiscovery.discover(
+                    easyTierPeers = allPeers,
+                    agentAuthKey = authKey,
+                    existingCachedDevices = _uiState.value.settings.directP2PCachedDevices,
+                    probe = { host, port, key ->
+                        val mappedLocalPort = forwardPortByIp[host.lowercase()]
+                        if (mappedLocalPort != null) {
+                            peerClient.getInfo(
+                                targetHost = EasyTierNoTunConfigBuilder.DEFAULT_BIND_HOST,
+                                agentPort = mappedLocalPort,
+                                agentAuthKey = key,
+                                timeoutOverrideSeconds = DirectP2PPeerDiscovery.DEFAULT_PROBE_TIMEOUT_SECONDS,
+                            )
+                        } else {
+                            peerClient.getInfo(
+                                targetHost = host,
+                                agentPort = port,
+                                agentAuthKey = key,
+                                timeoutOverrideSeconds = DirectP2PPeerDiscovery.DEFAULT_PROBE_TIMEOUT_SECONDS,
+                            )
+                        }
+                    },
+                    deviceAliases = _uiState.value.settings.deviceAliases,
+                    localDeviceKey = _uiState.value.localDeviceKey,
+                    localVirtualIpv4 = _uiState.value.effectiveLocalVirtualIpv4,
+                    localHostName = _uiState.value.localNetworkInfo.hostName,
+                    agentPort = agentPort,
+                    usingPublicRelay = usingPublicRelay,
+                )
+            }
+
+            val updatedCache = result.updatedCache.takeIf { it.isNotEmpty() }
+            val currentSettings = _uiState.value.settings
+            val nextSettings = if (currentSettings.directP2PCachedDevices != updatedCache) {
+                currentSettings.copy(directP2PCachedDevices = updatedCache).also {
+                    persistSettingsQuietly(it)
+                }
+            } else {
+                currentSettings
+            }
+
+            _uiState.update {
+                it.copy(
+                    settings = nextSettings,
+                    directP2PDevices = result.devices,
+                )
+            }
+            rebuildUnifiedDevices()
+
+            if (!silent) {
+                showBanner(
+                    "P2P 设备探测完成：${result.onlineDeviceCount} 台在线 / ${result.offlineCachedCount} 台离线缓存。",
+                    if (result.onlineDeviceCount > 0) RDBadgeTone.READY else RDBadgeTone.NEUTRAL,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!silent) {
+                showBanner("P2P 设备探测失败：${e.message ?: "网络异常"}", RDBadgeTone.WARNING)
+            }
+        } finally {
+            _uiState.update { it.copy(isDiscoveringDirectP2P = false) }
+        }
+    }
+
+    private fun extractTcpAgentForwardPortMap(
+        config: EasyTierNoTunConfig?,
+        agentPort: Int,
+    ): Map<String, Int> {
+        if (config == null) return emptyMap()
+        val map = LinkedHashMap<String, Int>()
+        for (rule in config.portForwards) {
+            if (rule.proto != EasyTierPortForwardProto.TCP) continue
+            val dstColon = rule.dstAddr.lastIndexOf(':')
+            val bindColon = rule.bindAddr.lastIndexOf(':')
+            if (dstColon <= 0 || bindColon <= 0) continue
+            val dstIp = rule.dstAddr.substring(0, dstColon).trim('[', ']').lowercase()
+            val dstPort = rule.dstAddr.substring(dstColon + 1).toIntOrNull() ?: continue
+            val bindPort = rule.bindAddr.substring(bindColon + 1).toIntOrNull() ?: continue
+            if (dstPort == agentPort && dstIp.isNotEmpty() && !map.containsKey(dstIp)) {
+                map[dstIp] = bindPort
+            }
+        }
+        return map
+    }
+
     // MARK: - Helpers
 
     fun copyToClipboard(text: String) {
@@ -3830,6 +4862,34 @@ class MobileAppViewModel(application: Application) : AndroidViewModel(applicatio
                 lower.contains("ubuntu") || lower.contains("linux") || lower.contains("debian") -> "Linux"
                 else -> raw.take(12)
             }
+        }
+
+        private fun resolveDirectP2PDeviceBadge(device: DirectP2PDiscoveredDevice): BadgeResolution {
+            if (device.isBeingControlled) {
+                val byName = device.controlledByName ?: "其他设备"
+                return BadgeResolution("被远控中", RDBadgeTone.WARNING, true, "正被「$byName」远控")
+            }
+            if (device.isControllingOther) {
+                return BadgeResolution("正在远控", RDBadgeTone.PURPLE, true, "正在远控其他设备")
+            }
+            if (!device.isOnline) {
+                return BadgeResolution("离线", RDBadgeTone.NEUTRAL, false, null)
+            }
+            if (device.isPublicRelay) {
+                return BadgeResolution("公共中继 · 带宽受限", RDBadgeTone.WARNING, false, null)
+            }
+            if (device.connectionType == EasyTierPeerHelpers.CONNECTION_TYPE_P2P) {
+                return BadgeResolution("直连 P2P", RDBadgeTone.READY, false, null)
+            }
+            if (DirectP2PPeerDiscovery.isRelayConnection(device.connectionType)) {
+                return BadgeResolution("中继 Relay", RDBadgeTone.WARNING, false, null)
+            }
+            return BadgeResolution(
+                text = if (device.sunshineReady) "P2P 就绪" else "在线",
+                tone = if (device.sunshineReady) RDBadgeTone.READY else RDBadgeTone.ACCENT,
+                isBusy = false,
+                busyDetail = null,
+            )
         }
 
         private fun resolveCloudDeviceBadge(

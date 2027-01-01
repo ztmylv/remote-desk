@@ -31,15 +31,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,9 +92,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.remotedesk.android.models.AccountSettings
+import com.remotedesk.android.models.DirectP2PInviteUri
 import com.remotedesk.android.models.EasyTierRouteMode
 import com.remotedesk.android.models.NetworkHelpContent
 import com.remotedesk.android.models.NetworkHelpStep
+import com.remotedesk.android.models.NetworkMode
+import com.remotedesk.android.ui.qr.DirectP2PQrDisplayDialog
+import com.remotedesk.android.ui.qr.DirectP2PQrScannerDialog
 import com.remotedesk.android.ui.theme.LocalMobilePalette
 import com.remotedesk.android.ui.theme.RDBadgeTone
 import com.remotedesk.android.ui.theme.RDCard
@@ -112,6 +125,10 @@ fun NetworkAccountScreen(
     val horizontalPad = if (isTablet) 24.dp else 16.dp
     val cardSpacing = if (isTablet) 16.dp else 12.dp
     var showNetworkHelpDialog by remember { mutableStateOf(false) }
+    var showQrDisplayDialog by remember { mutableStateOf(false) }
+    var showQrScannerDialog by remember { mutableStateOf(false) }
+    var showPasteImportBox by remember { mutableStateOf(false) }
+    var showResetRotationConfirm by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = palette.windowSurface,
@@ -139,12 +156,33 @@ fun NetworkAccountScreen(
                 .padding(horizontal = horizontalPad, vertical = if (isTablet) 16.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(cardSpacing),
         ) {
-            AccountSyncCard(
+            NetworkModeSwitcherCard(
                 uiState = uiState,
                 viewModel = viewModel,
                 isTablet = isTablet,
-                onOpenNetworkHelp = { showNetworkHelpDialog = true },
             )
+
+            if (uiState.isDirectP2PMode) {
+                DirectP2PSetupCard(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    isTablet = isTablet,
+                    showPasteImportBox = showPasteImportBox,
+                    onTogglePasteImportBox = { showPasteImportBox = it },
+                    onOpenQrDisplay = { showQrDisplayDialog = true },
+                    onOpenQrScanner = { showQrScannerDialog = true },
+                    onRequestResetRotation = { showResetRotationConfirm = true },
+                    onOpenNetworkHelp = { showNetworkHelpDialog = true },
+                )
+            } else {
+                AccountSyncCard(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    isTablet = isTablet,
+                    onOpenNetworkHelp = { showNetworkHelpDialog = true },
+                )
+            }
+
             EasyTierNoTunCard(uiState = uiState, viewModel = viewModel, isTablet = isTablet)
             PeerTopologyCard(
                 uiState = uiState,
@@ -164,12 +202,690 @@ fun NetworkAccountScreen(
         )
     }
 
+    val inviteUri = uiState.directP2PInviteUri
+    if (showQrDisplayDialog && !inviteUri.isNullOrBlank()) {
+        DirectP2PQrDisplayDialog(
+            inviteUri = inviteUri,
+            label = uiState.settings.directP2P?.label,
+            onCopyUri = {
+                viewModel.copyToClipboard(inviteUri)
+                viewModel.showBanner("已复制 P2P 组网口令。", RDBadgeTone.READY)
+            },
+            onDismiss = { showQrDisplayDialog = false },
+        )
+    }
+
+    if (showQrScannerDialog) {
+        DirectP2PQrScannerDialog(
+            onScannedUri = { scanned ->
+                showQrScannerDialog = false
+                val err = viewModel.importDirectP2PInviteUri(scanned)
+                if (err != null) {
+                    viewModel.showBanner(err, RDBadgeTone.DANGER)
+                }
+            },
+            onFallbackPaste = {
+                showQrScannerDialog = false
+                showPasteImportBox = true
+            },
+            onDismiss = { showQrScannerDialog = false },
+        )
+    }
+
+    if (showResetRotationConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetRotationConfirm = false },
+            containerColor = palette.card,
+            titleContentColor = palette.ink,
+            textContentColor = palette.muted,
+            title = { Text("确认重置组网口令", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("重置后会重新生成全新的组网名称、密钥与 HKDF 鉴权凭证，旧口令上的其他设备将自动失去访问权限，需要重新扫码或粘贴导入新口令。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetRotationConfirm = false
+                        viewModel.resetDirectP2PKeyRotation()
+                    },
+                ) {
+                    Text("确认重置", color = palette.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetRotationConfirm = false }) {
+                    Text("取消", color = palette.muted)
+                }
+            },
+        )
+    }
+
     uiState.pendingTlsMismatchPrompt?.let { prompt ->
         TofuTlsMismatchDialog(
             prompt = prompt,
             onDismiss = { viewModel.dismissTlsMismatchPrompt() },
             onTrustAndRetry = { viewModel.trustPendingTlsFingerprintAndRetry() },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NetworkModeSwitcherCard(
+    uiState: MobileAppUiState,
+    viewModel: MobileAppViewModel,
+    isTablet: Boolean,
+) {
+    val palette = LocalMobilePalette.current
+    val isP2P = uiState.isDirectP2PMode
+    val options = listOf(
+        NetworkMode.DIRECT_P2P to "免服务器 P2P 组网",
+        NetworkMode.CLOUD_SYNC to "自建云同步账号",
+    )
+
+    RDCard(padding = if (isTablet) 18.dp else 14.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "组网模式",
+                    fontSize = if (isTablet) 16.5.sp else 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.ink,
+                )
+                RDStatusBadge(
+                    text = if (isP2P) "无服务器 P2P" else "云同步模式",
+                    tone = if (isP2P) RDBadgeTone.PURPLE else RDBadgeTone.ACCENT,
+                )
+            }
+
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                options.forEachIndexed { idx, (mode, label) ->
+                    val selected = if (mode == NetworkMode.DIRECT_P2P) isP2P else !isP2P
+                    SegmentedButton(
+                        selected = selected,
+                        onClick = { viewModel.switchNetworkMode(mode) },
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = palette.accentSoft,
+                            activeContentColor = palette.accent,
+                            inactiveContainerColor = palette.quiet,
+                            inactiveContentColor = palette.muted,
+                        ),
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "两种模式互斥运行，各自保留独立配置可一键切换；本地手动添加的局域网设备始终保留。",
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = palette.muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DirectP2PSetupCard(
+    uiState: MobileAppUiState,
+    viewModel: MobileAppViewModel,
+    isTablet: Boolean,
+    showPasteImportBox: Boolean,
+    onTogglePasteImportBox: (Boolean) -> Unit,
+    onOpenQrDisplay: () -> Unit,
+    onOpenQrScanner: () -> Unit,
+    onRequestResetRotation: () -> Unit,
+    onOpenNetworkHelp: () -> Unit,
+) {
+    val palette = LocalMobilePalette.current
+    val sectionSize = if (isTablet) 16.5.sp else 15.5.sp
+    val p2p = uiState.settings.directP2P
+    var advancedExpanded by remember { mutableStateOf(false) }
+    var publicPeersExpanded by remember { mutableStateOf(false) }
+
+    RDCard(padding = if (isTablet) 18.dp else 14.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "免服务器 P2P 组网",
+                        fontSize = sectionSize,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.ink,
+                    )
+                    Text(
+                        text = "无需自建服务器，通过高熵口令与 HKDF 离线鉴权直连本人设备",
+                        fontSize = 12.sp,
+                        color = palette.muted,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    RDStatusBadge(
+                        text = if (uiState.hasDirectP2PCredentials) "已配置" else "未配置",
+                        tone = if (uiState.hasDirectP2PCredentials) RDBadgeTone.READY else RDBadgeTone.NEUTRAL,
+                    )
+                    RDQuietButton(
+                        onClick = onOpenNetworkHelp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("组网帮助", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            if (!uiState.hasDirectP2PCredentials || p2p == null) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    RDPrimaryButton(
+                        onClick = { viewModel.createDirectP2PMesh() },
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 11.dp),
+                    ) {
+                        Icon(Icons.Rounded.Hub, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("一键创建私密 P2P 组网", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RDQuietButton(
+                            onClick = onOpenQrScanner,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("扫码导入", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        RDQuietButton(
+                            onClick = { onTogglePasteImportBox(!showPasteImportBox) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("粘贴口令导入", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else {
+                // Active mesh summary & invite URI box
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    InfoTile(
+                        "组网名称",
+                        p2p.label?.takeIf { it.isNotBlank() } ?: p2p.networkName,
+                        accent = false,
+                        modifier = Modifier.weight(1f),
+                    )
+                    InfoTile(
+                        "在线 P2P 设备",
+                        "${uiState.onlineDirectP2PDeviceCount} / ${uiState.directP2PDevices.size}",
+                        accent = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                RDSubtleCard(padding = 12.dp, modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "组网口令 URI",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.ink,
+                            )
+                            RDStatusBadge("HKDF-SHA256 鉴权", tone = RDBadgeTone.READY)
+                        }
+
+                        SelectionContainer {
+                            Text(
+                                text = if (uiState.directP2PInviteUriRevealed) {
+                                    uiState.directP2PInviteUri ?: "--"
+                                } else {
+                                    uiState.directP2PMaskedInviteUri.ifEmpty { "••••••••" }
+                                },
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = palette.ink,
+                                lineHeight = 16.sp,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RDPrimaryButton(
+                                onClick = {
+                                    val plain = uiState.directP2PInviteUri
+                                    if (!plain.isNullOrBlank()) {
+                                        viewModel.copyToClipboard(plain)
+                                        viewModel.showBanner("已复制 P2P 组网口令。", RDBadgeTone.READY)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("复制口令", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            RDQuietButton(
+                                onClick = onOpenQrDisplay,
+                                enabled = !uiState.directP2PInviteUri.isNullOrBlank(),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("二维码", fontSize = 12.5.sp)
+                            }
+                            RDQuietButton(
+                                onClick = { viewModel.setDirectP2PInviteUriRevealed(!uiState.directP2PInviteUriRevealed) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (uiState.directP2PInviteUriRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (uiState.directP2PInviteUriRevealed) "隐藏" else "显示", fontSize = 12.5.sp)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RDQuietButton(
+                                onClick = onOpenQrScanner,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("扫码导入", fontSize = 12.5.sp)
+                            }
+                            RDQuietButton(
+                                onClick = { onTogglePasteImportBox(!showPasteImportBox) },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("粘贴导入", fontSize = 12.5.sp)
+                            }
+                            RDDangerButton(
+                                onClick = onRequestResetRotation,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("重置", fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+                }
+
+                // Security boundary notice
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.warningSoft)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = palette.warning,
+                        modifier = Modifier.size(16.dp).padding(top = 1.dp),
+                    )
+                    Text(
+                        text = "安全提示：此口令包含私密组网密钥与设备控制鉴权凭证，拥有同等控制权限，请仅在自己的设备间使用；如需分享他人临时协作，建议先在被控端开启独立安全密码。",
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = palette.warning,
+                    )
+                }
+            }
+
+            // Paste import panel (accessible in both unconfigured & configured states)
+            AnimatedVisibility(visible = showPasteImportBox || !uiState.hasDirectP2PCredentials) {
+                RDSubtleCard(padding = 12.dp, modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "粘贴导入组网口令",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.ink,
+                        )
+                        RDTextField(
+                            value = uiState.directP2PPasteUriInput,
+                            onValueChange = { viewModel.setDirectP2PPasteUriInput(it) },
+                            placeholder = "remotedesk://p2p/v1/...",
+                            singleLine = false,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RDPrimaryButton(
+                                onClick = {
+                                    val err = viewModel.importDirectP2PInviteUri(uiState.directP2PPasteUriInput)
+                                    if (err == null) {
+                                        onTogglePasteImportBox(false)
+                                    }
+                                },
+                                enabled = uiState.directP2PPasteUriInput.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(vertical = 9.dp),
+                            ) {
+                                Text("导入并加入组网", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (uiState.hasDirectP2PCredentials) {
+                                RDQuietButton(
+                                    onClick = { onTogglePasteImportBox(false) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                                ) {
+                                    Text("收起", fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Advanced Custom Parameters
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { advancedExpanded = !advancedExpanded }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "高级参数自定义（强制强度校验）",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.ink,
+                )
+                Icon(
+                    imageVector = if (advancedExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = palette.muted,
+                )
+            }
+
+            AnimatedVisibility(visible = advancedExpanded) {
+                val strengthErr = remember(
+                    uiState.directP2PAdvancedNetworkNameInput,
+                    uiState.directP2PAdvancedNetworkSecretInput,
+                ) {
+                    if (uiState.directP2PAdvancedNetworkNameInput.isBlank() &&
+                        uiState.directP2PAdvancedNetworkSecretInput.isBlank()
+                    ) {
+                        null
+                    } else {
+                        DirectP2PInviteUri.validateStrengthError(
+                            uiState.directP2PAdvancedNetworkNameInput.trim(),
+                            uiState.directP2PAdvancedNetworkSecretInput.trim(),
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LabeledInput("组网备注（可选，最多 32 字符）") {
+                        RDTextField(
+                            value = uiState.directP2PAdvancedLabelInput,
+                            onValueChange = { viewModel.setDirectP2PAdvancedLabelInput(it) },
+                            placeholder = "例如：家与公司直连组网",
+                        )
+                    }
+                    LabeledInput("组网名称（≥ 10 字符，禁止常见弱名称）") {
+                        RDTextField(
+                            value = uiState.directP2PAdvancedNetworkNameInput,
+                            onValueChange = { viewModel.setDirectP2PAdvancedNetworkNameInput(it) },
+                            placeholder = "rdp2p-9f3a7c1e4b820d6a",
+                        )
+                    }
+                    LabeledInput("组网密钥（≥ 16 字符，至少两类字符）") {
+                        RDTextField(
+                            value = uiState.directP2PAdvancedNetworkSecretInput,
+                            onValueChange = { viewModel.setDirectP2PAdvancedNetworkSecretInput(it) },
+                            placeholder = "高熵随机密钥",
+                            visualTransformation = PasswordVisualTransformation(),
+                        )
+                    }
+                    if (strengthErr != null) {
+                        Text(text = strengthErr, fontSize = 11.5.sp, color = palette.warning)
+                    }
+                    RDQuietButton(
+                        onClick = { viewModel.saveDirectP2PAdvancedConfig() },
+                        enabled = strengthErr == null &&
+                            uiState.directP2PAdvancedNetworkNameInput.isNotBlank() &&
+                            uiState.directP2PAdvancedNetworkSecretInput.isNotBlank(),
+                    ) {
+                        Text("保存高级参数", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // Collapsible Public Bootstrap Peers Manager
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { publicPeersExpanded = !publicPeersExpanded }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "公共引导节点与自定义中继 (${uiState.activePublicRelayPeers.size})",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.ink,
+                )
+                Icon(
+                    imageVector = if (publicPeersExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = palette.muted,
+                )
+            }
+
+            AnimatedVisibility(visible = publicPeersExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("启用内置 / 远程公共引导节点", fontSize = 12.5.sp, color = palette.ink)
+                        Switch(
+                            checked = p2p?.useBuiltinPublicPeers ?: true,
+                            onCheckedChange = { viewModel.setDirectP2PUseBuiltinPublicPeers(it) },
+                            enabled = p2p != null,
+                            colors = SwitchDefaults.colors(checkedTrackColor = palette.accent),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "内置 / 已刷新公共节点",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.muted,
+                        )
+                        RDQuietButton(
+                            onClick = { viewModel.refreshPublicRelayCatalog() },
+                            enabled = !uiState.isRefreshingPublicRelays,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            if (uiState.isRefreshingPublicRelays) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 2.dp,
+                                    color = palette.accent,
+                                )
+                                Spacer(Modifier.width(5.dp))
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Text("刷新公共节点", fontSize = 12.sp)
+                        }
+                    }
+
+                    for (entry in uiState.activePublicRelayPeers) {
+                        RDSubtleCard(padding = 8.dp, modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.label,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.ink,
+                                    )
+                                    Text(
+                                        text = entry.url,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = palette.muted,
+                                    )
+                                }
+                                if (!entry.region.isNullOrBlank()) {
+                                    RDStatusBadge(entry.region, tone = RDBadgeTone.NEUTRAL)
+                                }
+                            }
+                        }
+                    }
+
+                    val customPeers = p2p?.peerUrls.orEmpty()
+                    if (customPeers.isNotEmpty()) {
+                        Text(
+                            text = "自定义 / 私有中继节点（高优先级）",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.muted,
+                        )
+                        for (customUrl in customPeers) {
+                            RDSubtleCard(padding = 8.dp, modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = customUrl,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = palette.ink,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = { viewModel.removeDirectP2PCustomPeer(customUrl) },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "删除节点",
+                                            tint = palette.danger,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RDTextField(
+                            value = uiState.directP2PCustomPeerInput,
+                            onValueChange = { viewModel.setDirectP2PCustomPeerInput(it) },
+                            placeholder = "tcp://your-relay:11010",
+                            modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        )
+                        RDQuietButton(
+                            onClick = { viewModel.addDirectP2PCustomPeer() },
+                            enabled = p2p != null && uiState.directP2PCustomPeerInput.isNotBlank(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("添加", fontSize = 12.5.sp)
+                        }
+                    }
+
+                    val relayFb = uiState.directP2PPublicRelayFeedback
+                    if (!relayFb.isNullOrBlank()) {
+                        Text(text = relayFb, fontSize = 11.5.sp, color = palette.muted)
+                    }
+                }
+            }
+
+            val fb = uiState.directP2PFeedback
+            if (!fb.isNullOrBlank()) {
+                Text(
+                    text = fb,
+                    fontSize = 12.5.sp,
+                    color = if (uiState.directP2PFeedbackIsError) palette.danger else palette.ready,
+                )
+            }
+        }
     }
 }
 
