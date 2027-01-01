@@ -25,6 +25,7 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
 
     private readonly SemaphoreSlim _configLock = new(1, 1);
     private readonly SemaphoreSlim _hostCleanupLock = new(1, 1);
+    private readonly object _checkinCtsLock = new();
     private readonly SyncApiClient _syncClient = new();
     private readonly bool _isSystemService;
     private readonly string _ipcSocketPath;
@@ -38,6 +39,8 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
     private AgentPeerServer? _peerServer;
     private Socket? _ipcListener;
     private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _activeCheckinCts;
+    private long _configGeneration;
     private Task? _ipcLoopTask;
     private Task? _checkinLoopTask;
     private Task? _watchdogLoopTask;
@@ -650,25 +653,41 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
         await _configLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var protectedAuthKey = string.IsNullOrEmpty(payload.AgentAuthKey)
+            var normalizedAccountId = string.IsNullOrWhiteSpace(payload.AccountId)
                 ? null
-                : SecretProtector.ProtectLocalMachine(payload.AgentAuthKey);
-            var protectedToken = string.IsNullOrEmpty(payload.SyncSessionToken)
+                : payload.AccountId.Trim();
+            var normalizedSyncServerUrl = string.IsNullOrWhiteSpace(payload.SyncServerUrl)
                 ? null
-                : SecretProtector.ProtectLocalMachine(payload.SyncSessionToken);
+                : payload.SyncServerUrl.Trim();
+            var normalizedCertThumbprint = string.IsNullOrEmpty(normalizedSyncServerUrl) ||
+                                           string.IsNullOrWhiteSpace(payload.SyncServerCertThumbprint)
+                ? null
+                : payload.SyncServerCertThumbprint.Trim();
+
+            var plainAuthKey = UnwrapOptionalSecret(payload.AgentAuthKey);
+            var protectedAuthKey = string.IsNullOrEmpty(plainAuthKey)
+                ? null
+                : SecretProtector.ProtectLocalMachine(plainAuthKey);
+
+            var plainToken = string.IsNullOrEmpty(normalizedSyncServerUrl)
+                ? null
+                : UnwrapOptionalSecret(payload.SyncSessionToken);
+            var protectedToken = string.IsNullOrEmpty(plainToken)
+                ? null
+                : SecretProtector.ProtectLocalMachine(plainToken);
 
             EasyTierConfig? storedEasyTier = payload.EasyTier;
             if (storedEasyTier is not null && !string.IsNullOrEmpty(storedEasyTier.NetworkSecret))
             {
-                var plainSecret = storedEasyTier.NetworkSecret;
-                if (SecretProtector.TryUnprotect(plainSecret, out var unwrapped) && !string.IsNullOrEmpty(unwrapped))
-                    plainSecret = unwrapped;
-
+                var plainSecret = UnwrapOptionalSecret(storedEasyTier.NetworkSecret) ?? storedEasyTier.NetworkSecret;
                 storedEasyTier = storedEasyTier with
                 {
                     NetworkSecret = SecretProtector.ProtectLocalMachine(plainSecret),
                 };
             }
+
+            var hadEnabledEasyTier = _config.EasyTier is { Enabled: true } || _lastAppliedEasyTierFingerprint is not null;
+            var cloudCheckinEnabled = !string.IsNullOrEmpty(normalizedSyncServerUrl) && !string.IsNullOrEmpty(protectedToken);
 
             var updated = _config with
             {
@@ -678,14 +697,14 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
                 HostModeEnabled = payload.HostModeEnabled,
                 DeviceKey = payload.DeviceKey ?? _config.DeviceKey,
                 DeviceName = payload.DeviceName ?? _config.DeviceName,
-                AccountId = payload.AccountId,
+                AccountId = normalizedAccountId,
                 ProtectedAgentAuthKey = protectedAuthKey,
                 AgentPort = payload.AgentPort > 0 ? payload.AgentPort : AgentIpcConstants.DefaultAgentPort,
                 SecurityPinRequired = payload.SecurityPinRequired,
                 SecurityPinSalt = payload.SecurityPinSalt ?? _config.SecurityPinSalt,
                 SecurityPinHash = payload.SecurityPinHash ?? _config.SecurityPinHash,
-                SyncServerUrl = payload.SyncServerUrl,
-                SyncServerCertThumbprint = payload.SyncServerCertThumbprint,
+                SyncServerUrl = normalizedSyncServerUrl,
+                SyncServerCertThumbprint = normalizedCertThumbprint,
                 ProtectedSyncSessionToken = protectedToken,
                 LiteConsoleFilesEnabled = payload.LiteConsoleFilesEnabled,
                 LiteConsoleProcessesEnabled = payload.LiteConsoleProcessesEnabled,
@@ -699,8 +718,23 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
                 _sunshineCredsVerified = false;
             }
 
+            Interlocked.Increment(ref _configGeneration);
+            CancelActiveCheckin();
+
+            if (!cloudCheckinEnabled)
+                _lastCheckinUtc = null;
+
+            _lastError = null;
             _config = updated;
             SaveConfigToDisk(updated);
+
+            if (updated.EasyTier is not { Enabled: true } && hadEnabledEasyTier)
+            {
+                EasyTierManager.StopMesh();
+                _lastAppliedEasyTierFingerprint = null;
+                Log("Stopped EasyTier mesh because updated configuration disabled or cleared EasyTier.");
+            }
+
             await ReconcileManagedProcessesAsync(forceRestartEasyTier: false, ct).ConfigureAwait(false);
         }
         finally
@@ -727,7 +761,9 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
         try
         {
             var validated = EasyTierConfig.Validate(etCfg);
-            var fingerprint = $"{coreExe}|{validated.NetworkName}|{validated.NetworkSecret}|{validated.PeerUrl}|{validated.FallbackPeerUrl ?? ""}|{validated.AutoAssignIpv4}|{validated.VirtualIpv4}|{validated.RouteMode}|udp-mt";
+            var effectivePeers = validated.GetEffectivePeerUrls();
+            var peersKey = string.Join(",", effectivePeers);
+            var fingerprint = $"{coreExe}|{validated.NetworkName}|{validated.NetworkSecret}|{peersKey}|{validated.AutoAssignIpv4}|{validated.VirtualIpv4}|{validated.RouteMode}|udp-mt";
 
             if (forceRestart || (!string.Equals(fingerprint, _lastAppliedEasyTierFingerprint, StringComparison.Ordinal) && EasyTierManager.IsMeshRunning()))
             {
@@ -739,12 +775,18 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
             {
                 if (EasyTierManager.StartMesh(coreExe, validated))
                 {
-                    Log($"Started EasyTier mesh ({validated.NetworkName}, staticIp={validated.VirtualIpv4 ?? "dhcp"}, fallback={validated.FallbackPeerUrl ?? "none"}, routeMode={validated.RouteMode}).");
+                    ClearEasyTierError();
+                    Log($"Started EasyTier mesh ({validated.NetworkName}, staticIp={(validated.AutoAssignIpv4 ? "dhcp" : validated.VirtualIpv4 ?? "dhcp")}, peers={effectivePeers.Count}, routeMode={validated.RouteMode}).");
                 }
                 else
                 {
                     _lastError = "EasyTier 进程启动失败。";
+                    return;
                 }
+            }
+            else
+            {
+                ClearEasyTierError();
             }
 
             _lastAppliedEasyTierFingerprint = fingerprint;
@@ -1276,7 +1318,15 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
             try
             {
                 await TrySendCheckinAsync(ct).ConfigureAwait(false);
-                await ReconcileManagedProcessesAsync(forceRestartEasyTier: false, ct).ConfigureAwait(false);
+                await _configLock.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await ReconcileManagedProcessesAsync(forceRestartEasyTier: false, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _configLock.Release();
+                }
                 if (_config.HostModeEnabled && !_sunshineCredsVerified)
                     await EnsureSunshineCredentialsVerifiedAsync(ct).ConfigureAwait(false);
             }
@@ -1303,6 +1353,7 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
     private async Task TrySendCheckinAsync(CancellationToken ct)
     {
         var cfg = _config;
+        var configGeneration = Volatile.Read(ref _configGeneration);
         if (string.IsNullOrWhiteSpace(cfg.SyncServerUrl) ||
             string.IsNullOrWhiteSpace(cfg.DeviceKey) ||
             !SecretProtector.TryUnprotect(cfg.ProtectedSyncSessionToken, out var token) ||
@@ -1311,51 +1362,75 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
             return;
         }
 
-        var net = HostServiceManager.GetLocalNetworkInfo();
-        var gpus = HostServiceManager.DetectGpuEncoders();
-        var hostStatus = HostServiceManager.GetHostStatus(ResolveSunshineExe(cfg));
-        HardwareMetricsSnapshot? hardwareMetrics = null;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_checkinCtsLock)
+        {
+            _activeCheckinCts = linkedCts;
+        }
+
         try
         {
-            hardwareMetrics = await _hostOps.SampleHardwareMetricsAsync(ct).ConfigureAwait(false);
-        }
-        catch
-        {
-        }
+            if (Volatile.Read(ref _configGeneration) != configGeneration)
+                return;
 
-        var req = new SyncCheckinRequest(
-            DeviceKey: cfg.DeviceKey,
-            Name: cfg.DeviceName ?? net.HostName,
-            Hostname: net.HostName,
-            LanIpv4: net.IPv4Addresses.FirstOrDefault(),
-            LanIpv6: net.IPv6Addresses.FirstOrDefault(),
-            SunshineReady: hostStatus.SunshineInstalled && hostStatus.SunshineRunning,
-            SunshinePort: SunshineManager.DefaultStreamPort,
-            AgentPort: cfg.AgentPort > 0 ? cfg.AgentPort : AgentIpcConstants.DefaultAgentPort,
-            SecurityPinRequired: cfg.SecurityPinRequired,
-            GpuEncoder: gpus.FirstOrDefault()?.EncoderName,
-            OsVersion: AgentIpcConstants.GetOsVersionDisplay(),
-            HardwareMetrics: hardwareMetrics);
-
-        var result = await _syncClient.CheckinDeviceAsync(
-            cfg.SyncServerUrl,
-            token,
-            req,
-            cfg.SyncServerCertThumbprint,
-            allowTrustOnFirstUse: false,
-            ct).ConfigureAwait(false);
-
-        _lastCheckinUtc = result.ServerTimeUtc;
-        _lastError = null;
-
-        var assignedIp = result.Device.VirtualIpv4;
-        if (!string.IsNullOrWhiteSpace(assignedIp))
-        {
-            await _configLock.WaitAsync(ct).ConfigureAwait(false);
+            var checkinCt = linkedCts.Token;
+            var net = HostServiceManager.GetLocalNetworkInfo();
+            var gpus = HostServiceManager.DetectGpuEncoders();
+            var hostStatus = HostServiceManager.GetHostStatus(ResolveSunshineExe(cfg));
+            HardwareMetricsSnapshot? hardwareMetrics = null;
             try
             {
+                hardwareMetrics = await _hostOps.SampleHardwareMetricsAsync(checkinCt).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+
+            var req = new SyncCheckinRequest(
+                DeviceKey: cfg.DeviceKey,
+                Name: cfg.DeviceName ?? net.HostName,
+                Hostname: net.HostName,
+                LanIpv4: net.IPv4Addresses.FirstOrDefault(),
+                LanIpv6: net.IPv6Addresses.FirstOrDefault(),
+                SunshineReady: hostStatus.SunshineInstalled && hostStatus.SunshineRunning,
+                SunshinePort: SunshineManager.DefaultStreamPort,
+                AgentPort: cfg.AgentPort > 0 ? cfg.AgentPort : AgentIpcConstants.DefaultAgentPort,
+                SecurityPinRequired: cfg.SecurityPinRequired,
+                GpuEncoder: gpus.FirstOrDefault()?.EncoderName,
+                OsVersion: AgentIpcConstants.GetOsVersionDisplay(),
+                HardwareMetrics: hardwareMetrics);
+
+            var result = await _syncClient.CheckinDeviceAsync(
+                cfg.SyncServerUrl,
+                token,
+                req,
+                cfg.SyncServerCertThumbprint,
+                allowTrustOnFirstUse: false,
+                checkinCt).ConfigureAwait(false);
+
+            if (Volatile.Read(ref _configGeneration) != configGeneration)
+                return;
+
+            await _configLock.WaitAsync(checkinCt).ConfigureAwait(false);
+            try
+            {
+                if (Volatile.Read(ref _configGeneration) != configGeneration)
+                    return;
+
                 var latestCfg = _config;
-                if (latestCfg.EasyTier is { } etCfg &&
+                if (string.IsNullOrWhiteSpace(latestCfg.SyncServerUrl) ||
+                    !string.Equals(latestCfg.SyncServerUrl, cfg.SyncServerUrl, StringComparison.Ordinal) ||
+                    !string.Equals(latestCfg.ProtectedSyncSessionToken, cfg.ProtectedSyncSessionToken, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _lastCheckinUtc = result.ServerTimeUtc;
+                _lastError = null;
+
+                var assignedIp = result.Device.VirtualIpv4;
+                if (!string.IsNullOrWhiteSpace(assignedIp) &&
+                    latestCfg.EasyTier is { } etCfg &&
                     !string.Equals(StripCidr(etCfg.VirtualIpv4), assignedIp, StringComparison.Ordinal))
                 {
                     var updatedEt = etCfg with
@@ -1366,7 +1441,7 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
                     };
                     _config = latestCfg with { EasyTier = updatedEt };
                     SaveConfigToDisk(_config);
-                    await ReconcileEasyTierAsync(forceRestart: true, ct).ConfigureAwait(false);
+                    await ReconcileEasyTierAsync(forceRestart: true, checkinCt).ConfigureAwait(false);
                 }
             }
             finally
@@ -1374,6 +1449,43 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
                 _configLock.Release();
             }
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Checkin was cancelled due to a concurrent config/mode switch.
+        }
+        finally
+        {
+            lock (_checkinCtsLock)
+            {
+                if (ReferenceEquals(_activeCheckinCts, linkedCts))
+                    _activeCheckinCts = null;
+            }
+        }
+    }
+
+    private void CancelActiveCheckin()
+    {
+        lock (_checkinCtsLock)
+        {
+            try { _activeCheckinCts?.Cancel(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private void ClearEasyTierError()
+    {
+        if (_lastError is not null && _lastError.StartsWith("EasyTier", StringComparison.Ordinal))
+            _lastError = null;
+    }
+
+    private static string? UnwrapOptionalSecret(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return null;
+
+        if (SecretProtector.TryUnprotect(value, out var unwrapped) && !string.IsNullOrEmpty(unwrapped))
+            return unwrapped;
+
+        return value;
     }
 
     private void LoadConfigFromDisk()

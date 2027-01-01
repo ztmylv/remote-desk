@@ -24,18 +24,18 @@ internal sealed class LocalHostPeerHost : IDisposable
 
     private AgentPeerServer? _server;
     private CancellationTokenSource? _watchdogCts;
-    private bool _hostModeEnabled;
-    private string _deviceKey = "";
-    private string _deviceName = Environment.MachineName;
-    private string? _authKey;
-    private string? _sunshineExe;
-    private bool _securityPinRequired;
-    private string? _securityPinSalt;
-    private string? _securityPinHash;
-    private bool _liteConsoleFilesEnabled = LiteConsolePolicy.DefaultFilesEnabled;
-    private bool _liteConsoleProcessesEnabled = LiteConsolePolicy.DefaultProcessesEnabled;
-    private bool _liteConsoleTerminalEnabled = LiteConsolePolicy.DefaultTerminalEnabled;
-    private bool _liveThumbnailEnabled = LiteConsolePolicy.DefaultLiveThumbnailEnabled;
+    private volatile bool _hostModeEnabled;
+    private volatile string _deviceKey = "";
+    private volatile string _deviceName = Environment.MachineName;
+    private volatile string? _authKey;
+    private volatile string? _sunshineExe;
+    private volatile bool _securityPinRequired;
+    private volatile string? _securityPinSalt;
+    private volatile string? _securityPinHash;
+    private volatile bool _liteConsoleFilesEnabled = LiteConsolePolicy.DefaultFilesEnabled;
+    private volatile bool _liteConsoleProcessesEnabled = LiteConsolePolicy.DefaultProcessesEnabled;
+    private volatile bool _liteConsoleTerminalEnabled = LiteConsolePolicy.DefaultTerminalEnabled;
+    private volatile bool _liveThumbnailEnabled = LiteConsolePolicy.DefaultLiveThumbnailEnabled;
 
     public bool IsListening => _server is not null;
 

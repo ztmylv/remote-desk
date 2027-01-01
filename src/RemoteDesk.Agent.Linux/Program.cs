@@ -200,6 +200,14 @@ internal static class Program
             Console.WriteLine($"本机被控配置:   {(settings.HostModeEnabled ? "已开启" : "已关闭")} | 独立安全密码: {(settings.SecurityPinRequired ? "已开启" : "已关闭")}");
         }
 
+        var effectiveMode = settings.GetEffectiveNetworkMode();
+        Console.WriteLine($"网络模式:       {effectiveMode.GetDisplayLabel()}");
+        if (effectiveMode == NetworkMode.DirectP2P && settings.DirectP2P is { HasCredentials: true } p2p)
+        {
+            var effectivePeers = PublicRelayCatalog.MergeEffectivePeerUrls(p2p, settings.PublicRelayCache);
+            var labelSuffix = string.IsNullOrWhiteSpace(p2p.Label) ? "" : $" ({p2p.Label})";
+            Console.WriteLine($"P2P 组网:       {p2p.NetworkName}{labelSuffix} | 引导节点: {effectivePeers.Count} 个");
+        }
         Console.WriteLine($"同步账号:       {(settings.Account is { Username.Length: > 0 } acc ? $"{acc.Username} @ {acc.ServerUrl}" : "未登录")}");
         Console.WriteLine($"EasyTier 引擎:  {etEngine.State} ({etEngine.ExecutablePath ?? "-"})");
         Console.WriteLine($"Sunshine 引擎:  {ssEngine.State} ({ssEngine.ExecutablePath ?? "-"})");
@@ -330,6 +338,7 @@ internal static class Program
 
             var updatedSettings = settings with
             {
+                NetworkMode = NetworkMode.CloudSync,
                 Account = updatedAccount,
                 EasyTier = updatedEasyTier,
             };
@@ -635,14 +644,66 @@ internal static class Program
         if (await LinuxAgentIpcClient.TryGetStatusAsync().ConfigureAwait(false) is null)
             return false;
 
-        var acc = settings.Account;
-        var authKey = plainAuthKeyOverride;
-        if (string.IsNullOrEmpty(authKey) && !string.IsNullOrEmpty(acc?.MeshConfig?.AgentAuthKey))
-            SecretProtector.TryUnprotect(acc.MeshConfig.AgentAuthKey, out authKey);
+        var mode = settings.GetEffectiveNetworkMode();
+        EasyTierConfig? effectiveEasyTier;
+        string? accountId;
+        string? authKey = plainAuthKeyOverride;
+        string? syncServerUrl;
+        string? syncServerCertThumbprint;
+        string? sessionToken = plainTokenOverride;
 
-        var sessionToken = plainTokenOverride;
-        if (string.IsNullOrEmpty(sessionToken) && !string.IsNullOrEmpty(acc?.ProtectedSessionToken))
-            SecretProtector.TryUnprotect(acc.ProtectedSessionToken, out sessionToken);
+        if (mode == NetworkMode.DirectP2P)
+        {
+            accountId = null;
+            syncServerUrl = null;
+            syncServerCertThumbprint = null;
+            sessionToken = null;
+            effectiveEasyTier = null;
+
+            if (settings.DirectP2P is { HasCredentials: true } p2p)
+            {
+                var secret = p2p.TryUnprotectNetworkSecret();
+                if (!string.IsNullOrEmpty(secret))
+                {
+                    var cachedPeerUrls = settings.PublicRelayCache?.Peers?
+                        .Where(p => p.EnabledByDefault)
+                        .Select(p => p.Url);
+                    try
+                    {
+                        effectiveEasyTier = p2p.ToEasyTierConfig(secret, cachedPeerUrls);
+                    }
+                    catch (ArgumentException)
+                    {
+                        effectiveEasyTier = null;
+                    }
+
+                    if (string.IsNullOrEmpty(authKey))
+                        authKey = DirectP2PKeyDeriver.DeriveAgentAuthKey(p2p.NetworkName, secret);
+                }
+            }
+        }
+        else if (mode == NetworkMode.Manual)
+        {
+            accountId = null;
+            syncServerUrl = null;
+            syncServerCertThumbprint = null;
+            sessionToken = null;
+            effectiveEasyTier = settings.EasyTier;
+        }
+        else
+        {
+            var acc = settings.Account;
+            if (string.IsNullOrEmpty(authKey) && !string.IsNullOrEmpty(acc?.MeshConfig?.AgentAuthKey))
+                SecretProtector.TryUnprotect(acc.MeshConfig.AgentAuthKey, out authKey);
+
+            if (string.IsNullOrEmpty(sessionToken) && !string.IsNullOrEmpty(acc?.ProtectedSessionToken))
+                SecretProtector.TryUnprotect(acc.ProtectedSessionToken, out sessionToken);
+
+            accountId = acc is { UserId.Length: > 0 } ? acc.UserId : null;
+            syncServerUrl = acc is { ServerUrl.Length: > 0 } ? acc.ServerUrl : null;
+            syncServerCertThumbprint = string.IsNullOrEmpty(syncServerUrl) ? null : acc?.ServerCertThumbprint;
+            effectiveEasyTier = settings.EasyTier;
+        }
 
         var deviceKey = EnsureLocalDeviceKey(settings, out settings);
         var net = HostServiceManager.GetLocalNetworkInfo();
@@ -651,19 +712,23 @@ internal static class Program
         var payload = new AgentApplyConfigPayload(
             EasyTierExecutablePath: EasyTierManager.FindCoreExecutable(settings.EasyTierPath, null),
             SunshineExecutablePath: HostServiceManager.FindSunshineExecutable(settings.SunshinePath, null),
-            EasyTier: settings.EasyTier,
+            EasyTier: effectiveEasyTier,
             HostModeEnabled: settings.HostModeEnabled,
             DeviceKey: deviceKey,
             DeviceName: localName,
-            AccountId: acc is { UserId.Length: > 0 } ? acc.UserId : null,
+            AccountId: accountId,
             AgentAuthKey: authKey,
             AgentPort: AgentIpcConstants.DefaultAgentPort,
             SecurityPinRequired: settings.SecurityPinRequired,
             SecurityPinSalt: settings.SecurityPinSalt,
             SecurityPinHash: settings.SecurityPinHash,
-            SyncServerUrl: acc is { ServerUrl.Length: > 0 } ? acc.ServerUrl : null,
-            SyncServerCertThumbprint: acc?.ServerCertThumbprint,
-            SyncSessionToken: sessionToken);
+            SyncServerUrl: syncServerUrl,
+            SyncServerCertThumbprint: syncServerCertThumbprint,
+            SyncSessionToken: sessionToken,
+            LiteConsoleFilesEnabled: settings.LiteConsoleFilesEnabled,
+            LiteConsoleProcessesEnabled: settings.LiteConsoleProcessesEnabled,
+            LiteConsoleTerminalEnabled: settings.LiteConsoleTerminalEnabled,
+            LiveThumbnailEnabled: settings.LiveThumbnailEnabled);
 
         var (ok, _, _) = await LinuxAgentIpcClient.ApplyConfigAsync(payload).ConfigureAwait(false);
         return ok;
