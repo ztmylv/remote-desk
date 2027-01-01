@@ -95,6 +95,8 @@ internal sealed class EasyTierRouteModeJsonConverter : JsonConverter<EasyTierRou
 
 internal sealed record EasyTierConfig
 {
+    public const int MaxEffectivePeerUrls = 6;
+
     private const int MaxTokenLength = 128;
     private const int MaxPeerUrlLength = 256;
 
@@ -135,6 +137,9 @@ internal sealed record EasyTierConfig
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FallbackPeerUrl { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? PeerUrls { get; init; }
+
     public bool EnableRelayFallback { get; init; } = true;
 
     public bool AutoStartWithApp { get; init; }
@@ -143,15 +148,30 @@ internal sealed record EasyTierConfig
 
     public IReadOnlyList<string> GetEffectivePeerUrls()
     {
-        var urls = new List<string>(2);
-        if (!string.IsNullOrWhiteSpace(PeerUrl))
-            urls.Add(PeerUrl.Trim());
+        var urls = new List<string>(MaxEffectivePeerUrls);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (!string.IsNullOrWhiteSpace(FallbackPeerUrl))
+        void TryAdd(string? raw)
         {
-            var fallback = FallbackPeerUrl.Trim();
-            if (!urls.Any(existing => string.Equals(existing, fallback, StringComparison.OrdinalIgnoreCase)))
-                urls.Add(fallback);
+            if (urls.Count >= MaxEffectivePeerUrls || string.IsNullOrWhiteSpace(raw))
+                return;
+
+            var trimmed = raw.Trim();
+            if (seen.Add(trimmed))
+                urls.Add(trimmed);
+        }
+
+        TryAdd(PeerUrl);
+        TryAdd(FallbackPeerUrl);
+
+        if (PeerUrls is not null)
+        {
+            foreach (var extra in PeerUrls)
+            {
+                TryAdd(extra);
+                if (urls.Count >= MaxEffectivePeerUrls)
+                    break;
+            }
         }
 
         return urls;
@@ -174,6 +194,36 @@ internal sealed record EasyTierConfig
             fallbackPeerUrl = null;
         }
 
+        IReadOnlyList<string>? validatedPeerUrls = null;
+        if (config.PeerUrls is not null)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var totalEffective = 0;
+            if (!string.IsNullOrEmpty(peerUrl) && seen.Add(peerUrl))
+                totalEffective++;
+            if (!string.IsNullOrEmpty(fallbackPeerUrl) && seen.Add(fallbackPeerUrl))
+                totalEffective++;
+
+            var extras = new List<string>(Math.Min(config.PeerUrls.Count, MaxEffectivePeerUrls));
+            foreach (var rawExtra in config.PeerUrls)
+            {
+                if (string.IsNullOrEmpty(rawExtra))
+                    continue;
+
+                var validatedExtra = ValidatePeerUrl(rawExtra);
+                if (!string.IsNullOrEmpty(validatedExtra) &&
+                    seen.Add(validatedExtra) &&
+                    totalEffective < MaxEffectivePeerUrls)
+                {
+                    extras.Add(validatedExtra);
+                    totalEffective++;
+                }
+            }
+
+            if (extras.Count > 0)
+                validatedPeerUrls = extras;
+        }
+
         string? virtualIpv4 = config.VirtualIpv4;
         if (!config.AutoAssignIpv4 && !string.IsNullOrEmpty(virtualIpv4))
         {
@@ -187,6 +237,7 @@ internal sealed record EasyTierConfig
             VirtualIpv4 = virtualIpv4,
             PeerUrl = peerUrl,
             FallbackPeerUrl = fallbackPeerUrl,
+            PeerUrls = validatedPeerUrls,
         };
     }
 

@@ -37,6 +37,18 @@ internal sealed record AppSettings
     public AccountSettings? Account { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NetworkMode? NetworkMode { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DirectP2PConfig? DirectP2P { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<DirectP2PCachedDevice>? DirectP2PCachedDevices { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PublicRelayCache? PublicRelayCache { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? LocalDeviceKey { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -86,6 +98,8 @@ internal sealed record AppSettings
     public bool LiteConsoleTerminalEnabled { get; init; } = LiteConsolePolicy.DefaultTerminalEnabled;
 
     public bool LiveThumbnailEnabled { get; init; } = LiteConsolePolicy.DefaultLiveThumbnailEnabled;
+
+    public NetworkMode GetEffectiveNetworkMode() => NetworkModeExtensions.ResolveEffective(this);
 }
 
 internal static class ReplaySettingsPolicy
@@ -566,6 +580,10 @@ internal sealed class SettingsStore(string path)
         public bool HostModeEnabled { get; init; }
         public StreamOptions? DefaultStream { get; init; }
         public AccountSettings? Account { get; init; }
+        public NetworkMode? NetworkMode { get; init; }
+        public DirectP2PConfig? DirectP2P { get; init; }
+        public IReadOnlyList<DirectP2PCachedDevice?>? DirectP2PCachedDevices { get; init; }
+        public PublicRelayCache? PublicRelayCache { get; init; }
         public string? LocalDeviceKey { get; init; }
         public string? LocalDeviceName { get; init; }
         public IReadOnlyDictionary<string, string>? DeviceAliases { get; init; }
@@ -623,6 +641,10 @@ internal sealed class SettingsStore(string path)
                 ? EasyTierConfig.Validate(enabledEasyTier)
                 : stored.EasyTier;
 
+            var normalizedDirectP2P = NormalizeDirectP2POnLoad(stored.DirectP2P);
+            var normalizedCachedDevices = NormalizeCachedDevices(stored.DirectP2PCachedDevices);
+            var normalizedPublicRelayCache = NormalizePublicRelayCache(stored.PublicRelayCache);
+
             var normalizedLocalName = string.IsNullOrWhiteSpace(stored.LocalDeviceName)
                 ? null
                 : stored.LocalDeviceName.Trim();
@@ -654,6 +676,10 @@ internal sealed class SettingsStore(string path)
                 HostModeEnabled = stored.HostModeEnabled,
                 DefaultStream = validatedDefaultStream,
                 Account = stored.Account,
+                NetworkMode = stored.NetworkMode,
+                DirectP2P = normalizedDirectP2P,
+                DirectP2PCachedDevices = normalizedCachedDevices,
+                PublicRelayCache = normalizedPublicRelayCache,
                 LocalDeviceKey = stored.LocalDeviceKey,
                 LocalDeviceName = normalizedLocalName,
                 DeviceAliases = normalizedAliases,
@@ -689,8 +715,15 @@ internal sealed class SettingsStore(string path)
         if (settings.EasyTier is { Enabled: true } enabledEasyTier)
             EasyTierConfig.Validate(enabledEasyTier);
 
+        var normalizedDirectP2P = NormalizeDirectP2POnSave(settings.DirectP2P);
+        var normalizedCachedDevices = NormalizeCachedDevices(settings.DirectP2PCachedDevices);
+        var normalizedPublicRelayCache = NormalizePublicRelayCache(settings.PublicRelayCache);
+
         var normalized = settings with
         {
+            DirectP2P = normalizedDirectP2P,
+            DirectP2PCachedDevices = normalizedCachedDevices,
+            PublicRelayCache = normalizedPublicRelayCache,
             ReplayDurationSeconds = ReplaySettingsPolicy.NormalizeReplayDurationSeconds(settings.ReplayDurationSeconds),
             ReplayMaxMemoryMb = ReplaySettingsPolicy.NormalizeReplayMaxMemoryMb(settings.ReplayMaxMemoryMb),
             RecordingOutputDirectory = ReplaySettingsPolicy.NormalizeOutputDirectory(settings.RecordingOutputDirectory),
@@ -707,5 +740,153 @@ internal sealed class SettingsStore(string path)
         {
             File.Delete(temporaryPath);
         }
+    }
+
+    private static DirectP2PConfig? NormalizeDirectP2POnLoad(DirectP2PConfig? raw)
+    {
+        if (raw is null)
+            return null;
+
+        string? normalizedLabel = null;
+        if (!string.IsNullOrWhiteSpace(raw.Label))
+        {
+            var trimmed = new string(raw.Label.Trim().Where(c => !char.IsControl(c)).ToArray()).Trim();
+            if (trimmed.Length > 0)
+                normalizedLabel = trimmed.Length > DirectP2PInviteUri.MaxLabelLength
+                    ? trimmed[..DirectP2PInviteUri.MaxLabelLength]
+                    : trimmed;
+        }
+
+        IReadOnlyList<string>? normalizedPeers = null;
+        if (raw.PeerUrls is { Count: > 0 })
+        {
+            var validPeers = new List<string>(raw.PeerUrls.Count);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in raw.PeerUrls)
+            {
+                if (string.IsNullOrWhiteSpace(item))
+                    continue;
+                try
+                {
+                    var validated = EasyTierConfig.ValidatePeerUrl(item.Trim());
+                    if (!string.IsNullOrEmpty(validated) && seen.Add(validated))
+                        validPeers.Add(validated);
+                }
+                catch (ArgumentException)
+                {
+                    // Skip malformed peer URLs when loading legacy/edited settings.
+                }
+            }
+            if (validPeers.Count > 0)
+                normalizedPeers = validPeers;
+        }
+
+        return raw with
+        {
+            Label = normalizedLabel,
+            NetworkName = raw.NetworkName?.Trim() ?? "",
+            ProtectedNetworkSecret = raw.ProtectedNetworkSecret ?? "",
+            PeerUrls = normalizedPeers,
+        };
+    }
+
+    private static DirectP2PConfig? NormalizeDirectP2POnSave(DirectP2PConfig? raw)
+    {
+        if (raw is null)
+            return null;
+
+        var normalizedLabel = DirectP2PInviteUri.NormalizeLabel(raw.Label);
+        var normalizedPeers = DirectP2PConfig.NormalizePeerUrls(raw.PeerUrls);
+        var networkName = raw.NetworkName?.Trim() ?? "";
+
+        if (raw.Enabled && !string.IsNullOrEmpty(networkName))
+            networkName = EasyTierConfig.ValidateNetworkToken(networkName, nameof(raw.NetworkName));
+
+        var protectedConfig = (raw with
+        {
+            Label = normalizedLabel,
+            NetworkName = networkName,
+            PeerUrls = normalizedPeers.Count > 0 ? normalizedPeers : null,
+        }).EnsureSecretProtected();
+
+        return protectedConfig;
+    }
+
+    private static IReadOnlyList<DirectP2PCachedDevice>? NormalizeCachedDevices(
+        IReadOnlyList<DirectP2PCachedDevice?>? raw)
+    {
+        if (raw is null || raw.Count == 0)
+            return null;
+
+        var byKey = new Dictionary<string, DirectP2PCachedDevice>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in raw)
+        {
+            if (entry is null || string.IsNullOrWhiteSpace(entry.DeviceKey))
+                continue;
+
+            var key = entry.DeviceKey.Trim();
+            var normalizedEntry = entry with
+            {
+                DeviceKey = key,
+                DeviceName = string.IsNullOrWhiteSpace(entry.DeviceName) ? key : entry.DeviceName.Trim(),
+                LastVirtualIpv4 = string.IsNullOrWhiteSpace(entry.LastVirtualIpv4) ? null : entry.LastVirtualIpv4.Trim(),
+                SunshinePort = entry.SunshinePort is > 0 and <= 65535
+                    ? entry.SunshinePort
+                    : SunshineManager.DefaultStreamPort,
+                AgentPort = entry.AgentPort is > 0 and <= 65535
+                    ? entry.AgentPort
+                    : AgentIpcConstants.DefaultAgentPort,
+                AgentVersion = string.IsNullOrWhiteSpace(entry.AgentVersion) ? null : entry.AgentVersion.Trim(),
+                HardwareSummary = string.IsNullOrWhiteSpace(entry.HardwareSummary) ? null : entry.HardwareSummary.Trim(),
+            };
+
+            if (!byKey.TryGetValue(key, out var existing) || normalizedEntry.LastSeenUtc >= existing.LastSeenUtc)
+                byKey[key] = normalizedEntry;
+        }
+
+        if (byKey.Count == 0)
+            return null;
+
+        return byKey.Values
+            .OrderByDescending(d => d.LastSeenUtc)
+            .ThenBy(d => d.DeviceKey, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static PublicRelayCache? NormalizePublicRelayCache(PublicRelayCache? raw)
+    {
+        if (raw?.Peers is null || raw.Peers.Count == 0)
+            return null;
+
+        var valid = new List<PublicRelayPeerEntry>(raw.Peers.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in raw.Peers)
+        {
+            if (entry is null || string.IsNullOrWhiteSpace(entry.Url))
+                continue;
+
+            try
+            {
+                var validatedUrl = EasyTierConfig.ValidatePeerUrl(entry.Url.Trim());
+                if (!string.IsNullOrEmpty(validatedUrl) && seen.Add(validatedUrl))
+                {
+                    var label = string.IsNullOrWhiteSpace(entry.Label) ? validatedUrl : entry.Label.Trim();
+                    var region = string.IsNullOrWhiteSpace(entry.Region) ? null : entry.Region.Trim();
+                    valid.Add(new PublicRelayPeerEntry(validatedUrl, label, region, entry.EnabledByDefault));
+                }
+            }
+            catch (ArgumentException)
+            {
+                // Skip invalid cached URLs.
+            }
+        }
+
+        if (valid.Count == 0)
+            return null;
+
+        return new PublicRelayCache(
+            Peers: valid,
+            FetchedAtUtc: raw.FetchedAtUtc,
+            SourceUrl: string.IsNullOrWhiteSpace(raw.SourceUrl) ? null : raw.SourceUrl.Trim());
     }
 }

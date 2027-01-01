@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "updatedAt": "2026-04-12",
+  "peers": [
+    {
+      "url": "tcp://public.easytier.cn:11010",
+      "label": "EasyTier 官方公共节点 (TCP)",
+      "region": "CN",
+      "enabledByDefault": true
+    },
+    {
+      "url": "udp://public.easytier.cn:11010",
+      "label": "EasyTier 官方公共节点 (UDP)",
+      "region": "CN",
+      "enabledByDefault": true
+    },
+    {
+      "url": "tcp://public.easytier.top:11010",
+      "label": "EasyTier 备用公共节点 (TCP)",
+      "region": "CN",
+      "enabledByDefault": true
+    }
+  ]
+}
