@@ -93,6 +93,9 @@ public struct EasyTierNoTunConfig: Codable, Equatable, Sendable {
         var normalizedPeers: [String] = []
         var seenPeers = Set<String>()
         for rawPeer in peerUrls {
+            if normalizedPeers.count >= EasyTierConfig.maxEffectivePeerUrls {
+                break
+            }
             let trimmed = rawPeer.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let validPeer = try EasyTierConfig.validatePeerUrl(trimmed)
@@ -196,12 +199,18 @@ public struct EasyTierNoTunConfig: Codable, Equatable, Sendable {
         lines.append("network_name = \(Self.tomlString(networkName))")
         lines.append("network_secret = \(Self.tomlString(networkSecret))")
 
+        var emittedPeers = Set<String>()
         for peer in peerUrls {
+            if emittedPeers.count >= EasyTierConfig.maxEffectivePeerUrls {
+                break
+            }
             let trimmed = peer.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            lines.append("")
-            lines.append("[[peer]]")
-            lines.append("uri = \(Self.tomlString(trimmed))")
+            if emittedPeers.insert(trimmed.lowercased()).inserted {
+                lines.append("")
+                lines.append("[[peer]]")
+                lines.append("uri = \(Self.tomlString(trimmed))")
+            }
         }
 
         for rule in portForwards {
@@ -536,6 +545,34 @@ public enum EasyTierNoTunConfigBuilder {
             enableEncryption: enableEncryption,
             latencyFirst: easyTierConfig.routeMode.usesLatencyFirst,
             disableP2p: easyTierConfig.routeMode.disablesP2p
+        )
+    }
+
+    public static func build(
+        directP2PConfig: DirectP2PConfig,
+        plaintextNetworkSecret: String,
+        cachedRemotePublicPeerUrls: [String]? = nil,
+        targetVirtualIp: String? = nil,
+        sunshinePort: Int = defaultSunshinePort,
+        agentPort: Int = defaultAgentPort,
+        extraRtspPort: Int? = nil,
+        hostname: String? = nil,
+        instanceName: String = defaultInstanceName,
+        enableEncryption: Bool = true
+    ) throws -> EasyTierNoTunConfig {
+        let easyTierConfig = try directP2PConfig.toEasyTierConfig(
+            plaintextNetworkSecret: plaintextNetworkSecret,
+            cachedRemotePublicPeerUrls: cachedRemotePublicPeerUrls
+        )
+        return try build(
+            easyTierConfig: easyTierConfig,
+            targetVirtualIp: targetVirtualIp,
+            sunshinePort: sunshinePort,
+            agentPort: agentPort,
+            extraRtspPort: extraRtspPort,
+            hostname: hostname,
+            instanceName: instanceName,
+            enableEncryption: enableEncryption
         )
     }
 

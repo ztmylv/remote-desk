@@ -32,6 +32,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var hostModeEnabled: Bool
     public var defaultStream: StreamOptions?
     public var account: AccountSettings?
+    public var networkMode: NetworkMode?
+    public var directP2P: DirectP2PConfig?
+    public var directP2PCachedDevices: [DirectP2PCachedDevice]?
+    public var publicRelayCache: PublicRelayCache?
     public var localDeviceKey: String?
     public var localDeviceName: String?
     public var deviceAliases: [String: String]?
@@ -68,6 +72,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case hostModeEnabled
         case defaultStream
         case account
+        case networkMode
+        case directP2P
+        case directP2PCachedDevices
+        case publicRelayCache
         case localDeviceKey
         case localDeviceName
         case deviceAliases
@@ -100,6 +108,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hostModeEnabled: Bool = false,
         defaultStream: StreamOptions? = nil,
         account: AccountSettings? = nil,
+        networkMode: NetworkMode? = nil,
+        directP2P: DirectP2PConfig? = nil,
+        directP2PCachedDevices: [DirectP2PCachedDevice]? = nil,
+        publicRelayCache: PublicRelayCache? = nil,
         localDeviceKey: String? = nil,
         localDeviceName: String? = nil,
         deviceAliases: [String: String]? = nil,
@@ -130,6 +142,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.hostModeEnabled = hostModeEnabled
         self.defaultStream = defaultStream
         self.account = account
+        self.networkMode = networkMode
+        self.directP2P = directP2P
+        self.directP2PCachedDevices = directP2PCachedDevices
+        self.publicRelayCache = publicRelayCache
         self.localDeviceKey = localDeviceKey
         self.localDeviceName = localDeviceName
         self.deviceAliases = deviceAliases
@@ -164,6 +180,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.hostModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .hostModeEnabled) ?? false
         self.defaultStream = try c.decodeIfPresent(StreamOptions.self, forKey: .defaultStream)
         self.account = try c.decodeIfPresent(AccountSettings.self, forKey: .account)
+        self.networkMode = try c.decodeIfPresent(NetworkMode.self, forKey: .networkMode)
+        self.directP2P = try c.decodeIfPresent(DirectP2PConfig.self, forKey: .directP2P)
+        self.directP2PCachedDevices = try c.decodeIfPresent([DirectP2PCachedDevice].self, forKey: .directP2PCachedDevices)
+        self.publicRelayCache = try c.decodeIfPresent(PublicRelayCache.self, forKey: .publicRelayCache)
         self.localDeviceKey = try c.decodeIfPresent(String.self, forKey: .localDeviceKey)
         self.localDeviceName = try c.decodeIfPresent(String.self, forKey: .localDeviceName)
         self.deviceAliases = try c.decodeIfPresent([String: String].self, forKey: .deviceAliases)
@@ -188,21 +208,32 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.liteConsoleTerminalEnabled = try c.decodeIfPresent(Bool.self, forKey: .liteConsoleTerminalEnabled) ?? LiteConsolePolicy.defaultTerminalEnabled
         self.liveThumbnailEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveThumbnailEnabled) ?? LiteConsolePolicy.defaultLiveThumbnailEnabled
     }
+
+    public func getEffectiveNetworkMode() -> NetworkMode {
+        NetworkMode.resolveEffective(settings: self)
+    }
+
+    public var effectiveNetworkMode: NetworkMode {
+        getEffectiveNetworkMode()
+    }
 }
 
 public final class SettingsStore: @unchecked Sendable {
     public let settingsURL: URL
+    public let secretKeyDirectoryOverride: URL?
 
     public convenience init() {
-        self.init(url: Self.getDefaultSettingsURL())
+        self.init(url: Self.getDefaultSettingsURL(), secretKeyDirectoryOverride: nil)
     }
 
-    public init(url: URL) {
+    public init(url: URL, secretKeyDirectoryOverride: URL? = nil) {
         self.settingsURL = url
+        self.secretKeyDirectoryOverride = secretKeyDirectoryOverride
     }
 
-    public init(path: String) {
+    public init(path: String, secretKeyDirectoryOverride: URL? = nil) {
         self.settingsURL = URL(fileURLWithPath: path)
+        self.secretKeyDirectoryOverride = secretKeyDirectoryOverride
     }
 
     public static func getDefaultSettingsURL() -> URL {
@@ -227,6 +258,10 @@ public final class SettingsStore: @unchecked Sendable {
         let hostModeEnabled: Bool?
         let defaultStream: StreamOptions?
         let account: AccountSettings?
+        let networkMode: NetworkMode?
+        let directP2P: DirectP2PConfig?
+        let directP2PCachedDevices: [DirectP2PCachedDevice?]?
+        let publicRelayCache: PublicRelayCache?
         let localDeviceKey: String?
         let localDeviceName: String?
         let deviceAliases: [String: String]?
@@ -300,6 +335,10 @@ public final class SettingsStore: @unchecked Sendable {
             validatedEasyTier = stored.easyTier
         }
 
+        let normalizedDirectP2P = Self.normalizeDirectP2POnLoad(stored.directP2P)
+        let normalizedCachedDevices = Self.normalizeCachedDevices(stored.directP2PCachedDevices)
+        let normalizedPublicRelayCache = Self.normalizePublicRelayCache(stored.publicRelayCache)
+
         let normalizedLocalName: String?
         if let rawName = stored.localDeviceName?.trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty {
             normalizedLocalName = rawName
@@ -333,6 +372,10 @@ public final class SettingsStore: @unchecked Sendable {
             hostModeEnabled: stored.hostModeEnabled ?? false,
             defaultStream: validatedDefaultStream,
             account: stored.account,
+            networkMode: stored.networkMode,
+            directP2P: normalizedDirectP2P,
+            directP2PCachedDevices: normalizedCachedDevices,
+            publicRelayCache: normalizedPublicRelayCache,
             localDeviceKey: stored.localDeviceKey,
             localDeviceName: normalizedLocalName,
             deviceAliases: normalizedAliases,
@@ -361,13 +404,25 @@ public final class SettingsStore: @unchecked Sendable {
             _ = try EasyTierConfig.validate(et)
         }
 
+        var normalized = settings
+        normalized.directP2P = try Self.normalizeDirectP2POnSave(
+            settings.directP2P,
+            keyDirectoryOverride: secretKeyDirectoryOverride
+        )
+        normalized.directP2PCachedDevices = Self.normalizeCachedDevices(
+            settings.directP2PCachedDevices?.map { Optional($0) }
+        )
+        normalized.publicRelayCache = Self.normalizePublicRelayCache(settings.publicRelayCache)
+        normalized.replayDurationSeconds = AppSettings.normalizeReplayDurationSeconds(settings.replayDurationSeconds)
+        normalized.replayMaxMemoryMb = AppSettings.normalizeReplayMaxMemoryMb(settings.replayMaxMemoryMb)
+
         let fm = FileManager.default
         let dir = settingsURL.deletingLastPathComponent()
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(settings)
+        let data = try encoder.encode(normalized)
 
         let tempURL = dir.appendingPathComponent(".\(settingsURL.lastPathComponent).\(UUID().uuidString).tmp")
         defer { try? fm.removeItem(at: tempURL) }
@@ -378,5 +433,159 @@ public final class SettingsStore: @unchecked Sendable {
         } else {
             try fm.moveItem(at: tempURL, to: settingsURL)
         }
+    }
+
+    // MARK: - Direct P2P Normalization
+
+    private static func normalizeDirectP2POnLoad(_ raw: DirectP2PConfig?) -> DirectP2PConfig? {
+        guard let raw else { return nil }
+
+        var normalizedLabel: String? = nil
+        if let rawLabel = raw.label, !rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let strippedScalars = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.filter { scalar in
+                let v = scalar.value
+                return !(v < 0x20 || (v >= 0x7F && v <= 0x9F))
+            }
+            let cleaned = String(String.UnicodeScalarView(strippedScalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                normalizedLabel = cleaned.count > DirectP2PInviteUri.maxLabelLength
+                    ? String(cleaned.prefix(DirectP2PInviteUri.maxLabelLength))
+                    : cleaned
+            }
+        }
+
+        var normalizedPeers: [String]? = nil
+        if let rawPeers = raw.peerUrls, !rawPeers.isEmpty {
+            var validPeers: [String] = []
+            validPeers.reserveCapacity(rawPeers.count)
+            var seen = Set<String>()
+            for item in rawPeers {
+                let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if let validated = try? EasyTierConfig.validatePeerUrl(trimmed),
+                   !validated.isEmpty,
+                   seen.insert(validated.lowercased()).inserted {
+                    validPeers.append(validated)
+                }
+            }
+            if !validPeers.isEmpty {
+                normalizedPeers = validPeers
+            }
+        }
+
+        var copy = raw
+        copy.label = normalizedLabel
+        copy.networkName = raw.networkName.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.peerUrls = normalizedPeers
+        return copy
+    }
+
+    private static func normalizeDirectP2POnSave(
+        _ raw: DirectP2PConfig?,
+        keyDirectoryOverride: URL?
+    ) throws -> DirectP2PConfig? {
+        guard let raw else { return nil }
+
+        let normalizedLabel = try DirectP2PInviteUri.normalizeLabel(raw.label)
+        let normalizedPeers = try DirectP2PConfig.normalizePeerUrls(raw.peerUrls)
+        var networkName = raw.networkName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if raw.enabled && !networkName.isEmpty {
+            networkName = try EasyTierConfig.validateNetworkToken(networkName)
+        }
+
+        var copy = raw
+        copy.label = normalizedLabel
+        copy.networkName = networkName
+        copy.peerUrls = normalizedPeers.isEmpty ? nil : normalizedPeers
+        return try copy.ensureSecretProtected(keyDirectoryOverride: keyDirectoryOverride)
+    }
+
+    private static func normalizeCachedDevices(
+        _ raw: [DirectP2PCachedDevice?]?
+    ) -> [DirectP2PCachedDevice]? {
+        guard let raw, !raw.isEmpty else { return nil }
+
+        var byLowerKey: [String: DirectP2PCachedDevice] = [:]
+        for maybeEntry in raw {
+            guard let entry = maybeEntry else { continue }
+            let key = entry.deviceKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { continue }
+
+            let trimmedName = entry.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedIp = entry.lastVirtualIpv4?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedVersion = entry.agentVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedSummary = entry.hardwareSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let normalizedEntry = DirectP2PCachedDevice(
+                deviceKey: key,
+                deviceName: trimmedName.isEmpty ? key : trimmedName,
+                lastVirtualIpv4: (trimmedIp?.isEmpty == false) ? trimmedIp : nil,
+                lastSeenUtc: entry.lastSeenUtc,
+                sunshinePort: (1...65535).contains(entry.sunshinePort)
+                    ? entry.sunshinePort
+                    : DirectP2PCachedDevice.defaultSunshinePort,
+                agentPort: (1...65535).contains(entry.agentPort)
+                    ? entry.agentPort
+                    : DirectP2PCachedDevice.defaultAgentPort,
+                securityPinRequired: entry.securityPinRequired,
+                supportsLiteConsole: entry.supportsLiteConsole,
+                agentVersion: (trimmedVersion?.isEmpty == false) ? trimmedVersion : nil,
+                hardwareSummary: (trimmedSummary?.isEmpty == false) ? trimmedSummary : nil
+            )
+
+            let lowerKey = key.lowercased()
+            if let existing = byLowerKey[lowerKey], normalizedEntry.lastSeenUtc < existing.lastSeenUtc {
+                continue
+            }
+            byLowerKey[lowerKey] = normalizedEntry
+        }
+
+        if byLowerKey.isEmpty {
+            return nil
+        }
+
+        return byLowerKey.values.sorted { a, b in
+            if a.lastSeenUtc != b.lastSeenUtc {
+                return a.lastSeenUtc > b.lastSeenUtc
+            }
+            return a.deviceKey.caseInsensitiveCompare(b.deviceKey) == .orderedAscending
+        }
+    }
+
+    private static func normalizePublicRelayCache(_ raw: PublicRelayCache?) -> PublicRelayCache? {
+        guard let raw, !raw.peers.isEmpty else { return nil }
+
+        var valid: [PublicRelayPeerEntry] = []
+        valid.reserveCapacity(raw.peers.count)
+        var seen = Set<String>()
+
+        for entry in raw.peers {
+            let trimmedUrl = entry.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedUrl.isEmpty else { continue }
+            if let validatedUrl = try? EasyTierConfig.validatePeerUrl(trimmedUrl),
+               !validatedUrl.isEmpty,
+               seen.insert(validatedUrl.lowercased()).inserted {
+                let trimmedLabel = entry.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedRegion = entry.region?.trimmingCharacters(in: .whitespacesAndNewlines)
+                valid.append(PublicRelayPeerEntry(
+                    url: validatedUrl,
+                    label: trimmedLabel.isEmpty ? validatedUrl : trimmedLabel,
+                    region: (trimmedRegion?.isEmpty == false) ? trimmedRegion : nil,
+                    enabledByDefault: entry.enabledByDefault
+                ))
+            }
+        }
+
+        if valid.isEmpty {
+            return nil
+        }
+
+        let trimmedSource = raw.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return PublicRelayCache(
+            peers: valid,
+            fetchedAtUtc: raw.fetchedAtUtc,
+            sourceUrl: (trimmedSource?.isEmpty == false) ? trimmedSource : nil
+        )
     }
 }

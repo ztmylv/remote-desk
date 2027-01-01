@@ -113,8 +113,32 @@ public enum EasyTierRouteMode: String, Codable, CaseIterable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        let raw = (try? container.decode(String.self))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self = EasyTierRouteMode(rawValue: raw) ?? .autoDirect
+        if let raw = try? container.decode(String.self) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            if lower == "latencyfirst" || lower == "latency_first" {
+                self = .latencyFirst
+            } else if lower == "forcerelay" || lower == "force_relay" {
+                self = .forceRelay
+            } else if lower == "autodirect" || lower == "auto_direct" {
+                self = .autoDirect
+            } else {
+                self = EasyTierRouteMode(rawValue: trimmed) ?? .autoDirect
+            }
+            return
+        }
+        if let intValue = try? container.decode(Int.self) {
+            switch intValue {
+            case 1:
+                self = .latencyFirst
+            case 2:
+                self = .forceRelay
+            default:
+                self = .autoDirect
+            }
+            return
+        }
+        self = .autoDirect
     }
 
     public var displayName: String {
@@ -149,6 +173,8 @@ public enum EasyTierRouteMode: String, Codable, CaseIterable, Sendable {
 }
 
 public struct EasyTierConfig: Codable, Equatable, Sendable {
+    public static let maxEffectivePeerUrls = 6
+
     private static let maxTokenLength = 128
     private static let maxPeerUrlLength = 256
     private static let allowedPeerSchemes: Set<String> = ["tcp", "udp", "wg", "ws", "wss"]
@@ -168,6 +194,7 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
     public var autoAssignIpv4: Bool
     public var peerUrl: String
     public var fallbackPeerUrl: String?
+    public var peerUrls: [String]?
     public var enableRelayFallback: Bool
     public var autoStartWithApp: Bool
     public var routeMode: EasyTierRouteMode
@@ -180,6 +207,7 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
         autoAssignIpv4: Bool = true,
         peerUrl: String = "",
         fallbackPeerUrl: String? = nil,
+        peerUrls: [String]? = nil,
         enableRelayFallback: Bool = true,
         autoStartWithApp: Bool = false,
         routeMode: EasyTierRouteMode = .autoDirect
@@ -191,6 +219,7 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
         self.autoAssignIpv4 = autoAssignIpv4
         self.peerUrl = peerUrl
         self.fallbackPeerUrl = fallbackPeerUrl
+        self.peerUrls = peerUrls
         self.enableRelayFallback = enableRelayFallback
         self.autoStartWithApp = autoStartWithApp
         self.routeMode = routeMode
@@ -198,7 +227,7 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case enabled, networkName, networkSecret, virtualIpv4, autoAssignIpv4
-        case peerUrl, fallbackPeerUrl, enableRelayFallback, autoStartWithApp, routeMode
+        case peerUrl, fallbackPeerUrl, peerUrls, enableRelayFallback, autoStartWithApp, routeMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -210,6 +239,7 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
         self.autoAssignIpv4 = try c.decodeIfPresent(Bool.self, forKey: .autoAssignIpv4) ?? true
         self.peerUrl = try c.decodeIfPresent(String.self, forKey: .peerUrl) ?? ""
         self.fallbackPeerUrl = try c.decodeIfPresent(String.self, forKey: .fallbackPeerUrl)
+        self.peerUrls = try c.decodeIfPresent([String].self, forKey: .peerUrls)
         self.enableRelayFallback = try c.decodeIfPresent(Bool.self, forKey: .enableRelayFallback) ?? true
         self.autoStartWithApp = try c.decodeIfPresent(Bool.self, forKey: .autoStartWithApp) ?? false
         self.routeMode = try c.decodeIfPresent(EasyTierRouteMode.self, forKey: .routeMode) ?? .autoDirect
@@ -217,16 +247,36 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
 
     public func getEffectivePeerUrls() -> [String] {
         var urls: [String] = []
-        let primary = peerUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !primary.isEmpty {
-            urls.append(primary)
-        }
-        if let fb = fallbackPeerUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !fb.isEmpty {
-            if !urls.contains(where: { $0.caseInsensitiveCompare(fb) == .orderedSame }) {
-                urls.append(fb)
+        urls.reserveCapacity(Self.maxEffectivePeerUrls)
+        var seen = Set<String>()
+
+        func tryAdd(_ raw: String?) {
+            guard urls.count < Self.maxEffectivePeerUrls,
+                  let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else {
+                return
+            }
+            if seen.insert(trimmed.lowercased()).inserted {
+                urls.append(trimmed)
             }
         }
+
+        tryAdd(peerUrl)
+        tryAdd(fallbackPeerUrl)
+        if let peerUrls {
+            for extra in peerUrls {
+                tryAdd(extra)
+                if urls.count >= Self.maxEffectivePeerUrls {
+                    break
+                }
+            }
+        }
+
         return urls
+    }
+
+    public func effectivePeerUrls() -> [String] {
+        getEffectivePeerUrls()
     }
 
     public static func validate(_ config: EasyTierConfig) throws -> EasyTierConfig {
@@ -241,6 +291,35 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
             }
         }
 
+        var validatedPeerUrls: [String]? = nil
+        if let rawPeerUrls = config.peerUrls {
+            var seen = Set<String>()
+            var totalEffective = 0
+            if !peer.isEmpty && seen.insert(peer.lowercased()).inserted {
+                totalEffective += 1
+            }
+            if let fallback, !fallback.isEmpty && seen.insert(fallback.lowercased()).inserted {
+                totalEffective += 1
+            }
+
+            var extras: [String] = []
+            extras.reserveCapacity(min(rawPeerUrls.count, maxEffectivePeerUrls))
+            for rawExtra in rawPeerUrls {
+                if rawExtra.isEmpty { continue }
+                let validatedExtra = try validatePeerUrl(rawExtra)
+                if !validatedExtra.isEmpty &&
+                   seen.insert(validatedExtra.lowercased()).inserted &&
+                   totalEffective < maxEffectivePeerUrls {
+                    extras.append(validatedExtra)
+                    totalEffective += 1
+                }
+            }
+
+            if !extras.isEmpty {
+                validatedPeerUrls = extras
+            }
+        }
+
         var v4 = config.virtualIpv4
         if !config.autoAssignIpv4, let rawV4 = v4, !rawV4.isEmpty {
             v4 = try validateVirtualIpv4(rawV4)
@@ -252,6 +331,7 @@ public struct EasyTierConfig: Codable, Equatable, Sendable {
         copy.virtualIpv4 = v4
         copy.peerUrl = peer
         copy.fallbackPeerUrl = fallback
+        copy.peerUrls = validatedPeerUrls
         return copy
     }
 

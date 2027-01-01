@@ -205,8 +205,7 @@ public enum EasyTierManager {
         let running = isMeshRunning()
         let netName = config.networkName.trimmingCharacters(in: .whitespacesAndNewlines)
         let networkName = netName.isEmpty ? nil : netName
-        let pUrl = config.peerUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        let peerUrl = pUrl.isEmpty ? nil : pUrl
+        let peerUrl = config.getEffectivePeerUrls().first
 
         if !installed && !running {
             return EasyTierStatus(
