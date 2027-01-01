@@ -8,18 +8,38 @@ public struct HostControlView: View {
     public init() {}
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                macPermissionsBannerCard
-                daemonServiceCard
-                hostSunshineCard
-                privacyBackgroundCard
-                liteConsoleSettingsCard
-                securityPinAndQuickPairCard
-                localNetworkAndGpuCard
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    macPermissionsBannerCard
+                    daemonServiceCard
+                    hostSunshineCard
+                    privacyBackgroundCard
+                    liteConsoleSettingsCard
+                        .id(HostScrollSection.liteConsole)
+                    securityPinAndQuickPairCard
+                        .id(HostScrollSection.securityPin)
+                    localNetworkAndGpuCard
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .onAppear {
+                scrollIfRequested(proxy: proxy)
+            }
+            .onChange(of: vm.hostHighlightSection) { _ in
+                scrollIfRequested(proxy: proxy)
+            }
+        }
+    }
+
+    private func scrollIfRequested(proxy: ScrollViewProxy) {
+        guard let target = vm.hostHighlightSection else { return }
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(target, anchor: .top)
+            }
+            vm.hostHighlightSection = nil
         }
     }
 

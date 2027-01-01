@@ -144,28 +144,22 @@ public struct SidebarView: View {
                     }
                     .buttonStyle(.plain)
 
-                    // Account Sync Card
+                    // Network Mode / Account Sync Card
                     Button {
                         vm.selectedTab = .network
                     } label: {
                         HStack(spacing: 8) {
                             Circle()
-                                .fill(vm.isLoggedIn ? palette.ready : (vm.hasUnreadableLegacySession ? palette.warning : palette.muted.opacity(0.45)))
+                                .fill(networkSidebarDotColor)
                                 .frame(width: 7, height: 7)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(vm.isLoggedIn
-                                     ? (vm.settings.account?.username ?? "已登录")
-                                     : (vm.hasUnreadableLegacySession ? "需重新登录" : "登录同步账号"))
+                                Text(networkSidebarTitle)
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(palette.ink)
                                     .lineLimit(1)
-                                Text(vm.isLoggedIn
-                                     ? (vm.onlineRemoteDeviceCount > 0
-                                        ? "\(vm.onlineRemoteDeviceCount) 台在线 · \(vm.effectiveLocalVirtualIpv4 ?? "已同步")"
-                                        : (vm.effectiveLocalVirtualIpv4 ?? "自动组网已开启"))
-                                     : (vm.hasUnreadableLegacySession ? "凭据已升级，点击重登" : "免配置自动组网"))
+                                Text(networkSidebarSubtitle)
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(vm.hasUnreadableLegacySession ? palette.warning : palette.muted)
+                                    .foregroundStyle(networkSidebarSubtitleColor)
                                     .lineLimit(1)
                             }
                             Spacer()
@@ -231,6 +225,52 @@ public struct SidebarView: View {
                 .fill(palette.line)
                 .frame(width: 1)
         }
+    }
+
+    private var networkSidebarDotColor: Color {
+        if vm.isDirectP2PMode {
+            if vm.easyTierStatus.running && vm.isDirectP2PConfigured {
+                return palette.ready
+            }
+            return vm.isDirectP2PConfigured ? palette.accent : palette.warning
+        }
+        return vm.isLoggedIn ? palette.ready : (vm.hasUnreadableLegacySession ? palette.warning : palette.muted.opacity(0.45))
+    }
+
+    private var networkSidebarTitle: String {
+        if vm.isDirectP2PMode {
+            if let label = vm.settings.directP2P?.label, !label.isEmpty {
+                return label
+            }
+            return "免服务器 P2P 组网"
+        }
+        return vm.isLoggedIn
+            ? (vm.settings.account?.username ?? "已登录")
+            : (vm.hasUnreadableLegacySession ? "需重新登录" : "登录同步账号")
+    }
+
+    private var networkSidebarSubtitle: String {
+        if vm.isDirectP2PMode {
+            if !vm.isDirectP2PConfigured {
+                return "点击创建或导入组网口令"
+            }
+            if vm.onlineDirectP2PDeviceCount > 0 {
+                return "\(vm.onlineDirectP2PDeviceCount) 台在线 · \(vm.effectiveLocalVirtualIpv4 ?? "已连接")"
+            }
+            return vm.effectiveLocalVirtualIpv4 ?? (vm.easyTierStatus.running ? "P2P 组网运行中" : "等待启动组网")
+        }
+        return vm.isLoggedIn
+            ? (vm.onlineRemoteDeviceCount > 0
+               ? "\(vm.onlineRemoteDeviceCount) 台在线 · \(vm.effectiveLocalVirtualIpv4 ?? "已同步")"
+               : (vm.effectiveLocalVirtualIpv4 ?? "自动组网已开启"))
+            : (vm.hasUnreadableLegacySession ? "凭据已升级，点击重登" : "免配置自动组网")
+    }
+
+    private var networkSidebarSubtitleColor: Color {
+        if !vm.isDirectP2PMode && vm.hasUnreadableLegacySession {
+            return palette.warning
+        }
+        return palette.muted
     }
 
     private var readinessDotColor: Color {
@@ -301,7 +341,7 @@ public struct SidebarView: View {
                 .background(Capsule().fill(palette.surfaceSubtle))
         case .network:
             Circle()
-                .fill(vm.easyTierStatus.running ? palette.ready : (vm.isLoggedIn ? palette.accent : palette.muted.opacity(0.4)))
+                .fill(vm.easyTierStatus.running ? palette.ready : ((vm.isDirectP2PMode ? vm.isDirectP2PConfigured : vm.isLoggedIn) ? palette.accent : palette.muted.opacity(0.4)))
                 .frame(width: 7, height: 7)
         case .host:
             Circle()

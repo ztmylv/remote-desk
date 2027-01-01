@@ -536,6 +536,12 @@ public final class AgentCliRunner: @unchecked Sendable {
             writeOut("本机被控配置:   \(settings.hostModeEnabled ? "已开启" : "已关闭") | 独立安全密码: \(settings.securityPinRequired ? "已开启" : "已关闭")")
         }
 
+        let effectiveMode = NetworkMode.resolveEffective(settings: settings)
+        writeOut("组网模式:       \(effectiveMode.displayLabel)")
+        if effectiveMode == .directP2P, let d2p = settings.directP2P, d2p.hasCredentials {
+            let labelSuffix = nonEmpty(d2p.label).map { " (\($0))" } ?? ""
+            writeOut("P2P 组网名称:   \(d2p.networkName)\(labelSuffix)")
+        }
         writeOut("同步账号:       \(loggedIn ? "\(acc!.username) @ \(acc!.serverUrl)" : "未登录")")
         writeOut("EasyTier 引擎:  \(etEngine.state.rawValue) (\(etEngine.executablePath ?? "-"))")
         writeOut("Sunshine 引擎:  \(ssEngine.state.rawValue) (\(ssEngine.executablePath ?? "-"))")
@@ -658,6 +664,7 @@ public final class AgentCliRunner: @unchecked Sendable {
                 autoSyncEnabled: true
             )
 
+            settings.networkMode = .cloudSync
             settings.easyTier = EasyTierConfig(
                 enabled: true,
                 networkName: auth.meshConfig.networkName,
@@ -707,10 +714,18 @@ public final class AgentCliRunner: @unchecked Sendable {
             )
         }
 
+        let wasCloudSync = (NetworkMode.resolveEffective(settings: settings) == .cloudSync)
         settings.account = nil
-        if var et = settings.easyTier {
-            et.enabled = false
-            settings.easyTier = et
+        if wasCloudSync {
+            if settings.directP2P?.enabled == true {
+                settings.networkMode = .directP2P
+            } else {
+                settings.networkMode = .manual
+                if var et = settings.easyTier {
+                    et.enabled = false
+                    settings.easyTier = et
+                }
+            }
         }
 
         do {
@@ -721,7 +736,9 @@ public final class AgentCliRunner: @unchecked Sendable {
         }
 
         if await ipcClient.tryGetStatus(socketPathOverride: socketPathOverride) != nil {
-            _ = await ipcClient.stopEasyTier(socketPathOverride: socketPathOverride)
+            if wasCloudSync && settings.networkMode != .directP2P {
+                _ = await ipcClient.stopEasyTier(socketPathOverride: socketPathOverride)
+            }
             _ = await pushConfigToRunningDaemon(settings: settings)
         }
 
@@ -1065,28 +1082,81 @@ public final class AgentCliRunner: @unchecked Sendable {
 
         var copy = settings
         let deviceKey = ensureLocalDeviceKey(&copy)
-        let acc = copy.account
-        let authKey = plainAuthKeyOverride ?? unprotectSecret(acc?.meshConfig?.agentAuthKey)
-        let sessionToken = plainTokenOverride ?? unprotectSecret(acc?.protectedSessionToken)
         let net = HostNetworkInfoProvider.getLocalNetworkInfo()
         let localName = nonEmpty(copy.localDeviceName) ?? net.hostName
+        let effectiveMode = NetworkMode.resolveEffective(settings: copy)
+
+        let effectiveEasyTier: EasyTierConfig?
+        let accountId: String?
+        let authKey: String?
+        let syncServerUrl: String?
+        let syncServerCertThumbprint: String?
+        let sessionToken: String?
+
+        switch effectiveMode {
+        case .directP2P:
+            accountId = nil
+            syncServerUrl = nil
+            syncServerCertThumbprint = nil
+            sessionToken = nil
+            if let d2p = copy.directP2P,
+               d2p.hasCredentials,
+               let plainSecret = d2p.tryUnprotectNetworkSecret(keyDirectoryOverride: secretKeyDirectoryOverride) {
+                let cachedPublicUrls = copy.publicRelayCache?.peers
+                    .filter(\.enabledByDefault)
+                    .map(\.url)
+                effectiveEasyTier = try? d2p.toEasyTierConfig(
+                    plaintextNetworkSecret: plainSecret,
+                    cachedRemotePublicPeerUrls: cachedPublicUrls
+                )
+                authKey = nonEmpty(plainAuthKeyOverride)
+                    ?? (try? DirectP2PKeyDeriver.deriveAgentAuthKey(
+                        networkName: d2p.networkName,
+                        networkSecret: plainSecret
+                    ))
+            } else {
+                effectiveEasyTier = nil
+                authKey = nonEmpty(plainAuthKeyOverride)
+            }
+
+        case .cloudSync:
+            let acc = copy.account
+            effectiveEasyTier = copy.easyTier
+            accountId = nonEmpty(acc?.userId)
+            authKey = nonEmpty(plainAuthKeyOverride ?? unprotectSecret(acc?.meshConfig?.agentAuthKey))
+            syncServerUrl = nonEmpty(acc?.serverUrl)
+            syncServerCertThumbprint = (syncServerUrl != nil) ? acc?.serverCertThumbprint : nil
+            sessionToken = nonEmpty(plainTokenOverride ?? unprotectSecret(acc?.protectedSessionToken))
+
+        case .manual:
+            effectiveEasyTier = copy.easyTier
+            accountId = nil
+            authKey = nonEmpty(plainAuthKeyOverride)
+            syncServerUrl = nil
+            syncServerCertThumbprint = nil
+            sessionToken = nil
+        }
 
         let payload = AgentApplyConfigPayload(
             easyTierExecutablePath: EasyTierManager.findCoreExecutable(selectedPath: copy.easyTierPath),
             sunshineExecutablePath: SunshineManager.findSunshineExecutable(selectedPath: copy.sunshinePath),
-            easyTier: copy.easyTier,
+            easyTier: effectiveEasyTier,
             hostModeEnabled: copy.hostModeEnabled,
             deviceKey: deviceKey,
             deviceName: localName,
-            accountId: nonEmpty(acc?.userId),
-            agentAuthKey: nonEmpty(authKey),
+            accountId: accountId,
+            agentAuthKey: authKey,
             agentPort: AgentIpcConstants.defaultAgentPort,
             securityPinRequired: copy.securityPinRequired,
             securityPinSalt: copy.securityPinSalt,
             securityPinHash: copy.securityPinHash,
-            syncServerUrl: nonEmpty(acc?.serverUrl),
-            syncServerCertThumbprint: acc?.serverCertThumbprint,
-            syncSessionToken: nonEmpty(sessionToken)
+            syncServerUrl: syncServerUrl,
+            syncServerCertThumbprint: syncServerCertThumbprint,
+            syncSessionToken: sessionToken,
+            liteConsoleFilesEnabled: copy.liteConsoleFilesEnabled,
+            liteConsoleProcessesEnabled: copy.liteConsoleProcessesEnabled,
+            liteConsoleTerminalEnabled: copy.liteConsoleTerminalEnabled,
+            liveThumbnailEnabled: copy.liveThumbnailEnabled
         )
 
         let (ok, _, _) = await ipcClient.applyConfig(payload, socketPathOverride: socketPathOverride)

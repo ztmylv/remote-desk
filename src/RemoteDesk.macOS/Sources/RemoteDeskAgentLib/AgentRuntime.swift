@@ -473,9 +473,11 @@ public final class AgentRuntime: @unchecked Sendable {
 
     private let stateLock = NSLock()
     private var config: AgentConfigDocument = AgentConfigDocument()
+    private var configGeneration: UInt64 = 0
     private var peerServer: AgentPeerServer?
     private var ipcServer: AgentIpcServer?
     private var heartbeatTask: Task<Void, Never>?
+    private var activeCheckinTask: Task<Bool, Never>?
     private var verifyCredsTask: Task<Void, Never>?
     private var sessionWatchdogTask: Task<Void, Never>?
     private let sessionCleanupCoordinator = SessionCleanupCoordinator()
@@ -613,22 +615,26 @@ public final class AgentRuntime: @unchecked Sendable {
     public func stop() async {
         log("AgentRuntime stopping...")
 
-        let (hbTask, vcTask, wdTask, activePeer, activeIpc) = stateLock.withLock { () -> (Task<Void, Never>?, Task<Void, Never>?, Task<Void, Never>?, AgentPeerServer?, AgentIpcServer?) in
+        let (hbTask, checkinTask, vcTask, wdTask, activePeer, activeIpc) = stateLock.withLock { () -> (Task<Void, Never>?, Task<Bool, Never>?, Task<Void, Never>?, Task<Void, Never>?, AgentPeerServer?, AgentIpcServer?) in
             isStarted = false
+            configGeneration &+= 1
             let hb = heartbeatTask
+            let ci = activeCheckinTask
             let vc = verifyCredsTask
             let wd = sessionWatchdogTask
             let peer = peerServer
             let ipc = ipcServer
             heartbeatTask = nil
+            activeCheckinTask = nil
             verifyCredsTask = nil
             sessionWatchdogTask = nil
             peerServer = nil
             ipcServer = nil
-            return (hb, vc, wd, peer, ipc)
+            return (hb, ci, vc, wd, peer, ipc)
         }
 
         hbTask?.cancel()
+        checkinTask?.cancel()
         vcTask?.cancel()
         wdTask?.cancel()
         activePeer?.stop()
@@ -650,10 +656,13 @@ public final class AgentRuntime: @unchecked Sendable {
     private func stopSyncBestEffort() {
         stateLock.lock()
         isStarted = false
+        configGeneration &+= 1
         heartbeatTask?.cancel()
+        activeCheckinTask?.cancel()
         verifyCredsTask?.cancel()
         sessionWatchdogTask?.cancel()
         heartbeatTask = nil
+        activeCheckinTask = nil
         verifyCredsTask = nil
         sessionWatchdogTask = nil
         let activePeer = peerServer
@@ -969,12 +978,48 @@ public final class AgentRuntime: @unchecked Sendable {
 
     @discardableResult
     public func trySendCheckin() async -> Bool {
-        let cfg = currentConfig
+        let (cfg, startGen) = stateLock.withLock { (config, configGeneration) }
         guard let serverUrl = cfg.syncServerUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !serverUrl.isEmpty,
               let deviceKey = cfg.deviceKey?.trimmingCharacters(in: .whitespacesAndNewlines), !deviceKey.isEmpty,
               let token = unprotectSecret(cfg.protectedSyncSessionToken), !token.isEmpty else {
             return false
         }
+
+        let task = Task<Bool, Never> { [weak self] in
+            guard let self else { return false }
+            return await self.performCheckin(cfg: cfg, serverUrl: serverUrl, deviceKey: deviceKey, token: token, startGen: startGen)
+        }
+
+        let previousTask: Task<Bool, Never>? = stateLock.withLock {
+            if configGeneration != startGen {
+                return nil
+            }
+            let prev = activeCheckinTask
+            activeCheckinTask = task
+            return prev
+        }
+        previousTask?.cancel()
+
+        let result = await task.value
+
+        stateLock.withLock {
+            if activeCheckinTask == task {
+                activeCheckinTask = nil
+            }
+        }
+        return result
+    }
+
+    private func performCheckin(
+        cfg: AgentConfigDocument,
+        serverUrl: String,
+        deviceKey: String,
+        token: String,
+        startGen: UInt64
+    ) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let stillCurrentBefore = stateLock.withLock { configGeneration == startGen }
+        guard stillCurrentBefore else { return false }
 
         let net = HostNetworkInfoProvider.getLocalNetworkInfo()
         let gpus = hostOps.detectGpuEncoders()
@@ -991,6 +1036,7 @@ public final class AgentRuntime: @unchecked Sendable {
         }
 
         let hardwareMetrics = await hostOps.sampleHardwareMetrics()
+        guard !Task.isCancelled else { return false }
 
         let requestBody = SyncCheckinRequest(
             deviceKey: deviceKey,
@@ -1018,31 +1064,51 @@ public final class AgentRuntime: @unchecked Sendable {
                 allowTrustOnFirstUse: false
             )
 
-            stateLock.withLock {
-                lastCheckinUtc = result.serverTimeUtc
-                lastError = nil
-            }
+            guard !Task.isCancelled else { return false }
 
             let assignedIp = result.device.virtualIpv4.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !assignedIp.isEmpty {
-                var latest = currentConfig
-                if var et = latest.easyTier, Self.stripCidr(et.virtualIpv4) != assignedIp {
+            var updatedForEasyTier: AgentConfigDocument? = nil
+            let accepted: Bool = stateLock.withLock {
+                guard configGeneration == startGen else { return false }
+                let latestUrl = config.syncServerUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard latestUrl == serverUrl,
+                      config.protectedSyncSessionToken == cfg.protectedSyncSessionToken else {
+                    return false
+                }
+                lastCheckinUtc = result.serverTimeUtc
+                lastError = nil
+
+                if !assignedIp.isEmpty, var et = config.easyTier, Self.stripCidr(et.virtualIpv4) != assignedIp {
                     et.enabled = true
                     et.autoAssignIpv4 = false
                     et.virtualIpv4 = "\(assignedIp)/24"
-                    latest.easyTier = et
-                    updateAndSaveConfig(latest)
-                    if manageExternalProcesses {
-                        await reconcileEasyTier(forceRestart: true)
-                    }
+                    config.easyTier = et
+                    updatedForEasyTier = config
+                }
+                return true
+            }
+
+            guard accepted else { return false }
+
+            if let updatedForEasyTier {
+                saveConfigToDisk(updatedForEasyTier)
+                if manageExternalProcesses {
+                    await reconcileEasyTier(forceRestart: true)
                 }
             }
             return true
+        } catch is CancellationError {
+            return false
         } catch {
-            stateLock.withLock {
+            if Task.isCancelled { return false }
+            let stillCurrentOnError: Bool = stateLock.withLock {
+                guard configGeneration == startGen else { return false }
                 lastError = "同步心跳失败：\(error.localizedDescription)"
+                return true
             }
-            log("Sync checkin failed: \(error.localizedDescription)")
+            if stillCurrentOnError {
+                log("Sync checkin failed: \(error.localizedDescription)")
+            }
             return false
         }
     }
@@ -1214,16 +1280,24 @@ public final class AgentRuntime: @unchecked Sendable {
     // MARK: - Config Apply & Persistence
 
     private func applyConfigPayload(_ payload: AgentApplyConfigPayload) async throws {
+        let normalizedAccountId = Self.normalizeOptional(payload.accountId)
+        let normalizedSyncServerUrl = Self.normalizeOptional(payload.syncServerUrl)
+        let normalizedCertThumbprint = (normalizedSyncServerUrl != nil)
+            ? Self.normalizeOptional(payload.syncServerCertThumbprint)
+            : nil
+
         let protectedAuthKey: String?
-        if let rawAuth = payload.agentAuthKey, !rawAuth.isEmpty {
-            protectedAuthKey = try protectSecret(rawAuth)
+        if let rawAuth = Self.normalizeOptional(payload.agentAuthKey) {
+            let plainAuth = unprotectSecret(rawAuth) ?? rawAuth
+            protectedAuthKey = plainAuth.isEmpty ? nil : try protectSecret(plainAuth)
         } else {
             protectedAuthKey = nil
         }
 
         let protectedToken: String?
-        if let rawToken = payload.syncSessionToken, !rawToken.isEmpty {
-            protectedToken = try protectSecret(rawToken)
+        if normalizedSyncServerUrl != nil, let rawToken = Self.normalizeOptional(payload.syncSessionToken) {
+            let plainToken = unprotectSecret(rawToken) ?? rawToken
+            protectedToken = plainToken.isEmpty ? nil : try protectSecret(plainToken)
         } else {
             protectedToken = nil
         }
@@ -1235,39 +1309,65 @@ public final class AgentRuntime: @unchecked Sendable {
             storedEasyTier = et
         }
 
-        let previous = currentConfig
-        let updated = AgentConfigDocument(
-            easyTierExecutablePath: payload.easyTierExecutablePath ?? previous.easyTierExecutablePath,
-            sunshineExecutablePath: payload.sunshineExecutablePath ?? previous.sunshineExecutablePath,
-            easyTier: storedEasyTier,
-            hostModeEnabled: payload.hostModeEnabled,
-            deviceKey: payload.deviceKey ?? previous.deviceKey,
-            deviceName: payload.deviceName ?? previous.deviceName,
-            accountId: payload.accountId,
-            protectedAgentAuthKey: protectedAuthKey,
-            agentPort: payload.agentPort > 0 ? payload.agentPort : AgentIpcConstants.defaultAgentPort,
-            securityPinRequired: payload.securityPinRequired,
-            securityPinSalt: payload.securityPinSalt ?? previous.securityPinSalt,
-            securityPinHash: payload.securityPinHash ?? previous.securityPinHash,
-            sunshineAdminUser: previous.sunshineAdminUser,
-            protectedSunshineAdminPassword: previous.protectedSunshineAdminPassword,
-            syncServerUrl: payload.syncServerUrl,
-            syncServerCertThumbprint: payload.syncServerCertThumbprint,
-            protectedSyncSessionToken: protectedToken,
-            liteConsoleFilesEnabled: payload.liteConsoleFilesEnabled ?? previous.liteConsoleFilesEnabled,
-            liteConsoleProcessesEnabled: payload.liteConsoleProcessesEnabled ?? previous.liteConsoleProcessesEnabled,
-            liteConsoleTerminalEnabled: payload.liteConsoleTerminalEnabled ?? previous.liteConsoleTerminalEnabled,
-            liveThumbnailEnabled: payload.liveThumbnailEnabled ?? previous.liveThumbnailEnabled
-        )
+        let cloudCheckinEnabled = (normalizedSyncServerUrl != nil) && (protectedToken != nil)
 
-        if previous.sunshineExecutablePath != updated.sunshineExecutablePath ||
-            (!previous.hostModeEnabled && updated.hostModeEnabled) {
-            stateLock.withLock {
+        let (previous, hadEnabledEasyTier, cancelledCheckin) = stateLock.withLock { () -> (AgentConfigDocument, Bool, Task<Bool, Never>?) in
+            let prev = config
+            let hadEt = (prev.easyTier?.enabled == true) || lastAppliedEasyTierFingerprint != nil
+            let updated = AgentConfigDocument(
+                easyTierExecutablePath: payload.easyTierExecutablePath ?? prev.easyTierExecutablePath,
+                sunshineExecutablePath: payload.sunshineExecutablePath ?? prev.sunshineExecutablePath,
+                easyTier: storedEasyTier,
+                hostModeEnabled: payload.hostModeEnabled,
+                deviceKey: Self.normalizeOptional(payload.deviceKey) ?? prev.deviceKey,
+                deviceName: Self.normalizeOptional(payload.deviceName) ?? prev.deviceName,
+                accountId: cloudCheckinEnabled ? normalizedAccountId : nil,
+                protectedAgentAuthKey: protectedAuthKey,
+                agentPort: payload.agentPort > 0 ? payload.agentPort : AgentIpcConstants.defaultAgentPort,
+                securityPinRequired: payload.securityPinRequired,
+                securityPinSalt: payload.securityPinSalt ?? prev.securityPinSalt,
+                securityPinHash: payload.securityPinHash ?? prev.securityPinHash,
+                sunshineAdminUser: prev.sunshineAdminUser,
+                protectedSunshineAdminPassword: prev.protectedSunshineAdminPassword,
+                syncServerUrl: cloudCheckinEnabled ? normalizedSyncServerUrl : nil,
+                syncServerCertThumbprint: cloudCheckinEnabled ? normalizedCertThumbprint : nil,
+                protectedSyncSessionToken: cloudCheckinEnabled ? protectedToken : nil,
+                liteConsoleFilesEnabled: payload.liteConsoleFilesEnabled ?? prev.liteConsoleFilesEnabled,
+                liteConsoleProcessesEnabled: payload.liteConsoleProcessesEnabled ?? prev.liteConsoleProcessesEnabled,
+                liteConsoleTerminalEnabled: payload.liteConsoleTerminalEnabled ?? prev.liteConsoleTerminalEnabled,
+                liveThumbnailEnabled: payload.liveThumbnailEnabled ?? prev.liveThumbnailEnabled
+            )
+
+            if prev.sunshineExecutablePath != updated.sunshineExecutablePath ||
+                (!prev.hostModeEnabled && updated.hostModeEnabled) {
                 sunshineCredsVerified = false
             }
-        }
 
-        updateAndSaveConfig(updated)
+            configGeneration &+= 1
+            let pendingCheckin = activeCheckinTask
+            activeCheckinTask = nil
+            if !cloudCheckinEnabled {
+                lastCheckinUtc = nil
+            }
+            lastError = nil
+            config = updated
+            return (prev, hadEt, pendingCheckin)
+        }
+        _ = previous
+
+        cancelledCheckin?.cancel()
+        let updated = currentConfig
+        saveConfigToDisk(updated)
+
+        if updated.easyTier?.enabled != true && hadEnabledEasyTier {
+            if manageExternalProcesses {
+                _ = EasyTierManager.stopMesh()
+            }
+            stateLock.withLock {
+                lastAppliedEasyTierFingerprint = nil
+            }
+            log("Stopped EasyTier mesh because updated configuration disabled or cleared EasyTier.")
+        }
 
         if manageExternalProcesses {
             await reconcileManagedProcesses(forceRestartEasyTier: false)
@@ -1294,18 +1394,66 @@ public final class AgentRuntime: @unchecked Sendable {
 
         // Bootstrap from user SettingsStore if agent-config.json does not exist yet.
         if let appSettings = try? settingsStore.load() {
-            let acc = appSettings.account
-            let plainAuthKey = acc?.meshConfig.flatMap { unprotectSecret($0.agentAuthKey) }
-            let plainToken = unprotectSecret(acc?.protectedSessionToken)
-            let protectedAuthKey = plainAuthKey.flatMap { try? protectSecret($0) }
-            let protectedToken = plainToken.flatMap { try? protectSecret($0) }
+            let effectiveMode = NetworkMode.resolveEffective(settings: appSettings)
+            var etCopy: EasyTierConfig? = nil
+            var accountId: String? = nil
+            var protectedAuthKey: String? = nil
+            var syncServerUrl: String? = nil
+            var syncServerCertThumbprint: String? = nil
+            var protectedToken: String? = nil
 
-            var etCopy = appSettings.easyTier
-            if var et = etCopy, !et.networkSecret.isEmpty {
-                let plainSec = unprotectSecret(et.networkSecret) ?? et.networkSecret
-                if let enc = try? protectSecret(plainSec) {
-                    et.networkSecret = enc
-                    etCopy = et
+            switch effectiveMode {
+            case .directP2P:
+                if let d2p = appSettings.directP2P,
+                   d2p.hasCredentials,
+                   let plainSecret = d2p.tryUnprotectNetworkSecret(keyDirectoryOverride: secretKeyDirectoryOverride) {
+                    let cachedPublicUrls = appSettings.publicRelayCache?.peers
+                        .filter(\.enabledByDefault)
+                        .map(\.url)
+                    if var et = try? d2p.toEasyTierConfig(
+                        plaintextNetworkSecret: plainSecret,
+                        cachedRemotePublicPeerUrls: cachedPublicUrls
+                    ) {
+                        if let enc = try? protectSecret(plainSecret) {
+                            et.networkSecret = enc
+                        }
+                        etCopy = et
+                    }
+                    if let derivedKey = try? DirectP2PKeyDeriver.deriveAgentAuthKey(
+                        networkName: d2p.networkName,
+                        networkSecret: plainSecret
+                    ) {
+                        protectedAuthKey = try? protectSecret(derivedKey)
+                    }
+                }
+
+            case .cloudSync:
+                let acc = appSettings.account
+                let plainAuthKey = acc?.meshConfig.flatMap { unprotectSecret($0.agentAuthKey) }
+                let plainToken = unprotectSecret(acc?.protectedSessionToken)
+                protectedAuthKey = plainAuthKey.flatMap { try? protectSecret($0) }
+                protectedToken = plainToken.flatMap { try? protectSecret($0) }
+                accountId = Self.normalizeOptional(acc?.userId)
+                syncServerUrl = Self.normalizeOptional(acc?.serverUrl)
+                syncServerCertThumbprint = (syncServerUrl != nil) ? Self.normalizeOptional(acc?.serverCertThumbprint) : nil
+
+                etCopy = appSettings.easyTier
+                if var et = etCopy, !et.networkSecret.isEmpty {
+                    let plainSec = unprotectSecret(et.networkSecret) ?? et.networkSecret
+                    if let enc = try? protectSecret(plainSec) {
+                        et.networkSecret = enc
+                        etCopy = et
+                    }
+                }
+
+            case .manual:
+                etCopy = appSettings.easyTier
+                if var et = etCopy, !et.networkSecret.isEmpty {
+                    let plainSec = unprotectSecret(et.networkSecret) ?? et.networkSecret
+                    if let enc = try? protectSecret(plainSec) {
+                        et.networkSecret = enc
+                        etCopy = et
+                    }
                 }
             }
 
@@ -1316,14 +1464,14 @@ public final class AgentRuntime: @unchecked Sendable {
                 hostModeEnabled: appSettings.hostModeEnabled,
                 deviceKey: appSettings.localDeviceKey,
                 deviceName: appSettings.localDeviceName,
-                accountId: acc?.userId.isEmpty == false ? acc?.userId : nil,
+                accountId: accountId,
                 protectedAgentAuthKey: protectedAuthKey,
                 agentPort: AgentIpcConstants.defaultAgentPort,
                 securityPinRequired: appSettings.securityPinRequired,
                 securityPinSalt: appSettings.securityPinSalt,
                 securityPinHash: appSettings.securityPinHash,
-                syncServerUrl: acc?.serverUrl.isEmpty == false ? acc?.serverUrl : nil,
-                syncServerCertThumbprint: acc?.serverCertThumbprint,
+                syncServerUrl: syncServerUrl,
+                syncServerCertThumbprint: syncServerCertThumbprint,
                 protectedSyncSessionToken: protectedToken,
                 liteConsoleFilesEnabled: appSettings.liteConsoleFilesEnabled,
                 liteConsoleProcessesEnabled: appSettings.liteConsoleProcessesEnabled,
@@ -1447,7 +1595,9 @@ public final class AgentRuntime: @unchecked Sendable {
 
         do {
             let validated = try EasyTierConfig.validate(etCfg)
-            let fingerprint = "\(coreExe)|\(validated.networkName)|\(validated.networkSecret)|\(validated.peerUrl)|\(validated.fallbackPeerUrl ?? "")|\(validated.autoAssignIpv4)|\(validated.virtualIpv4 ?? "")|\(validated.routeMode.rawValue)|udp-mt"
+            let effectivePeers = validated.getEffectivePeerUrls()
+            let peersKey = effectivePeers.joined(separator: ",")
+            let fingerprint = "\(coreExe)|\(validated.networkName)|\(validated.networkSecret)|\(peersKey)|\(validated.autoAssignIpv4)|\(validated.virtualIpv4 ?? "")|\(validated.routeMode.rawValue)|udp-mt"
 
             let prevFingerprint = stateLock.withLock { lastAppliedEasyTierFingerprint }
 
@@ -1458,11 +1608,15 @@ public final class AgentRuntime: @unchecked Sendable {
 
             if !EasyTierManager.isMeshRunning() {
                 _ = try EasyTierManager.startMesh(coreExecutable: coreExe, config: validated)
-                log("Started EasyTier mesh (\(validated.networkName), staticIp=\(validated.virtualIpv4 ?? "dhcp"), routeMode=\(validated.routeMode.rawValue)).")
+                let ipDesc = validated.autoAssignIpv4 ? "dhcp" : (validated.virtualIpv4 ?? "dhcp")
+                log("Started EasyTier mesh (\(validated.networkName), staticIp=\(ipDesc), peers=\(effectivePeers.count), routeMode=\(validated.routeMode.rawValue)).")
             }
 
             stateLock.withLock {
                 lastAppliedEasyTierFingerprint = fingerprint
+                if let err = lastError, err.hasPrefix("EasyTier") {
+                    lastError = nil
+                }
             }
         } catch {
             stateLock.withLock {
@@ -1632,6 +1786,13 @@ public final class AgentRuntime: @unchecked Sendable {
 
     private func resolveSunshineExe(_ cfg: AgentConfigDocument) -> String? {
         SunshineManager.findSunshineExecutable(selectedPath: cfg.sunshineExecutablePath, managedPath: nil)
+    }
+
+    private static func normalizeOptional(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     private static func stripCidr(_ ip: String?) -> String {

@@ -73,6 +73,7 @@ public final class RemoteSessionController: ObservableObject {
     public let device: DeviceProfile
     public let targetHost: String
     public let linkHint: String
+    public let isPublicRelay: Bool
     public let peerContext: AgentPeerSessionContext?
     public let lockContext: RemoteSessionLockContext?
     private let onStreamOptionsChanged: ((StreamOptions) -> Void)?
@@ -104,6 +105,7 @@ public final class RemoteSessionController: ObservableObject {
 
     @Published public var isMuted: Bool = false
     @Published public var isHudVisible: Bool = false
+    @Published public var isPublicRelayBannerDismissed: Bool = false
     @Published public var autoMatchResolution: Bool
     @Published public var clipboardSyncEnabled: Bool
     @Published public var privacyEnabled: Bool = false
@@ -185,6 +187,7 @@ public final class RemoteSessionController: ObservableObject {
         device: DeviceProfile,
         targetHost: String,
         linkHint: String,
+        isPublicRelay: Bool = false,
         peerContext: AgentPeerSessionContext?,
         lockContext: RemoteSessionLockContext?,
         autoMatchResolution: Bool,
@@ -200,6 +203,7 @@ public final class RemoteSessionController: ObservableObject {
         self.device = device
         self.targetHost = targetHost
         self.linkHint = linkHint.isEmpty ? "直连" : linkHint
+        self.isPublicRelay = isPublicRelay
         self.peerContext = peerContext
         self.lockContext = lockContext
         self.autoMatchResolution = autoMatchResolution
@@ -769,6 +773,17 @@ public final class RemoteSessionController: ObservableObject {
         closePopovers()
         showToast("正在应用新画质 \(normalized.width)×\(normalized.height) @ \(normalized.fps)fps…")
         startOrReconnect(cancelExisting: true)
+    }
+
+    public func applySaverPresetQuickly() {
+        draftOptions = StreamOptions.fromPreset(.saver)
+        applyDraftQualityAndReconnect()
+    }
+
+    public func openSelfHostedRelayGuide() {
+        if let url = URL(string: NetworkHelpContent.fullAliyunGuideURL) {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     public func restoreRemoteResolution() async {
@@ -1779,6 +1794,7 @@ public final class RemoteSessionWindowController: NSWindowController, NSWindowDe
         device: DeviceProfile,
         targetHost: String,
         linkHint: String,
+        isPublicRelay: Bool = false,
         peerContext: AgentPeerSessionContext? = nil,
         lockContext: RemoteSessionLockContext? = nil,
         autoMatchResolution: Bool = false,
@@ -1796,6 +1812,7 @@ public final class RemoteSessionWindowController: NSWindowController, NSWindowDe
             device: device,
             targetHost: targetHost,
             linkHint: linkHint,
+            isPublicRelay: isPublicRelay,
             peerContext: peerContext,
             lockContext: lockContext,
             autoMatchResolution: autoMatchResolution,
@@ -1923,6 +1940,10 @@ private struct RemoteSessionOverlayView: View {
                     dynamicCapsuleToolbar
                 }
 
+                if controller.isPublicRelay && !controller.isPublicRelayBannerDismissed {
+                    publicRelayHintBanner
+                }
+
                 if controller.isPointerLocked {
                     pointerLockHintBanner
                 }
@@ -2044,12 +2065,27 @@ private struct RemoteSessionOverlayView: View {
                 .foregroundStyle(Color(hex: 0xF5F5F7))
                 .lineLimit(1)
 
-            Text(controller.linkHint)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color(hex: 0xD1D1D6))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.12)))
+            if controller.isPublicRelay {
+                HStack(spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                    Text("公共中继 · 带宽受限")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(Color(hex: 0xFFB340))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(hex: 0xFF9F0A).opacity(0.22)))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: 0xFF9F0A).opacity(0.55), lineWidth: 1))
+                .help("当前连接经过公共 EasyTier 中继节点转发，带宽受限；可切省流画质或部署自建中继以获得更高帧率")
+            } else {
+                Text(controller.linkHint)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color(hex: 0xD1D1D6))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.12)))
+            }
 
             // Mode Segmented Pill (办公自由 / 游戏锁定)
             HStack(spacing: 2) {
@@ -2182,6 +2218,44 @@ private struct RemoteSessionOverlayView: View {
         }
     }
 
+    // MARK: - Public Relay Bandwidth Advisory Banner
+
+    private var publicRelayHintBanner: some View {
+        let rttPart = controller.latestMetrics.rttMs > 0 ? " · RTT \(controller.latestMetrics.rttMs) ms" : ""
+        return HStack(spacing: 9) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Color(hex: 0xFFB340))
+            Text("公共中继 · 带宽受限\(rttPart)（可正常远控；若卡顿建议切省流预设或部署自建中继）")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Color(hex: 0xF5F5F7))
+                .lineLimit(1)
+            Button("切省流画质") {
+                controller.applySaverPresetQuickly()
+            }
+            .buttonStyle(RDCapsuleGlassButtonStyle(tone: .warning, horizontalPadding: 9, verticalPadding: 3.5))
+            Button("自建中继指引") {
+                controller.openSelfHostedRelayGuide()
+            }
+            .buttonStyle(RDCapsuleGlassButtonStyle(horizontalPadding: 9, verticalPadding: 3.5))
+            Button("忽略") {
+                controller.isPublicRelayBannerDismissed = true
+            }
+            .buttonStyle(RDCapsuleGlassButtonStyle(horizontalPadding: 7, verticalPadding: 3.5))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(hex: 0x1C1C1E).opacity(0.92))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color(hex: 0xFF9F0A).opacity(0.55), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.38), radius: 10, x: 0, y: 4)
+    }
+
     // MARK: - Pointer Lock Hint Banner & Real-Time Intrusion Alert Banner
 
     private var pointerLockHintBanner: some View {
@@ -2270,6 +2344,11 @@ private struct RemoteSessionOverlayView: View {
             Text("\(m.codecDisplayName) · \(m.qualitySummaryTag)")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(Color(hex: 0x98989D))
+            if controller.isPublicRelay {
+                Text("⚠ 公共中继 · 带宽受限（建议省流预设或自建中继）")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color(hex: 0xFFB340))
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

@@ -4,6 +4,7 @@ import RemoteDeskCore
 public struct RemoteControlView: View {
     @EnvironmentObject private var vm: AppViewModel
     @Environment(\.palette) private var palette
+    @State private var showRelayHelpSheet: Bool = false
 
     private static let resolutionChoices: [(label: String, width: Int, height: Int)] = [
         ("1280 × 720", 1280, 720),
@@ -47,6 +48,10 @@ public struct RemoteControlView: View {
             LiteConsoleView(target: target)
                 .environment(\.palette, palette)
         }
+        .sheet(isPresented: $showRelayHelpSheet) {
+            MacNetworkHelpSheet()
+                .environment(\.palette, palette)
+        }
         .alert(
             "确认移除设备",
             isPresented: Binding(
@@ -62,9 +67,13 @@ public struct RemoteControlView: View {
                 vm.pendingDeleteDevice = nil
             }
         } message: { item in
-            Text(item.isCloudSynced
-                 ? "确定要从云端同步账号中移除「\(item.displayName)」吗？"
-                 : "确定要从本地设备列表中移除「\(item.displayName)」(\(item.primaryHost)) 吗？")
+            if item.isDirectP2P {
+                Text("确定要从本地 P2P 设备缓存中移除「\(item.displayName)」吗？若该设备后续重新上线将按 DeviceKey 自动重新发现。")
+            } else if item.isCloudSynced {
+                Text("确定要从云端同步账号中移除「\(item.displayName)」吗？")
+            } else {
+                Text("确定要从本地设备列表中移除「\(item.displayName)」(\(item.primaryHost)) 吗？")
+            }
         }
     }
 
@@ -77,14 +86,26 @@ public struct RemoteControlView: View {
                     Text("我的设备")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(palette.ink)
-                    Text(vm.isLoggedIn
-                         ? "云同步 \(vm.onlineRemoteDeviceCount) 在线 · 共 \(vm.unifiedDevices.count) 台"
-                         : "云同步设备 + 手动主机")
+                    Text(deviceListSubtitle)
                         .font(.system(size: 11))
                         .foregroundStyle(palette.muted)
                 }
                 Spacer()
-                if vm.isLoggedIn {
+                if vm.isDirectP2PMode {
+                    Button {
+                        Task { await vm.refreshDirectP2PNow() }
+                    } label: {
+                        if vm.isDiscoveringDirectP2P {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                    }
+                    .buttonStyle(RDQuietButtonStyle(horizontalPadding: 7, verticalPadding: 6))
+                    .help("探测同网免服务器 P2P 设备")
+                    .disabled(vm.isDiscoveringDirectP2P)
+                } else if vm.isLoggedIn {
                     Button {
                         Task { await vm.syncNow() }
                     } label: {
@@ -107,7 +128,7 @@ public struct RemoteControlView: View {
                 .buttonStyle(RDQuietButtonStyle(horizontalPadding: 10, verticalPadding: 6))
             }
 
-            if vm.hasUnreadableLegacySession {
+            if !vm.isDirectP2PMode && vm.hasUnreadableLegacySession {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 12))
@@ -163,7 +184,9 @@ public struct RemoteControlView: View {
                         .font(.system(size: 26))
                         .foregroundStyle(palette.muted.opacity(0.6))
                     Text(vm.unifiedDevices.isEmpty
-                         ? "暂无设备，点击「+ 新增」添加局域网/公网主机，或在「网络节点」登录账号云同步。"
+                         ? (vm.isDirectP2PMode
+                            ? "暂无已发现的 P2P 设备；请在「网络节点」创建/导入组网口令，或点击「+ 新增」添加局域网主机。"
+                            : "暂无设备，点击「+ 新增」添加局域网/公网主机，或在「网络节点」启用免服务器 P2P 或云同步。")
                          : "未找到匹配「\(vm.deviceSearchText)」的设备。")
                         .font(.system(size: 12))
                         .foregroundStyle(palette.muted)
@@ -257,14 +280,14 @@ public struct RemoteControlView: View {
                 vm.selectDevice(item.uniqueKey)
                 vm.beginRenameSelectedDevice()
             }
-            if !item.isCloudSynced {
+            if !item.isMeshManaged {
                 Button("编辑") {
                     vm.selectDevice(item.uniqueKey)
                     vm.presentEditSelectedDeviceSheet()
                 }
             }
             Divider()
-            Button("移除设备", role: .destructive) {
+            Button(item.isDirectP2P ? "移除缓存记录" : "移除设备", role: .destructive) {
                 vm.pendingDeleteDevice = item
             }
         }
@@ -293,8 +316,8 @@ public struct RemoteControlView: View {
                 }
                 .buttonStyle(RDPrimaryButtonStyle())
 
-                if !vm.isLoggedIn {
-                    Button("登录云同步账号") {
+                if !vm.isLoggedIn && !vm.isDirectP2PConfigured {
+                    Button("免服务器 P2P / 网络节点") {
                         vm.selectedTab = .network
                     }
                     .buttonStyle(RDQuietButtonStyle())
@@ -334,9 +357,17 @@ public struct RemoteControlView: View {
                         Label(device.primaryHost, systemImage: "network")
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(palette.muted)
-                        Text(device.isCloudSynced ? "自动选路 (EasyTier / LAN)" : "应用：\(device.streamAppName)")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.muted)
+                        if device.isDirectP2P {
+                            let proto = device.protocolName.map { $0.uppercased() } ?? "EasyTier"
+                            let lat = device.latencyMs.map { String(format: " · %.0f ms", $0) } ?? ""
+                            Text(device.isOnline ? "免服务器 P2P (\(proto)\(lat))" : "免服务器 P2P · 离线缓存")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.muted)
+                        } else {
+                            Text(device.isCloudSynced ? "自动选路 (EasyTier / LAN)" : "应用：\(device.streamAppName)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.muted)
+                        }
                         if let busy = device.busyDetail {
                             Text(busy)
                                 .font(.system(size: 12, weight: .medium))
@@ -370,19 +401,46 @@ public struct RemoteControlView: View {
                     }
                     .buttonStyle(RDQuietButtonStyle(horizontalPadding: 10, verticalPadding: 6))
 
-                    if !device.isCloudSynced {
+                    if !device.isMeshManaged {
                         Button("编辑") {
                             vm.presentEditSelectedDeviceSheet()
                         }
                         .buttonStyle(RDQuietButtonStyle(horizontalPadding: 10, verticalPadding: 6))
                     }
 
-                    Button("移除") {
+                    Button(device.isDirectP2P ? "移除缓存" : "移除") {
                         vm.pendingDeleteDevice = device
                     }
                     .buttonStyle(RDDangerButtonStyle(horizontalPadding: 10, verticalPadding: 6))
                     .disabled(vm.isDeletingDevice)
                 }
+            }
+
+            // Public Relay Advisory Strip (Non-Blocking)
+            if device.isPublicRelay {
+                let rttInfo = device.latencyMs.map { String(format: "当前 RTT %.0f ms，", $0) } ?? ""
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.warning)
+                    Text("公共中继 · 带宽受限：NAT 穿透未成功，\(rttInfo)流量经公共节点转发（不拦截连接，建议切换省流画质或部署自建中继）。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 6)
+                    Button("切换省流预设") {
+                        vm.applyStreamPreset(.saver)
+                        vm.showBanner("已切换为「省流」画质预设，适合公共中继网络。", tone: .ready)
+                    }
+                    .buttonStyle(RDQuietButtonStyle(horizontalPadding: 9, verticalPadding: 5))
+                    Button("自建中继指引") {
+                        showRelayHelpSheet = true
+                    }
+                    .buttonStyle(RDQuietButtonStyle(horizontalPadding: 9, verticalPadding: 5))
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.warningSoft))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.warning.opacity(0.35), lineWidth: 1))
             }
 
             // Inline Rename Row
@@ -721,6 +779,15 @@ public struct RemoteControlView: View {
             .foregroundStyle(palette.ink)
         }
         .rdCard()
+    }
+
+    private var deviceListSubtitle: String {
+        if vm.isDirectP2PMode {
+            return "P2P \(vm.onlineDirectP2PDeviceCount) 在线 · 共 \(vm.unifiedDevices.count) 台"
+        }
+        return vm.isLoggedIn
+            ? "云同步 \(vm.onlineRemoteDeviceCount) 在线 · 共 \(vm.unifiedDevices.count) 台"
+            : "云同步设备 + 手动主机"
     }
 
     @ViewBuilder

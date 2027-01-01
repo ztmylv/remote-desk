@@ -49,8 +49,12 @@ public struct MainContentView: View {
         .preferredColorScheme(preferredScheme)
         .animation(.easeOut(duration: 0.18), value: vm.bannerMessage)
         .onChange(of: vm.selectedTab) { newTab in
-            if (newTab == .remote || newTab == .network) && vm.isLoggedIn && vm.syncedDevices.isEmpty {
-                Task { await vm.performCloudCheckin(silent: true) }
+            if newTab == .remote || newTab == .network {
+                if vm.isDirectP2PMode && vm.isDirectP2PConfigured {
+                    Task { await vm.refreshDirectP2PDiscovery(silent: true) }
+                } else if !vm.isDirectP2PMode && vm.isLoggedIn && vm.syncedDevices.isEmpty {
+                    Task { await vm.performCloudCheckin(silent: true) }
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

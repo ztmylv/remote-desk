@@ -382,6 +382,222 @@ final class AgentRuntimeIntegrationTests: XCTestCase {
         await runtime.stop()
     }
 
+    func testSwitchCloudToDirectP2PClearsSyncCredentialsAndActivatesDerivedAuthKey() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockSyncURLProtocol.self]
+        let mockSession = URLSession(configuration: cfg)
+
+        final class CounterBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var count = 0
+            func inc() { lock.lock(); count += 1; lock.unlock() }
+            func get() -> Int { lock.lock(); defer { lock.unlock() }; return count }
+        }
+        let checkinCalls = CounterBox()
+
+        MockSyncURLProtocol.handler = { request in
+            checkinCalls.inc()
+            let json = """
+            {
+              "device": {
+                "id": "d-2",
+                "deviceKey": "mac-p2p-switch",
+                "name": "Switch Mac",
+                "hostname": "switch-mac",
+                "virtualIpv4": "10.126.126.55",
+                "sunshineReady": false,
+                "sunshinePort": 47989,
+                "agentPort": 47999,
+                "securityPinRequired": false,
+                "lastSeenAtUtc": 1700000500,
+                "isOnline": true
+              },
+              "devices": [],
+              "serverTimeUtc": 1700000500
+            }
+            """
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data(json.utf8))
+        }
+        defer { MockSyncURLProtocol.handler = nil }
+
+        let keyDir = tempDir.appendingPathComponent("p2p-switch-keys", isDirectory: true)
+        let runtime = AgentRuntime(
+            isSystemService: false,
+            socketPathOverride: tempDir.appendingPathComponent("p2p-switch.sock").path,
+            configPathOverride: tempDir.appendingPathComponent("p2p-switch-config.json").path,
+            logPathOverride: tempDir.appendingPathComponent("p2p-switch.log").path,
+            settingsStore: SettingsStore(url: tempDir.appendingPathComponent("p2p-switch-settings.json")),
+            syncClient: SyncApiClient(urlSession: mockSession),
+            hostOps: MacHostSystemOperations(
+                clipboardBackend: InMemoryClipboardBackend(),
+                displayBackend: MockDisplayBackend(current: DisplayModeInfo(width: 1920, height: 1080, refreshRate: 60), supported: []),
+                commandRunner: RecordingCommandRunner(),
+                privacyCurtain: MacPrivacyCurtainController(headlessMode: true),
+                uploadDirectoryOverride: tempDir.appendingPathComponent("uploads-p2p"),
+                displayRestoreStateURL: tempDir.appendingPathComponent("d-p2p.json")
+            ),
+            peerBindHost: "127.0.0.1",
+            peerPortOverride: 0,
+            heartbeatIntervalSeconds: 60.0,
+            manageExternalProcesses: false,
+            secretKeyDirectoryOverride: keyDir
+        )
+
+        try await runtime.start()
+        defer {
+            Task { await runtime.stop() }
+        }
+
+        // Step 1: Apply cloud sync config and perform one checkin
+        let cloudPayload = AgentApplyConfigPayload(
+            easyTier: EasyTierConfig(enabled: true, networkName: "cloud-net", networkSecret: "cloud-sec", virtualIpv4: "10.126.126.10/24", autoAssignIpv4: false, peerUrl: "tcp://1.2.3.4:11010"),
+            hostModeEnabled: true,
+            deviceKey: "mac-p2p-switch",
+            deviceName: "Switch Mac",
+            accountId: "acc-cloud",
+            agentAuthKey: "old-cloud-auth-key",
+            agentPort: runtime.peerBoundPort,
+            syncServerUrl: "https://sync.example.test:11020",
+            syncServerCertThumbprint: "AABBCCDD",
+            syncSessionToken: "cloud-tok-999"
+        )
+        let cloudJson = String(data: try JSONEncoder().encode(cloudPayload), encoding: .utf8)
+        let cloudResp = await runtime.executeIpcCommand(AgentIpcRequest(command: AgentIpcCommand.applyConfig.rawValue, payloadJson: cloudJson))
+        XCTAssertTrue(cloudResp.ok)
+        let firstCheckinOk = await runtime.trySendCheckin()
+        XCTAssertTrue(firstCheckinOk)
+        XCTAssertEqual(checkinCalls.get(), 1)
+
+        // Step 2: Switch to DirectP2P mode (nil sync credentials, HKDF-derived agentAuthKey, multi-peer -d)
+        let p2pName = "rdp2p-9f3a7c1e4b820d6a"
+        let p2pSecret = "K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8"
+        let derivedKey = try DirectP2PKeyDeriver.deriveAgentAuthKey(networkName: p2pName, networkSecret: p2pSecret)
+        XCTAssertEqual(derivedKey, "d4a4a0acc95f0882b2ae3c5355005107fdabd143e8cac241767cf27bf671ff3e")
+
+        let d2pConfig = try DirectP2PConfig.createProtected(
+            networkName: p2pName,
+            plaintextNetworkSecret: p2pSecret,
+            label: "Mac P2P",
+            useBuiltinPublicPeers: true,
+            keyDirectoryOverride: keyDir
+        )
+        let p2pEasyTier = try d2pConfig.toEasyTierConfig(plaintextNetworkSecret: p2pSecret)
+        let p2pPayload = AgentApplyConfigPayload(
+            easyTier: p2pEasyTier,
+            hostModeEnabled: true,
+            deviceKey: "mac-p2p-switch",
+            deviceName: "Switch Mac",
+            accountId: nil,
+            agentAuthKey: derivedKey,
+            agentPort: runtime.peerBoundPort,
+            syncServerUrl: nil,
+            syncServerCertThumbprint: nil,
+            syncSessionToken: nil
+        )
+        let p2pJson = String(data: try JSONEncoder().encode(p2pPayload), encoding: .utf8)
+        let p2pResp = await runtime.executeIpcCommand(AgentIpcRequest(command: AgentIpcCommand.applyConfig.rawValue, payloadJson: p2pJson))
+        XCTAssertTrue(p2pResp.ok)
+
+        // Cloud credentials & lastCheckinUtc must be explicitly cleared
+        XCTAssertNil(runtime.currentConfig.accountId)
+        XCTAssertNil(runtime.currentConfig.syncServerUrl)
+        XCTAssertNil(runtime.currentConfig.syncServerCertThumbprint)
+        XCTAssertNil(runtime.currentConfig.protectedSyncSessionToken)
+        XCTAssertEqual(runtime.currentConfig.easyTier?.autoAssignIpv4, true)
+        XCTAssertGreaterThanOrEqual(runtime.currentConfig.easyTier?.getEffectivePeerUrls().count ?? 0, 2)
+
+        let postStatus = await runtime.queryRuntimeStatus()
+        XCTAssertNil(postStatus.lastCheckinUtc)
+
+        // Subsequent checkin attempt must be a no-op and issue zero HTTP calls
+        let secondCheckinOk = await runtime.trySendCheckin()
+        XCTAssertFalse(secondCheckinOk)
+        XCTAssertEqual(checkinCalls.get(), 1)
+
+        // AgentPeerServer must reject old cloud auth key and accept HKDF-derived auth key
+        let peer = AgentPeerClient()
+        let oldKeyRes = await peer.getInfo(targetHost: "127.0.0.1", agentPort: runtime.peerBoundPort, agentAuthKey: "old-cloud-auth-key")
+        XCTAssertFalse(oldKeyRes.ok)
+
+        let derivedKeyRes = await peer.getInfo(targetHost: "127.0.0.1", agentPort: runtime.peerBoundPort, agentAuthKey: derivedKey)
+        XCTAssertTrue(derivedKeyRes.ok, derivedKeyRes.error ?? "")
+        XCTAssertEqual(derivedKeyRes.info?.deviceKey, "mac-p2p-switch")
+
+        await runtime.stop()
+    }
+
+    func testColdBootFromSettingsStoreWithDirectP2POnlyConfig() async throws {
+        let keyDir = tempDir.appendingPathComponent("cold-p2p-keys", isDirectory: true)
+        let settingsURL = tempDir.appendingPathComponent("cold-p2p-settings.json")
+        let store = SettingsStore(url: settingsURL)
+
+        let p2pName = "rdp2p-0123456789abcdef"
+        let p2pSecret = "AbCdEfGh12345678IjKlMnOpQrStUvWx"
+        let expectedKey = try DirectP2PKeyDeriver.deriveAgentAuthKey(networkName: p2pName, networkSecret: p2pSecret)
+
+        let d2p = try DirectP2PConfig.createProtected(
+            networkName: p2pName,
+            plaintextNetworkSecret: p2pSecret,
+            label: "Cold Boot Mesh",
+            peerUrls: ["tcp://custom.relay.example:11010"],
+            useBuiltinPublicPeers: true,
+            keyDirectoryOverride: keyDir
+        )
+        let appSettings = AppSettings(
+            hostModeEnabled: true,
+            account: nil,
+            networkMode: .directP2P,
+            directP2P: d2p,
+            localDeviceKey: "mac-cold-p2p",
+            localDeviceName: "Cold Boot Mac"
+        )
+        try store.save(appSettings)
+
+        let runtime = AgentRuntime(
+            isSystemService: false,
+            socketPathOverride: tempDir.appendingPathComponent("cold-p2p.sock").path,
+            configPathOverride: tempDir.appendingPathComponent("cold-p2p-agent-config.json").path,
+            logPathOverride: tempDir.appendingPathComponent("cold-p2p.log").path,
+            settingsStore: store,
+            hostOps: MacHostSystemOperations(
+                clipboardBackend: InMemoryClipboardBackend(),
+                displayBackend: MockDisplayBackend(current: DisplayModeInfo(width: 1920, height: 1080, refreshRate: 60), supported: []),
+                commandRunner: RecordingCommandRunner(),
+                privacyCurtain: MacPrivacyCurtainController(headlessMode: true),
+                uploadDirectoryOverride: tempDir.appendingPathComponent("uploads-cold"),
+                displayRestoreStateURL: tempDir.appendingPathComponent("d-cold.json")
+            ),
+            peerBindHost: "127.0.0.1",
+            peerPortOverride: 0,
+            heartbeatIntervalSeconds: 60.0,
+            manageExternalProcesses: false,
+            secretKeyDirectoryOverride: keyDir
+        )
+
+        try await runtime.start()
+        defer {
+            Task { await runtime.stop() }
+        }
+
+        XCTAssertNil(runtime.currentConfig.syncServerUrl)
+        XCTAssertNil(runtime.currentConfig.protectedSyncSessionToken)
+        XCTAssertEqual(runtime.currentConfig.easyTier?.enabled, true)
+        XCTAssertEqual(runtime.currentConfig.easyTier?.autoAssignIpv4, true)
+        XCTAssertEqual(runtime.currentConfig.easyTier?.networkName, p2pName)
+        let peers = runtime.currentConfig.easyTier?.getEffectivePeerUrls() ?? []
+        XCTAssertEqual(peers.first, "tcp://custom.relay.example:11010")
+        XCTAssertGreaterThanOrEqual(peers.count, 3)
+
+        let peer = AgentPeerClient()
+        let infoRes = await peer.getInfo(targetHost: "127.0.0.1", agentPort: runtime.peerBoundPort, agentAuthKey: expectedKey)
+        XCTAssertTrue(infoRes.ok, infoRes.error ?? "")
+        XCTAssertEqual(infoRes.info?.deviceKey, "mac-cold-p2p")
+        XCTAssertEqual(infoRes.info?.hostname, "Cold Boot Mac")
+
+        await runtime.stop()
+    }
+
     private static func readBody(from request: URLRequest) -> Data {
         if let body = request.httpBody {
             return body
