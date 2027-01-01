@@ -131,11 +131,14 @@ public partial class MainWindow : Window
             localMetricsSampler.Dispose();
 
             accountSyncTimer.Stop();
+            p2pDiscoveryTimer.Stop();
             updateTimer.Stop();
             updateCts?.Cancel();
             updateCts?.Dispose();
             easyTierQueryCts?.Cancel();
             easyTierQueryCts?.Dispose();
+            p2pDiscoveryCts?.Cancel();
+            p2pDiscoveryCts?.Dispose();
         };
     }
 
@@ -173,7 +176,12 @@ public partial class MainWindow : Window
             await SafeCheckUpdatesAsync(userInitiated: false);
     }
 
-    private void ShowRemotePageClicked(object? sender, RoutedEventArgs e) => NavigateTo(AppPage.Remote);
+    private void ShowRemotePageClicked(object? sender, RoutedEventArgs e)
+    {
+        NavigateTo(AppPage.Remote);
+        if (IsDirectP2PMode() && lastEasyTierRunning)
+            _ = RunDirectP2PDiscoveryAsync(userInitiated: false);
+    }
 
     private void ShowNetworkPageClicked(object? sender, RoutedEventArgs e)
     {

@@ -872,18 +872,15 @@ public partial class MainWindow
         if (localHostPeerHost is null)
             return;
 
-        if (!IsAccountLoggedIn() || !settings.HostModeEnabled || isSystemdDaemonActive)
+        var authKey = GetEffectiveAgentAuthKey();
+        if (string.IsNullOrEmpty(authKey) || !settings.HostModeEnabled || isSystemdDaemonActive)
         {
             localHostPeerHost.Stop();
             return;
         }
 
-        string? authKey = null;
-        if (!string.IsNullOrEmpty(settings.Account?.MeshConfig?.AgentAuthKey))
-            SecretProtector.TryUnprotect(settings.Account.MeshConfig.AgentAuthKey, out authKey);
-
         localHostPeerHost.Reconcile(
-            shouldRun: !string.IsNullOrEmpty(authKey),
+            shouldRun: true,
             deviceKey: EnsureLocalDeviceKeyPersisted(),
             deviceName: GetEffectiveLocalDeviceName(),
             authKey: authKey,
@@ -975,8 +972,10 @@ public partial class MainWindow
             }
 
             await RefreshHostStatusAsync();
-            if (IsAccountLoggedIn())
+            if (IsCloudAccountActive())
                 _ = SafeBackgroundSyncTickAsync();
+            else if (IsDirectP2PMode())
+                _ = RunDirectP2PDiscoveryAsync(userInitiated: false);
 
             ShowStatus(isSystemdDaemonActive && !daemonResetOk
                 ? "已重置本地远控状态，但守护服务 IPC 暂未响应，请确认 remotedesk-agent 正在运行。"
@@ -1286,8 +1285,10 @@ public partial class MainWindow
             if (isSystemdDaemonActive)
                 await LinuxAgentIpcClient.SetSecurityPinAsync(required: false, newPin: null);
 
+            await PushConfigToDaemonIfRunningAsync();
             ReconcileLocalPeerHost();
-            _ = SyncWithServerAndApplyAsync(userInitiated: false);
+            if (IsCloudAccountActive())
+                _ = SyncWithServerAndApplyAsync(userInitiated: false);
             ShowStatus("已关闭独立安全密码验证。");
         }
         else
@@ -1314,8 +1315,10 @@ public partial class MainWindow
                 await LinuxAgentIpcClient.SetSecurityPinAsync(required: true, newPin: pin);
 
             HostSecurityPinInput.Text = "";
+            await PushConfigToDaemonIfRunningAsync();
             ReconcileLocalPeerHost();
-            _ = SyncWithServerAndApplyAsync(userInitiated: false);
+            if (IsCloudAccountActive())
+                _ = SyncWithServerAndApplyAsync(userInitiated: false);
             ShowStatus("已保存独立被控安全密码。");
         }
         catch (ArgumentException ex)

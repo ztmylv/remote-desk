@@ -157,7 +157,7 @@
                         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="4,2,2,10">
                             <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                 <TextBlock Text="我的设备" FontSize="15" FontWeight="SemiBold" />
-                                <TextBlock Text="云同步设备 + 手动主机" FontSize="11" Classes="muted" />
+                                <TextBlock x:Name="DeviceListSubtitleText" Text="P2P / 云同步 + 手动主机" FontSize="11" Classes="muted" />
                             </StackPanel>
                             <Button Grid.Column="1" x:Name="AddFromListButton" Classes="quiet" Padding="10,6" FontSize="12" Content="+ 新增" Click="AddDeviceClicked" />
                         </Grid>
@@ -185,17 +185,29 @@
                                                    FontSize="11"
                                                    Classes="muted"
                                                    TextTrimming="CharacterEllipsis" />
-                                        <Border Grid.Row="2" Grid.Column="1"
-                                                Margin="0,4,0,0"
-                                                Padding="6,2"
-                                                CornerRadius="5"
-                                                Background="{DynamicResource SurfaceSubtle}"
-                                                IsVisible="{Binding HasHardwareMetrics}">
-                                            <TextBlock Text="{Binding HardwareMetricsSummary}"
-                                                       FontSize="10"
-                                                       Foreground="{DynamicResource Accent}"
-                                                       TextTrimming="CharacterEllipsis" />
-                                        </Border>
+                                        <StackPanel Grid.Row="2" Grid.Column="1" Spacing="3">
+                                            <Border Margin="0,4,0,0"
+                                                    Padding="6,2"
+                                                    CornerRadius="5"
+                                                    Background="{DynamicResource WarningSoft}"
+                                                    HorizontalAlignment="Left"
+                                                    IsVisible="{Binding IsPublicRelay}">
+                                                <TextBlock Text="公共中继 · 带宽受限"
+                                                           FontSize="10"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Warning}" />
+                                            </Border>
+                                            <Border Margin="0,4,0,0"
+                                                    Padding="6,2"
+                                                    CornerRadius="5"
+                                                    Background="{DynamicResource SurfaceSubtle}"
+                                                    IsVisible="{Binding HasHardwareMetrics}">
+                                                <TextBlock Text="{Binding HardwareMetricsSummary}"
+                                                           FontSize="10"
+                                                           Foreground="{DynamicResource Accent}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </Border>
+                                        </StackPanel>
                                         <Border Grid.Row="0" Grid.Column="2" Grid.RowSpan="3"
                                                 Background="{Binding BadgeBackground}"
                                                 CornerRadius="7"
@@ -212,7 +224,7 @@
                         <TextBlock Grid.Row="2"
                                    x:Name="DeviceListEmpty"
                                    IsVisible="False"
-                                   Text="暂无设备，点击「+ 新增」添加局域网/公网主机，或在「网络节点」登录账号云同步。"
+                                   Text="暂无设备，点击「+ 新增」添加局域网/公网主机，或在「网络节点」开启免服务器 P2P 组网 / 登录云同步账号。"
                                    FontSize="12"
                                    Classes="muted"
                                    TextWrapping="Wrap"
@@ -246,6 +258,9 @@
                                                 </Border>
                                                 <Border x:Name="DeviceOsBadge" Classes="badge" Background="{DynamicResource SurfaceSubtle}" VerticalAlignment="Center" IsVisible="False">
                                                     <TextBlock x:Name="DeviceOsBadgeText" Text="Linux" FontSize="11" Classes="muted" />
+                                                </Border>
+                                                <Border x:Name="DevicePublicRelayBadge" Classes="badge" Background="{DynamicResource WarningSoft}" VerticalAlignment="Center" IsVisible="False">
+                                                    <TextBlock Text="公共中继 · 带宽受限" Foreground="{DynamicResource Warning}" FontSize="11" FontWeight="SemiBold" />
                                                 </Border>
                                             </StackPanel>
                                             <StackPanel Orientation="Horizontal" Spacing="12">
@@ -292,6 +307,28 @@
                                             <TextBlock x:Name="ManualPairPinText" Text="PIN: 0000" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource Accent}" />
                                             <TextBlock Text="请在目标电脑 RemoteDesk「本机被控」或 Sunshine 面板中输入上述 4 位 PIN 码。" FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
                                         </StackPanel>
+                                    </Border>
+
+                                    <!-- Public Relay Advisory Banner -->
+                                    <Border x:Name="DevicePublicRelayTipCard"
+                                            Background="{DynamicResource WarningSoft}"
+                                            BorderBrush="{DynamicResource Warning}"
+                                            BorderThickness="1"
+                                            CornerRadius="10"
+                                            Padding="12,9"
+                                            IsVisible="False">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                                <TextBlock Text="公共中继 · 带宽受限（可正常连接）" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Warning}" />
+                                                <TextBlock x:Name="DevicePublicRelayTipText"
+                                                           Text="当前两端 NAT 穿透未成功，已自动通过公共引导节点中继兜底。为避免卡顿，建议切换省流画质预设或部署自建中继节点。"
+                                                           FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                <Button Classes="quiet" Padding="10,5" FontSize="11.5" Content="切省流预设" Click="ApplySaverPresetForRelayClicked" />
+                                                <Button Classes="quiet" Padding="10,5" FontSize="11.5" Content="自建指引" Click="OpenNetworkHelpClicked" />
+                                            </StackPanel>
+                                        </Grid>
                                     </Border>
 
                                     <!-- Synced Hardware Metrics Radar Strip -->
@@ -447,29 +484,240 @@
                 </ScrollViewer>
             </Grid>
 
-            <!-- PAGE 2: 网络节点 (账号云同步 + EasyTier) -->
+            <!-- PAGE 2: 网络节点 (网络模式切换 + 免服务器 P2P + 账号云同步 + EasyTier) -->
             <ScrollViewer x:Name="NetworkNodesPage" Grid.Row="1" IsVisible="False" VerticalScrollBarVisibility="Auto">
                 <StackPanel Spacing="16" Margin="20,16,20,24">
-                    <!-- Account Cloud Sync Card -->
+                    <!-- Mutually Exclusive Network Mode Switcher Card -->
                     <Border Classes="card">
+                        <StackPanel Spacing="10">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Grid.Column="0" Spacing="2">
+                                    <TextBlock Text="跨网组网模式" FontSize="16" FontWeight="Bold" />
+                                    <TextBlock x:Name="NetworkModeHintText"
+                                               Text="两种模式互斥且各自保留独立配置，可随时一键切换；本地手动局域网设备始终保留。"
+                                               FontSize="12" Classes="muted" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        x:Name="NetworkHelpButton"
+                                        Classes="quiet"
+                                        Padding="10,5"
+                                        FontSize="12"
+                                        Content="组网帮助"
+                                        VerticalAlignment="Center"
+                                        ToolTip.Tip="查看自建组网保姆级教程与 AI Agent 一键部署提示词"
+                                        Click="OpenNetworkHelpClicked" />
+                            </Grid>
+
+                            <Border Background="{DynamicResource SurfaceSubtle}" CornerRadius="10" Padding="3" HorizontalAlignment="Left">
+                                <StackPanel Orientation="Horizontal" Spacing="2">
+                                    <Button x:Name="NetworkModeDirectP2PBtn" Classes="seg-btn" Content="免服务器 P2P 组网" Click="SelectDirectP2PModeClicked" />
+                                    <Button x:Name="NetworkModeCloudSyncBtn" Classes="seg-btn" Tag="Selected" Content="自建云同步账号" Click="SelectCloudSyncModeClicked" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Direct P2P Serverless Mesh Setup Card -->
+                    <Border x:Name="DirectP2PSetupCard" Classes="card" IsVisible="False">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Grid.Column="0" Spacing="2">
+                                    <TextBlock Text="免服务器 P2P 组网（零服务器开箱即用）" FontSize="16" FontWeight="Bold" />
+                                    <TextBlock x:Name="DirectP2PStatsText"
+                                               Text="借助 EasyTier 公共引导节点实现异地 NAT 穿透，本地 HKDF-SHA256 派生鉴权密钥，支持全套远控与轻控制台能力。"
+                                               FontSize="12" Classes="muted" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Border Grid.Column="1" x:Name="DirectP2PStatusBadge" Classes="badge" Background="{DynamicResource SurfaceSubtle}" VerticalAlignment="Center">
+                                    <TextBlock x:Name="DirectP2PStatusBadgeText" Text="未配置" FontSize="11.5" FontWeight="SemiBold" Classes="muted" />
+                                </Border>
+                            </Grid>
+
+                            <!-- Not Configured State -->
+                            <StackPanel x:Name="DirectP2PNotConfiguredPanel" Spacing="10">
+                                <Border Classes="card-subtle">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="快速开始：A 端点击「一键创建私密组网」生成高熵组网口令，B 端点击「粘贴导入口令」即可自动组网并发现设备。"
+                                                   FontSize="12.5" TextWrapping="Wrap" />
+                                        <WrapPanel Orientation="Horizontal">
+                                            <Button x:Name="CreateDirectP2PButton" Classes="primary" Margin="0,0,8,4" Content="一键创建私密组网" Click="CreateDirectP2PClicked" />
+                                            <Button x:Name="ShowImportDirectP2PButton" Classes="quiet" Margin="0,0,0,4" Content="粘贴导入口令" Click="ToggleDirectP2PImportPanelClicked" />
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- Configured State -->
+                            <StackPanel x:Name="DirectP2PConfiguredPanel" Spacing="10" IsVisible="False">
+                                <Grid ColumnDefinitions="*,*,*">
+                                    <Border Grid.Column="0" Classes="card-subtle" Margin="0,0,6,0">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="私密组网" FontSize="11" Classes="muted" />
+                                            <TextBlock x:Name="DirectP2PLabelText" Text="我的私密组网" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock x:Name="DirectP2PNetworkNameText" Text="rdp2p-..." FontSize="11" Classes="muted" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Grid.Column="1" Classes="card-subtle" Margin="6,0,6,0">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="自动分配虚拟 IP (-d)" FontSize="11" Classes="muted" />
+                                            <TextBlock x:Name="DirectP2PVirtualIpText" Text="等待分配…" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Grid.Column="2" Classes="card-subtle" Margin="6,0,0,0">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="P2P 发现设备" FontSize="11" Classes="muted" />
+                                            <TextBlock x:Name="DirectP2PDeviceSummaryText" Text="在线 0 · 离线缓存 0" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="DirectP2PRelaySummaryText" Text="按 DeviceKey 持久绑定" FontSize="11" Classes="muted" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <!-- Masked Invite URI Box -->
+                                <Border Classes="card-subtle">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="组网口令（remotedesk://p2p/v1/...）" FontSize="12" FontWeight="SemiBold" />
+                                        <TextBox x:Name="DirectP2PInviteUriBox" IsReadOnly="True" Watermark="未生成组网口令" />
+                                        <WrapPanel Orientation="Horizontal">
+                                            <Button x:Name="CopyDirectP2PUriButton" Classes="primary" Margin="0,0,8,4" Content="复制口令" Click="CopyDirectP2PUriClicked" />
+                                            <Button x:Name="ToggleRevealDirectP2PUriButton" Classes="quiet" Margin="0,0,8,4" Content="显示明文" Click="ToggleRevealDirectP2PUriClicked" />
+                                            <Button x:Name="ToggleImportDirectP2PConfiguredButton" Classes="quiet" Margin="0,0,8,4" Content="粘贴导入口令" Click="ToggleDirectP2PImportPanelClicked" />
+                                            <Button x:Name="DiscoverDirectP2PNowButton" Classes="quiet" Margin="0,0,8,4" Content="刷新发现设备" Click="DiscoverDirectP2PNowClicked" />
+                                            <Button x:Name="ResetDirectP2PUriButton" Classes="danger" Margin="0,0,0,4" Content="重置口令" Click="ResetDirectP2PClicked" />
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- Import Invite URI Panel (shared for configured & unconfigured) -->
+                            <Border x:Name="DirectP2PImportPanel" Classes="card-subtle" IsVisible="False">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="导入已有组网口令" FontSize="12.5" FontWeight="SemiBold" />
+                                    <TextBox x:Name="DirectP2PImportInput" Watermark="粘贴以 remotedesk://p2p/v1/ 开头的私密组网口令" />
+                                    <WrapPanel Orientation="Horizontal">
+                                        <Button Classes="quiet" Margin="0,0,8,4" Content="从剪贴板粘贴" Click="PasteDirectP2PFromClipboardClicked" />
+                                        <Button x:Name="ConfirmImportDirectP2PButton" Classes="primary" Margin="0,0,8,4" Content="确认导入并启用" Click="ConfirmImportDirectP2PClicked" />
+                                        <Button Classes="quiet" Margin="0,0,0,4" Content="取消" Click="CancelImportDirectP2PClicked" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Security Notice & Quick Jump to Host Security PIN -->
+                            <Border Background="{DynamicResource WarningSoft}"
+                                    BorderBrush="{DynamicResource Warning}"
+                                    BorderThickness="1"
+                                    CornerRadius="10"
+                                    Padding="12,10">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="安全提示：口令等同全套控制权限，仅限本人设备" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Warning}" />
+                                        <TextBlock Text="此口令包含私密组网密钥与设备控制鉴权凭证，请勿公开分享；如需临时给他人协助，建议先开启「独立安全密码」并核查轻控制台开关。"
+                                                   FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1"
+                                            x:Name="JumpToHostSecurityPinButton"
+                                            Classes="quiet"
+                                            Margin="12,0,0,0"
+                                            Padding="12,6"
+                                            FontSize="12"
+                                            VerticalAlignment="Center"
+                                            Content="配置安全密码"
+                                            Click="JumpToHostSecurityPinClicked" />
+                                </Grid>
+                            </Border>
+
+                            <TextBlock x:Name="DirectP2PFeedbackText" IsVisible="False" FontSize="12" TextWrapping="Wrap" />
+
+                            <!-- Public Bootstrap Peers Manager -->
+                            <Border Classes="card-subtle" Padding="12,10">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnDefinitions="*,Auto,Auto">
+                                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock Text="公共引导节点与自定义节点（多 -p 并行容灾）" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="PublicRelaySourceText" Text="内置默认公共节点（最多同时启用 6 个节点）" FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ToggleSwitch Grid.Column="1" x:Name="DirectP2PUseBuiltinPeersToggle"
+                                                      Margin="10,0,10,0"
+                                                      OnContent="内置节点" OffContent="仅自定义"
+                                                      IsChecked="True"
+                                                      IsCheckedChanged="DirectP2PUseBuiltinPeersToggled" />
+                                        <Button Grid.Column="2" x:Name="RefreshPublicPeersButton"
+                                                Classes="quiet" Padding="10,5" FontSize="12"
+                                                Content="刷新公共节点"
+                                                Click="RefreshPublicPeersClicked" />
+                                    </Grid>
+
+                                    <ItemsControl x:Name="PublicRelayPeersList">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid ColumnDefinitions="*,Auto" Margin="0,2">
+                                                    <TextBlock Grid.Column="0" Text="{Binding DisplayLabel}" FontSize="11.5" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding Url}" FontSize="11" Classes="muted" Margin="10,0,0,0" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="自定义引导 / 自建中继节点（高优先级，将随口令一并导出）" FontSize="12" Classes="muted" />
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBox Grid.Column="0" x:Name="DirectP2PCustomPeerInput" Watermark="例如：tcp://your-relay.example.com:11010 或 wss://..." />
+                                            <Button Grid.Column="1" Classes="quiet" Margin="8,0,0,0" Content="+ 添加节点" Click="AddDirectP2PCustomPeerClicked" />
+                                        </Grid>
+                                        <ItemsControl x:Name="DirectP2PCustomPeersList">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid ColumnDefinitions="*,Auto" Margin="0,2">
+                                                        <TextBlock Grid.Column="0" Text="{Binding}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                        <Button Grid.Column="1" Classes="quiet" Padding="8,2" FontSize="11" Content="移除" Tag="{Binding}" Click="RemoveDirectP2PCustomPeerClicked" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock x:Name="DirectP2PCustomPeersEmpty" Text="暂无自定义节点" FontSize="11.5" Classes="muted" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Collapsible Advanced Parameters -->
+                            <Expander x:Name="DirectP2PAdvancedExpander" Header="高级参数（自定义组网名称、密钥与备注，强制强熵校验）" IsExpanded="False">
+                                <StackPanel Spacing="10" Margin="0,10,0,0">
+                                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
+                                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4" Margin="0,0,6,10">
+                                            <TextBlock Text="组网备注（可选，最多 32 字符）" FontSize="12" Classes="muted" />
+                                            <TextBox x:Name="DirectP2PLabelInput" MaxLength="32" Watermark="例如：家与公司直连组网" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4" Margin="6,0,0,10">
+                                            <TextBlock Text="组网名称（≥10 字符，防弱名撞车）" FontSize="12" Classes="muted" />
+                                            <TextBox x:Name="DirectP2PAdvancedNameInput" Watermark="rdp2p-xxxxxxxxxxxxxxxx" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Row="1" Grid.Column="0" Spacing="4" Margin="0,0,6,0">
+                                            <TextBlock Text="组网密钥（≥16 字符，至少两类字符）" FontSize="12" Classes="muted" />
+                                            <TextBox x:Name="DirectP2PAdvancedSecretInput" PasswordChar="•" Watermark="输入高强度组网密钥" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom" Margin="6,0,0,4">
+                                            <TextBlock Text="随应用自启组网" FontSize="12.5" VerticalAlignment="Center" />
+                                            <ToggleSwitch x:Name="DirectP2PAutoStartToggle" OnContent="开启" OffContent="关闭" IsChecked="True" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <Button Classes="primary" Content="验证并保存高级参数" Click="SaveDirectP2PAdvancedClicked" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="DirectP2PAdvancedFeedback" IsVisible="False" FontSize="12" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Account Cloud Sync Card -->
+                    <Border x:Name="CloudSyncSetupCard" Classes="card">
                         <StackPanel Spacing="12">
                             <Grid ColumnDefinitions="*,Auto">
                                 <StackPanel Grid.Column="0" Spacing="2">
                                     <TextBlock Text="账号云同步与自动组网" FontSize="16" FontWeight="Bold" />
                                     <TextBlock Text="登录同账号后自动分配固定虚拟 IP、同步设备状态并支持零 PIN 静默配对" FontSize="12" Classes="muted" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <Button x:Name="NetworkHelpButton"
-                                            Classes="quiet"
-                                            Padding="10,5"
-                                            FontSize="12"
-                                            Content="组网帮助"
-                                            ToolTip.Tip="查看自建组网保姆级教程与 AI Agent 一键部署提示词"
-                                            Click="OpenNetworkHelpClicked" />
-                                    <Border x:Name="AccountStatusBadge" Classes="badge" Background="{DynamicResource SurfaceSubtle}" VerticalAlignment="Center">
-                                        <TextBlock x:Name="AccountStatusBadgeText" Text="未登录" FontSize="11.5" FontWeight="SemiBold" Classes="muted" />
-                                    </Border>
-                                </StackPanel>
+                                <Border Grid.Column="1" x:Name="AccountStatusBadge" Classes="badge" Background="{DynamicResource SurfaceSubtle}" VerticalAlignment="Center">
+                                    <TextBlock x:Name="AccountStatusBadgeText" Text="未登录" FontSize="11.5" FontWeight="SemiBold" Classes="muted" />
+                                </Border>
                             </Grid>
 
                             <!-- Logged Out Panel -->
