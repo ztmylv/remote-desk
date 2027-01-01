@@ -1,54 +1,45 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-zh-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-zh-light.svg" />
-    <img src="docs/images/hero-zh-light.svg" alt="RemoteDesk 2.4 — 五端一体化零配置高刷远程桌面平台" width="100%" />
-  </picture>
+  <a href="site/"><img src="docs/images/hero-zh-light.svg" alt="RemoteDesk" width="100%" /></a>
 </p>
 
 <p align="center">
-  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+  <strong>把你的桌面，带到你手边。</strong><br />
+  <sub>原生跨平台远程桌面，连接 Windows、macOS、Ubuntu、iOS 与 Android。高刷新串流、设备管理和隐私控制，在一个清晰的工作流里协同。</sub>
 </p>
 
 <p align="center">
-  <strong>面向 Windows、macOS、Ubuntu、iOS 与 Android 的五端原生高刷远程桌面一体化平台</strong><br />
-  <sub>自研零拷贝硬解内核 · 平板式触控与四边贴合胶囊 · iOS 应用内灵动岛与快捷功能键盘 · 阿里云邀请码云同步 · EasyTier P2P 与移动端免 VPN <code>no_tun</code> 跨网直连</sub>
+  <a href="README.en.md">English</a> · <a href="site/">官网产品页</a> · <a href="https://github.com/ztmylv/remote-desk/releases/latest">下载最新版本</a> · <a href="https://github.com/ztmylv/remote-desk">GitHub</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ztmylv/remote-desk/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.4.0-0ea5e9?labelColor=203445&style=flat-square" alt="Latest Release v2.4.0" />
-  </a>
-  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0284c7?labelColor=203445&style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
-  <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-38bdf8?labelColor=203445&style=flat-square&logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
-  <img src="https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-E95420?labelColor=203445&style=flat-square&logo=ubuntu&logoColor=white" alt="Ubuntu 22.04 / 24.04 / 26.04 LTS" />
-  <img src="https://img.shields.io/badge/iOS%20%2F%20iPadOS-16%2B%20arm64-06b6d4?labelColor=203445&style=flat-square&logo=apple&logoColor=white" alt="iOS / iPadOS 16+ arm64" />
-  <img src="https://img.shields.io/badge/Android-10%2B%20arm64-10b981?labelColor=203445&style=flat-square&logo=android&logoColor=white" alt="Android 10+ arm64" />
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-GPL--3.0-14b8a6?labelColor=203445&style=flat-square" alt="GPL-3.0 License" />
-  </a>
+  <img src="https://img.shields.io/badge/Release-v2.4.0-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Latest Release v2.4.0" />
+  <img src="https://img.shields.io/badge/Platforms-5-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Five platforms" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d6c29b?labelColor=0b0d0f&style=flat-square" alt="GPL-3.0 License" /></a>
 </p>
 
-<p align="center">
-  <a href="#v24-重磅更新"><strong>v2.4 重磅更新</strong></a> ·
-  <a href="#全平台支持矩阵"><strong>全平台矩阵</strong></a> ·
-  <a href="#核心能力"><strong>核心能力</strong></a> ·
-  <a href="#界面预览"><strong>界面预览</strong></a> ·
-  <a href="#系统架构"><strong>系统架构</strong></a> ·
-  <a href="#快速上手与全平台下载"><strong>下载与上手</strong></a> ·
-  <a href="#快捷键与触控手势"><strong>快捷键与手势</strong></a> ·
-  <a href="docs/aliyun-server-guide.md"><strong>阿里云自建指南</strong></a> ·
-  <a href="#从源码构建"><strong>从源码构建</strong></a>
-</p>
+<p align="center"><img src="docs/images/remotedesk-demo.gif" alt="RemoteDesk remote desktop demo" width="920" /></p>
 
-<p align="center">
-  <img src="docs/images/remotedesk-demo.gif" alt="RemoteDesk 2.4 全平台高刷控屏与跨网组网演示" width="920" />
-  <br />
-  <sub>内置原生 StreamCore 零拷贝硬解 · 五端账号云同步与 EasyTier 跨网直连 · 桌面与移动端一体化高刷远控体验</sub>
-</p>
+> **先看产品**：[`site/` 官网产品页](site/) · **先开始连接**：[`v2.4.0` 最新版本](https://github.com/ztmylv/remote-desk/releases/latest) · **先理解系统**：[`桌面架构`](docs/v2-architecture.md)
+
+## RemoteDesk 是什么
+
+RemoteDesk 把远程桌面、设备列表、文件传输、Lite Console 和隐私控制收进一个开源平台。桌面端与移动端保留各自的原生体验，共享设备、配对和会话逻辑。
+
+- **高刷新串流**：StreamCore、硬件解码和可调画质预设，面向低延迟远程操作。
+- **原生跨平台**：Windows、macOS、Ubuntu、iOS / iPadOS 与 Android 共同工作。
+- **隐私有边界**：防窥遮罩、权限开关、本地 `Ctrl+Alt+End` 紧急解除和断开清理。
+- **完整工作流**：设备发现、P2P / 中继路径、文件传输、进程与终端能力在同一设备视图中衔接。
+
+### 快速入口
+
+| 你想做什么 | 从这里开始 |
+| --- | --- |
+| 下载并安装 | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) |
+| 了解平台差异 | [平台支持指南](docs/ubuntu-support-guide.md) · [macOS](docs/macos-support-guide.md) · [iOS](docs/ios-support-guide.md) · [Android](docs/android-support-guide.md) |
+| 从源码构建 | [构建与验证](#源码构建) |
+| 看最新变化 | [v2.4 版本亮点](#v24-版本亮点) |
 
 ---
-
 ## v2.4 重磅更新
 
 > [!IMPORTANT]
@@ -144,7 +135,8 @@
 - **防窥待确认（v2.2.5）**。当被控端暂时无法确认遮罩状态时，点击「防窥待确认」或「刷新」只会重新查询防窥状态。确认之前，请勿假定物理屏幕已经遮挡。
 - **物理防窥黑屏、自定义背景与远程电源**：Windows（`WDA_EXCLUDEFROMCAPTURE`）、macOS（`NSWindow.sharingType = .none`）与 Ubuntu（`v2.2.9` 显示层调光：X11 `xrandr --brightness 0` + 背光/`ddcutil`，Wayland 背光/`ddcutil` 安全回退）均支持被控端物理黑屏防窥而远控画面完全清晰；Windows/macOS 被控端额外支持 ≤ 20 MB 的 PNG/JPG/BMP/WebP 静态图与 **GIF 动图**自定义防窥背景（每屏独立 `Cover`/`Contain` 渲染，支持本机设置与桌面控制端远程上传及热更新）；Windows 防窥时自动隐藏本地物理鼠标光标，解除防窥、被控端本地按 `Ctrl+Alt+End` 紧急退出或异常退出后可靠恢复；支持远程锁屏、二次确认重启与关机。
 
-### 4. 零配置云同步与跨网组网
+### 4. 零配置组网：免服务器 P2P 与自建云同步
+- **免服务器 EasyTier P2P 组网（Windows & Ubuntu）**：无需自建任何服务器，在 **「网络节点 / 网络与账号」** 切换至 **「免服务器 P2P 组网」** 即可一键生成高熵私密「组网口令」（`remotedesk://p2p/v1/...`）；两端基于 RFC 5869 `HKDF-SHA256` 离线确定性派生 `AgentAuthKey`，内置多公共引导节点容灾（支持自定义节点与按需刷新 [`docs/public-peers.json`](docs/public-peers.json)）与 `-d` 自动虚拟 IP 分配；通过去中心化并发探测 `/agent/v1/info` 按 `DeviceKey` 绑定持久身份（重启换 IP 自动重绑，离线设备缓存可见），完整复用高刷串流、零 PIN 静默配对、防窥、剪贴板、文件快传、分辨率恢复与 Lite Console 全部能力；打洞失败自动走公共中继兜底并在设备卡片与串流 HUD 标注 **「公共中继 · 带宽受限」**。
 - **Android 与 Windows 配对（v2.2.6）**。Android 使用原有客户端证书为每次 Sunshine HTTPS 请求重新握手，避免恢复 TLS 会话时出现 `TLSV1_ALERT_INTERNAL_ERROR`。Windows 提交 PIN 后会等待更久，收到完整回执即可返回。若提示结果待确认，请先在手机上检查配对状态，避免重复提交 PIN。
 - **Android 配对修复（v2.2.5）**。修复了连接 Sunshine 2026 时自动配对卡住、配对后再次连接无响应的问题。若 HTTPS 探测超时，客户端会提示重试，保留现有配对。
 - **应用内「组网帮助」与双 AI Agent 提示词（v2.2.9）**：五端「网络节点 / 网络与账号」均内置「组网帮助」弹窗，整合 4 步自建服务器教程、端口说明及双场景 AI Agent 一键复制提示词（支持直接把提示词发给 AI 助手托管部署或带教使用阿里云 300 元学生券开服）。
@@ -313,7 +305,25 @@ adb install RemoteDesk-2.4.0-android-arm64-preview.apk
 2. 在控制端（桌面端或 iOS / Android 移动端）进入 **「远程控制 / 我的设备 → + 添加」** 填入目标主机 IP（首次手动连接可用 4 位 PIN 完成 Sunshine 配对）。
 3. 点击 **「发起高刷连接」** 即可开始低延迟串流（移动端首次扫描局域网请允许 **本地网络** 权限）。
 
-### 场景 B：跨网全自动账号云同步（推荐 · 阿里云 3 分钟开服）
+### 场景 B：免服务器跨网 P2P 组网（零服务器开箱即用 · Windows & Ubuntu）
+
+无需购买或部署任何云服务器，借助内置 EasyTier 公共引导节点即可实现异地 NAT 穿透与全功能远控（与「自建云同步账号」互斥切换，各自保留独立配置，手动局域网设备始终保留）：
+
+1. **创建私密 P2P 组网（设备 A）**：
+   - 打开 **「网络节点 / 网络与账号」**，顶部模式切换至 **「免服务器 P2P 组网」**，点击 **「一键创建私密组网」** 自动生成高熵组网名称、密钥与单行「组网口令」（`remotedesk://p2p/v1/...`）。
+   - 如在 Windows 上使用，首次启用建议点击引导开启 **「后台守护服务 (`RemoteDeskAgent`)」**，避免无管理员权限导致虚拟网卡无法分配 IP；如需被控请同步开启 **「本机被控 → 允许本机被控」**。
+2. **导入口令加入同网（设备 B）**：
+   - 在另一台自己的电脑上切换至 **「免服务器 P2P 组网」**，点击 **「粘贴导入口令」** 导入同一条 `remotedesk://p2p/v1/...` 口令即可自动加入同一加密虚拟内网，并离线派生相同的 `AgentAuthKey`（无明文落盘）。
+   - 客户端内置多个默认公共引导节点容灾（`tcp/udp public.easytier.cn:11010`、`tcp public.easytier.top:11010`），支持添加私有节点或按需点击 **「刷新公共节点」**（拉取 [`docs/public-peers.json`](docs/public-peers.json)，失败自动回退内置）。
+3. **自动发现与全功能直连**：
+   - 同网 RemoteDesk 设备自动并发探测并直接并入 **「我的设备」** 列表，以 `DeviceKey` 绑定持久身份（被控端重启换虚拟 IP 时自动重绑，不丢失已配对记录与别名；离线设备保留灰显并可手动移除）。
+   - 完整支持无感自动配对、高刷串流、Lite Console、实时硬件雷达、剪贴板、文件快传、物理防窥与分辨率自动恢复。
+   - 若网络处于严格 NAT 导致打洞失败，会自动通过公共节点中继兜底连通，并在设备卡片与串流 HUD 提示 **「公共中继 · 带宽受限」**（可一键切省流预设，或参考场景 C 升级自建私有中继）。
+
+> [!CAUTION]
+> **口令安全边界**：`remotedesk://p2p/v1/...` 口令包含私密组网密钥与设备控制鉴权凭证，拥有同等控制权限，**请仅在本人设备间使用**；如需临时协作或提升防护，请在 **「本机被控」** 开启「独立安全密码」与 Lite Console 细粒度开关，必要时可点击「重置口令」一键轮换密钥。
+
+### 场景 C：自建云同步账号（增强模式 · 阿里云 3 分钟开服，五端通用）
 
 1. **一行命令部署阿里云服务端**（支持 Ubuntu / Alibaba Cloud Linux；从高校学生领 300 元券、选型购买、安全组配置到一键部署与防坑指南，详见 [阿里云自建节点保姆级教程](docs/aliyun-server-guide.md)）：
    ```bash

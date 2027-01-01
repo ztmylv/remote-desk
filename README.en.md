@@ -1,50 +1,45 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-en-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-en-light.svg" />
-    <img src="docs/images/hero-en-light.svg" alt="RemoteDesk 2.4 — Native High-Refresh Remote Desktop Across 5 Platforms" width="100%" />
-  </picture>
+  <a href="site/"><img src="docs/images/hero-en-light.svg" alt="RemoteDesk" width="100%" /></a>
 </p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · <strong>English</strong>
+  <strong>Bring your desktop closer.</strong><br />
+  <sub>A native, cross-platform remote desktop for Windows, macOS, Ubuntu, iOS and Android. High-refresh streaming, device control and privacy boundaries in one clear workflow.</sub>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ztmylv/remote-desk/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.4.0-0d9488?style=flat-square&labelColor=203445" alt="Latest Release v2.4.0" />
-  </a>
-  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0ea5e9?style=flat-square&labelColor=203445&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
-  <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-334155?style=flat-square&labelColor=203445&logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
-  <img src="https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04%20LTS-E95420?style=flat-square&labelColor=203445&logo=ubuntu&logoColor=white" alt="Ubuntu 22.04 / 24.04 / 26.04 LTS" />
-  <img src="https://img.shields.io/badge/iOS%20%2F%20iPadOS-16%2B%20arm64-2563eb?style=flat-square&labelColor=203445&logo=apple&logoColor=white" alt="iOS / iPadOS 16+ arm64" />
-  <img src="https://img.shields.io/badge/Android-10%2B%20Preview-16a34a?style=flat-square&labelColor=203445&logo=android&logoColor=white" alt="Android 10+ Preview" />
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-GPL--3.0-10b981?style=flat-square&labelColor=203445" alt="GPL-3.0 License" />
-  </a>
+  <a href="README.md">中文</a> · <a href="site/">Product site</a> · <a href="https://github.com/ztmylv/remote-desk/releases/latest">Download latest</a> · <a href="https://github.com/ztmylv/remote-desk">GitHub</a>
 </p>
 
 <p align="center">
-  <a href="#whats-new-in-v24">What's New</a> ·
-  <a href="#5-platform-support-matrix">Platforms</a> ·
-  <a href="#why-remotedesk-24">Why RemoteDesk</a> ·
-  <a href="#core-capabilities">Capabilities</a> ·
-  <a href="#interface-gallery">Gallery</a> ·
-  <a href="#system-architecture">Architecture</a> ·
-  <a href="#quick-start--downloads">Downloads</a> ·
-  <a href="#shortcuts--touch-gestures">Controls</a> ·
-  <a href="docs/aliyun-server-guide.md">Aliyun Guide (ZH)</a> ·
-  <a href="#build-from-source">Build</a>
+  <img src="https://img.shields.io/badge/Release-v2.4.0-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Latest Release v2.4.0" />
+  <img src="https://img.shields.io/badge/Platforms-5-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Five platforms" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d6c29b?labelColor=0b0d0f&style=flat-square" alt="GPL-3.0 License" /></a>
 </p>
 
-<p align="center">
-  <img src="docs/images/remotedesk-demo.gif" alt="RemoteDesk 2.4 Live Demo" width="920" />
-  <br />
-  <sub><em>Zero-config P2P mesh discovery, silent zero-PIN pairing, high-refresh native decoding, and adaptive desktop/mobile control in one cohesive workspace.</em></sub>
-</p>
+<p align="center"><img src="docs/images/remotedesk-demo.gif" alt="RemoteDesk remote desktop demo" width="920" /></p>
+
+> **See the product**: [`site/` product site](site/) · **Start connecting**: [`v2.4.0` latest release](https://github.com/ztmylv/remote-desk/releases/latest) · **Understand the system**: [`Desktop architecture`](docs/v2-architecture.md)
+
+## What is RemoteDesk
+
+RemoteDesk brings remote desktop, device lists, file transfer, Lite Console and privacy controls into one open-source platform. Desktop and mobile clients keep their native strengths while sharing one device, pairing and session model.
+
+- **High-refresh streaming**: StreamCore, hardware decode and tunable quality presets for low-latency remote work.
+- **Native across platforms**: Windows, macOS, Ubuntu, iOS / iPadOS and Android in one workflow.
+- **Privacy with boundaries**: Privacy overlays, permission switches, local `Ctrl+Alt+End` emergency release and disconnect cleanup.
+- **A complete workflow**: Device discovery, P2P / relay paths, file transfer, process and terminal tools in one device view.
+
+### Quick entry points
+
+| If you want to | Start here |
+| --- | --- |
+| Download and install | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) |
+| Compare platform details | [Platform guides](docs/ubuntu-support-guide.md) · [macOS](docs/macos-support-guide.md) · [iOS](docs/ios-support-guide.md) · [Android](docs/android-support-guide.md) |
+| Build from source | [Build from source](#build-from-source) |
+| Read the latest changes | [What's new in v2.4](#whats-new-in-v24) |
 
 ---
-
 ## What's New in v2.4
 
 > [!IMPORTANT]
@@ -142,7 +137,8 @@
 - **Privacy status pending (v2.2.5)**. If the host cannot confirm the curtain state, click the pending privacy button or **Refresh** to check again without toggling the curtain. Until confirmed, treat the physical display as potentially visible.
 - **Physical Privacy Screen, Custom Backgrounds & Remote Power (Windows, macOS & Ubuntu Hosts)**: Uses `WDA_EXCLUDEFROMCAPTURE` (Windows), `NSWindow.sharingType = .none` (macOS), and display-layer dimming on Ubuntu (`v2.2.9`: X11 `xrandr --brightness 0` + backlight/`ddcutil`; Wayland backlight/`ddcutil` with safe fallback) to black out the host's physical monitor while keeping the remote stream crystal clear. Windows and macOS hosts also support custom PNG/JPG/BMP/WebP and animated GIF privacy backgrounds (`<= 20 MB`, per-monitor `Cover`/`Contain`, live hot-reload, local config & desktop remote upload). Windows suppresses the local hardware cursor while active and reliably restores on exit, `Ctrl+Alt+End` emergency release (`Cmd+Ctrl+Option+Esc` on macOS), or crash recovery—plus remote lock, restart, and shutdown with confirmation.
 
-### 4. Zero-Config Cloud Sync, Mesh Networking & Daemon Services
+### 4. Zero-Config Networking: Serverless P2P & Self-Hosted Cloud Sync
+- **Serverless EasyTier P2P Mesh (Windows & Ubuntu)**: Connect across networks with zero self-hosted infrastructure. Switch to **Serverless P2P Mesh** under **Network & Account** to generate a high-entropy invite URI (`remotedesk://p2p/v1/...`). Both ends deterministically derive the same `AgentAuthKey` offline via RFC 5869 `HKDF-SHA256`, connect through built-in multi-peer public bootstrap relays (with custom peer support and on-demand refresh from [`docs/public-peers.json`](docs/public-peers.json)) using automatic `-d` virtual IPs, and discover peers concurrently via `/agent/v1/info` bound by `DeviceKey` (seamless IP rebind across reboots and offline cache). All features—silent AutoPair, high-refresh streaming, Lite Console, clipboard, file transfer, privacy curtain, and display restore—work identically. Strict-NAT sessions gracefully fall back to public relay with a non-blocking **Public Relay · Bandwidth Limited** badge on device cards and stream HUDs.
 - **Android and Windows pairing (v2.2.6)**. Android performs a fresh handshake with the existing client certificate for each Sunshine HTTPS request to avoid `TLSV1_ALERT_INTERNAL_ERROR` during session resumption. Windows allows more time for PIN submission and returns as soon as it receives the full reply. If the result is uncertain, check the pairing status on the phone before submitting another PIN.
 - **Android pairing fix (v2.2.5)**. Fixed stalls during automatic pairing and reconnection with Sunshine 2026. If the HTTPS check times out, Android prompts you to retry and keeps the existing pairing.
 - **In-App Network Help & Dual AI Agent Prompts (v2.2.9)**: All 5 platforms include a **Network Help** sheet under Network & Account with a 4-step self-hosted deployment walkthrough, required firewall ports, and one-click copyable AI Agent prompts for both existing servers and Aliyun student-coupon onboarding.
@@ -297,7 +293,25 @@ The new app checks GitHub Releases at startup. Go to **Settings → About Remote
 2. On the host, open **Host Control**, ensure **Sunshine** is installed and running via **Engines & Settings**, and copy the displayed LAN IPv4 or IPv6 address.
 3. On the controller, go to **Remote Control -> `+ Add`**, enter the host IP, complete the one-time 4-digit Sunshine PIN pair if prompted, and start streaming.
 
-### Scenario B: Cross-Network Cloud Sync (Recommended · 3-Minute Self-Hosted Aliyun Setup)
+### Scenario B: Serverless EasyTier P2P Mesh (Zero Server · Out of the Box on Windows & Ubuntu)
+
+Connect across external networks without renting or deploying any server. **Serverless P2P Mesh** and **Self-Hosted Cloud Sync** are mutually exclusive network modes that preserve their own independent settings, while manual LAN devices are always retained:
+
+1. **Create a Private P2P Mesh (Device A)**:
+   - Open **Network & Account**, switch the top mode selector to **Serverless P2P Mesh**, and click **Create Private Mesh** to generate a high-entropy network name, secret, and single-line invite URI (`remotedesk://p2p/v1/...`).
+   - On Windows, enable the **Background Service (`RemoteDeskAgent`)** when prompted so EasyTier can allocate a Wintun virtual IP without UAC prompts; enable **Host Control -> Allow Hosting** on machines you want to control.
+2. **Import the Invite URI (Device B)**:
+   - Switch Device B to **Serverless P2P Mesh** and paste the same `remotedesk://p2p/v1/...` URI. Both ends join the same encrypted EasyTier mesh and offline-derive the matching 256-bit `AgentAuthKey` via `HKDF-SHA256` (secrets are encrypted at rest via `SecretProtector`).
+   - Uses built-in multi-peer public bootstrap nodes (`tcp/udp public.easytier.cn:11010`, `tcp public.easytier.top:11010`) with failover, custom/private peer overrides, and on-demand catalog refresh from [`docs/public-peers.json`](docs/public-peers.json) (silently falls back to built-ins if unreachable).
+3. **Auto-Discovery & Full-Feature Streaming**:
+   - Peer RemoteDesk hosts are discovered concurrently and shown directly in **My Devices**, bound persistently by `DeviceKey` (automatic virtual IP rebind after reboot without losing pairing or aliases; offline hosts stay cached and removable).
+   - Full feature parity: silent zero-PIN AutoPair, native high-refresh streaming, Lite Console, Live Hardware Radar, bidirectional clipboard, file transfer, privacy curtain, and display auto-match/restore.
+   - If UDP hole punching cannot traverse a strict NAT, traffic falls back through public relay without blocking the connection and displays an amber **Public Relay · Bandwidth Limited** badge on device cards and the stream HUD (with one-click Bandwidth Saver preset or upgrade to Scenario C).
+
+> [!CAUTION]
+> **Invite URI Security**: A `remotedesk://p2p/v1/...` URI carries both the private mesh secret and the derived host control key. **Use it only across your own devices.** For extra protection or temporary collaboration, enable an independent **Host Security PIN** and granular **Lite Console** toggles under **Host Control**, or rotate credentials anytime with **Reset Invite URI**.
+
+### Scenario C: Self-Hosted Cloud Sync (Enhanced Mode · 3-Minute Aliyun Setup, All 5 Platforms)
 
 1. **Deploy the Sync & Relay Node in One Command** (Ubuntu / Alibaba Cloud Linux; see the full walkthrough in [Aliyun Self-Hosted Node Guide (ZH)](docs/aliyun-server-guide.md)):
    ```bash

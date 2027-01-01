@@ -350,7 +350,8 @@ try
         .Concat(Privacy2Checks.CreateTests(location))
         .Concat(LinuxPrivacyScreenChecks.CreateTests(location))
         .Concat(Wave2DesktopUiChecks.CreateTests(location))
-        .Concat(LiteConsoleChecks.CreateTests(location));
+        .Concat(LiteConsoleChecks.CreateTests(location))
+        .Concat(DirectP2PChecks.CreateTests(location));
 
     var failed = 0;
     foreach (var (name, run) in allTests)
