@@ -9,7 +9,7 @@
 
 <p align="center"><a href="https://github.com/ztmylv/remote-desk/releases/latest">Download latest</a> · <a href="README.md">中文</a> · <a href="https://github.com/ztmylv/remote-desk">GitHub</a></p>
 
-<p align="center"><img src="https://img.shields.io/badge/Release-v2.4.0-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Latest Release v2.4.0" /> <img src="https://img.shields.io/badge/Platforms-5-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Five platforms" /> <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d6c29b?labelColor=0b0d0f&style=flat-square" alt="GPL-3.0 License" /></a></p>
+<p align="center"><img src="https://img.shields.io/badge/Release-v2.5.0-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Latest Release v2.5.0" /> <img src="https://img.shields.io/badge/Platforms-5-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Five platforms" /> <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d6c29b?labelColor=0b0d0f&style=flat-square" alt="GPL-3.0 License" /></a></p>
 
 <p align="center"><img src="docs/images/remotedesk-demo.gif" alt="RemoteDesk recorded product demo" width="920" /></p>
 
@@ -22,7 +22,7 @@
 | Download and install | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) |
 | Compare platforms | [Ubuntu](docs/ubuntu-support-guide.md) · [macOS](docs/macos-support-guide.md) · [iOS](docs/ios-support-guide.md) · [Android](docs/android-support-guide.md) |
 | Build from source | [Build and verify](#build-and-verify) |
-| Read the release focus | [v2.4.0 focus](#v240-focus) |
+| Read the release focus | [v2.5.0 focus](#v250-focus) |
 
 ## Why RemoteDesk
 
@@ -34,15 +34,15 @@
 
 RemoteDesk is organized around **device → path → session**. LAN and EasyTier P2P paths live in the same device list. Once a session is active, files, processes, terminal access and hardware metrics stay close by.
 
-## v2.4.0 focus
+## v2.5.0 focus
 
-- **Lite Console**: access files, processes, terminal and hardware metrics without opening a full desktop stream.
-- **Resumable file transfer**: 4 MiB chunks, bidirectional transfer, SHA-256 verification and resume support.
-- **GPU and hardware state**: optional CPU / GPU / VRAM / RAM / temperature metrics on device cards.
-- **Stricter privacy state**: fail-closed thumbnails while privacy or lock screen is active, with full disconnect cleanup.
-- **Mobile improvements**: Android Share Intent, iOS Files / Photos quick send and the EasyTier `no_tun` path.
+- **Five-platform serverless EasyTier P2P**: Full remote desktop, Lite Console, file transfer, terminal, and privacy controls across Windows, Ubuntu, macOS, iOS, and Android without deploying a self-hosted sync server.
+- **Offline HKDF auth & QR pairing**: RFC 5869 HKDF-SHA256 offline `AgentAuthKey` derivation with one-click high-entropy invite URIs (`remotedesk://p2p/v1/...`) and QR display/scanning (macOS/iOS CoreImage + AVFoundation, Android ZXing + Camera2).
+- **Public bootstrap peer catalog & decentralized discovery**: Built-in, refreshable public bootstrap peer catalog (`docs/public-peers.json`, up to 6 `-p` peers) and `/agent/v1/info` peer discovery with `DeviceKey` IP auto-rebind and offline cache.
+- **Public relay HUD & saver preset**: Mutually exclusive DirectP2P vs CloudSync mode switching with clean daemon checkin teardown, amber `公共中继 · 带宽受限` badges, and a one-tap low-bitrate saver preset across device lists and stream HUDs.
+- **Embedded Windows update notes**: Velopack `releases.win.json` embeds full `NotesMarkdown` release notes so update dialogs remain complete even when `api.github.com` is rate-limited or unreachable.
 
-See the full update notes in [GitHub Release v2.4.0](https://github.com/ztmylv/remote-desk/releases/tag/v2.4.0).
+See the full update notes in [GitHub Release v2.5.0](https://github.com/ztmylv/remote-desk/releases/tag/v2.5.0).
 
 ## One connection path
 

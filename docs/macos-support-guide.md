@@ -45,7 +45,7 @@ flowchart LR
 1. 从 [GitHub Releases](https://github.com/zhengbaiyang/remote-desk/releases/latest) 下载对应版本的 `RemoteDesk-<version>-macos-universal.dmg`（或 `.zip`）及 `.sha256` 校验文件。
 2. 可选校验文件完整性：
    ```bash
-   shasum -a 256 -c RemoteDesk-2.4.0-macos-universal.dmg.sha256
+   shasum -a 256 -c RemoteDesk-2.5.0-macos-universal.dmg.sha256
    ```
 3. 双击打开 `.dmg`，将 **RemoteDesk.app** 拖入右侧 **Applications（应用程序）** 文件夹即可。
 4. **首次打开未公证（Ad-hoc 签名）版本提示处理**：
@@ -63,13 +63,13 @@ flowchart LR
 
 ```bash
 # 从本地 .dmg 安装并启用后台守护服务
-bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.4.0-macos-universal.dmg --enable-service
+bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.5.0-macos-universal.dmg --enable-service
 
 # 或直接从当前仓库源码编译并安装（无需提前打包）
 bash packaging/macos/install-macos.sh --from-source --enable-service
 
 # 无桌面 / 仅作被控节点的 Mac mini / Mac Studio（仅安装 root LaunchDaemon）
-bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.4.0-macos-universal.dmg --enable-service --daemon-only
+bash packaging/macos/install-macos.sh --dmg ./RemoteDesk-2.5.0-macos-universal.dmg --enable-service --daemon-only
 ```
 
 安装脚本会部署以下系统路径：

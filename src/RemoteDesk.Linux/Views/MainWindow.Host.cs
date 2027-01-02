@@ -729,7 +729,7 @@ internal sealed class LinuxLocalPeerHost : IDisposable
             SecurityPinRequired: _securityPinRequired,
             SecurityPinSalt: _securityPinSalt,
             SecurityPinHash: _securityPinHash,
-            AgentVersion: typeof(LinuxLocalPeerHost).Assembly.GetName().Version?.ToString(3) ?? "2.4.0",
+            AgentVersion: typeof(LinuxLocalPeerHost).Assembly.GetName().Version?.ToString(3) ?? "2.5.0",
             LiteConsoleFilesEnabled: _liteConsoleFilesEnabled,
             LiteConsoleProcessesEnabled: _liteConsoleProcessesEnabled,
             LiteConsoleTerminalEnabled: _liteConsoleTerminalEnabled,
