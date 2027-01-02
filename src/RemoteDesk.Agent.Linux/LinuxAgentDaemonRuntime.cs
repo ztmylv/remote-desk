@@ -590,7 +590,7 @@ internal sealed class LinuxAgentDaemonRuntime : IDisposable
             SecurityPinRequired: cfg.SecurityPinRequired,
             SecurityPinSalt: cfg.SecurityPinSalt,
             SecurityPinHash: cfg.SecurityPinHash,
-            AgentVersion: typeof(LinuxAgentDaemonRuntime).Assembly.GetName().Version?.ToString(3) ?? "2.5.0",
+            AgentVersion: typeof(LinuxAgentDaemonRuntime).Assembly.GetName().Version?.ToString(3) ?? "2.5.1",
             LiteConsoleFilesEnabled: cfg.LiteConsoleFilesEnabled,
             LiteConsoleProcessesEnabled: cfg.LiteConsoleProcessesEnabled,
             LiteConsoleTerminalEnabled: cfg.LiteConsoleTerminalEnabled,

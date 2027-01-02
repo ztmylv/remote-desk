@@ -92,6 +92,19 @@ fun MainScreen(
     val palette = LocalMobilePalette.current
     var selectedTab by rememberSaveable { mutableStateOf(MobileTab.DEVICES) }
 
+    fun handleUserSelectTab(tab: MobileTab) {
+        if (tab != MobileTab.DEVICES && uiState.pendingAutoConnect != null) {
+            viewModel.cancelPendingAutoConnect(silent = true)
+        }
+        selectedTab = tab
+    }
+
+    LaunchedEffect(uiState.switchToDevicesTabToken) {
+        if (uiState.switchToDevicesTabToken > 0L) {
+            selectedTab = MobileTab.DEVICES
+        }
+    }
+
     val activeLaunch = uiState.activeSessionLaunch
     val isStreaming = activeLaunch != null
     val isUiBusyForPrompt = uiState.isConnectingOrPairing ||
@@ -190,7 +203,7 @@ fun MainScreen(
             Row(modifier = Modifier.fillMaxSize()) {
                 TabletNavigationRail(
                     selectedTab = selectedTab,
-                    onSelectTab = { selectedTab = it },
+                    onSelectTab = { handleUserSelectTab(it) },
                     uiState = uiState,
                     hasUpdateBadge = hasUpdateBadge,
                 )
@@ -204,7 +217,7 @@ fun MainScreen(
                         uiState = uiState,
                         viewModel = viewModel,
                         isTablet = true,
-                        onSelectTab = { selectedTab = it },
+                        onSelectTab = { handleUserSelectTab(it) },
                     )
                 }
             }
@@ -219,7 +232,7 @@ fun MainScreen(
                         for (tab in MobileTab.entries) {
                             NavigationBarItem(
                                 selected = selectedTab == tab,
-                                onClick = { selectedTab = tab },
+                                onClick = { handleUserSelectTab(tab) },
                                 icon = {
                                     TabIconWithUpdateBadge(
                                         tab = tab,
@@ -255,7 +268,7 @@ fun MainScreen(
                         uiState = uiState,
                         viewModel = viewModel,
                         isTablet = false,
-                        onSelectTab = { selectedTab = it },
+                        onSelectTab = { handleUserSelectTab(it) },
                     )
                 }
             }
@@ -379,8 +392,16 @@ private fun TabletNavigationRail(
                     color = palette.ink,
                 )
                 RDStatusBadge(
-                    text = if (uiState.isLoggedIn) "已登录" else "未登录",
-                    tone = if (uiState.isLoggedIn) RDBadgeTone.READY else RDBadgeTone.NEUTRAL,
+                    text = when {
+                        uiState.isDirectP2PMode -> "P2P 直连"
+                        uiState.isLoggedIn -> "已登录"
+                        else -> "未登录"
+                    },
+                    tone = when {
+                        uiState.isDirectP2PMode -> RDBadgeTone.PURPLE
+                        uiState.isLoggedIn -> RDBadgeTone.READY
+                        else -> RDBadgeTone.NEUTRAL
+                    },
                 )
             }
         },

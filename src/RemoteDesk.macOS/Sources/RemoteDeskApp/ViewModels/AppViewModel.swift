@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import AppKit
 import CoreGraphics
+import CoreImage
 import ApplicationServices
 import Darwin
 import Metal
@@ -185,6 +186,9 @@ public final class AppViewModel: ObservableObject {
     @Published public var isPresentingDirectP2PQRSheet: Bool = false
     @Published public var isConfirmingDirectP2PReset: Bool = false
     @Published public var hostHighlightSection: HostScrollSection?
+    @Published public var pendingAutoConnectTarget: DirectP2PInviteTargetHost?
+    @Published public var pendingAutoConnectStatusText: String?
+    @Published public var highlightedTargetDeviceKey: String?
 
     @Published public var isRegisterMode: Bool = false
     @Published public var syncServerUrlInput: String = ""
@@ -285,6 +289,9 @@ public final class AppViewModel: ObservableObject {
     private var pendingDeferredUpdateRelease: ReleaseCheckResult?
     private var refreshTask: Task<Void, Never>?
     private var syncMutationVersion: UInt64 = 0
+    private var pendingAutoConnectGeneration: UInt64 = 0
+    private var pendingAutoConnectTask: Task<Void, Never>?
+    private var pendingAutoConnectTriggered: Bool = false
 
     public init() {
         self.autoPairOrchestrator = AutoPairOrchestrator(peerClient: peerClient)
@@ -300,6 +307,7 @@ public final class AppViewModel: ObservableObject {
         startupUpdateCheckTask?.cancel()
         updateDownloadTask?.cancel()
         refreshTask?.cancel()
+        pendingAutoConnectTask?.cancel()
     }
 
     // MARK: - Computed Summaries
@@ -372,6 +380,17 @@ public final class AppViewModel: ObservableObject {
         )
     }
 
+    public var localDirectP2PTargetHost: DirectP2PInviteTargetHost? {
+        let existingKey = settings.localDeviceKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedKey = (existingKey?.isEmpty == false) ? existingKey : localDeviceKey
+        return DirectP2PInviteTargetHost(
+            deviceKey: resolvedKey,
+            hostName: localDisplayName,
+            virtualIpv4: effectiveLocalVirtualIpv4,
+            lanIpv4: localNetworkInfo.ipv4Addresses.first
+        ).normalizedOrNil
+    }
+
     public var directP2PInviteUriPlain: String? {
         guard let d2p = settings.directP2P,
               d2p.hasCredentials,
@@ -381,7 +400,8 @@ public final class AppViewModel: ObservableObject {
         return try? DirectP2PInviteUri.format(
             config: d2p,
             plaintextNetworkSecret: plainSecret,
-            includeCustomPeers: true
+            includeCustomPeers: true,
+            targetHost: localDirectP2PTargetHost
         )
     }
 
@@ -824,9 +844,9 @@ public final class AppViewModel: ObservableObject {
                     if !p2p.protocolName.isEmpty {
                         subtitleParts.append(p2p.protocolName.uppercased())
                     }
-                    subtitleParts.append("免服务器 P2P")
+                    subtitleParts.append("P2P 直连")
                 } else {
-                    subtitleParts.append("离线缓存 · 重启上线自动重绑")
+                    subtitleParts.append("离线缓存")
                 }
                 let subtitle = subtitleParts.isEmpty ? p2p.hostname : subtitleParts.joined(separator: " · ")
 
@@ -987,6 +1007,23 @@ public final class AppViewModel: ObservableObject {
             ))
         }
 
+        if let target = pendingAutoConnectTarget,
+           let matched = findBestMatch(for: target, in: list),
+           let idx = list.firstIndex(where: { $0.uniqueKey == matched.uniqueKey }) {
+            if idx != 0 {
+                let item = list.remove(at: idx)
+                list.insert(item, at: 0)
+            }
+            highlightedTargetDeviceKey = matched.uniqueKey
+            selectedDeviceKey = matched.uniqueKey
+        } else if let hlKey = highlightedTargetDeviceKey,
+                  let idx = list.firstIndex(where: { $0.uniqueKey == hlKey }) {
+            if idx != 0 {
+                let item = list.remove(at: idx)
+                list.insert(item, at: 0)
+            }
+        }
+
         unifiedDevices = list
 
         if let key = selectedDeviceKey, list.contains(where: { $0.uniqueKey == key }) {
@@ -1002,6 +1039,9 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func selectDevice(_ key: String?) {
+        if pendingAutoConnectTarget != nil && key != highlightedTargetDeviceKey {
+            cancelPendingAutoConnect()
+        }
         selectedDeviceKey = key
         isRenamingSelectedDevice = false
         renameDeviceFeedback = nil
@@ -1383,14 +1423,14 @@ public final class AppViewModel: ObservableObject {
                         case .succeeded:
                             securityPinPromptDeviceKey = nil
                             connectSecurityPinInput = ""
-                            showBanner("已完成「\(dev.displayName)」免 PIN 自动安全配对。", tone: .ready)
+                            showBanner("已完成「\(dev.displayName)」自动配对。", tone: .ready)
                         }
                     }
                 } else {
-                    showBanner("正在尝试直连 P2P 节点 \(targetHost)…（若设备刚重启换 IP，可稍后点击刷新）", tone: .warning)
+                    showBanner("正在尝试连接 P2P 节点 \(targetHost)…", tone: .warning)
                 }
             } else {
-                showBanner("当前免服务器 P2P 组网凭据不可用，请在「网络节点」重新导入或创建组网口令。", tone: .warning)
+                showBanner("当前 P2P 直连组网凭据不可用，请在「网络节点」重新创建或导入口令。", tone: .warning)
                 return
             }
         } else if dev.isCloudSynced, let synced = dev.syncedDevice, let acct = settings.account, let mesh = acct.meshConfig {
@@ -1479,7 +1519,7 @@ public final class AppViewModel: ObservableObject {
                     case .succeeded:
                         securityPinPromptDeviceKey = nil
                         connectSecurityPinInput = ""
-                        showBanner("已完成「\(dev.displayName)」免 PIN 自动安全配对。", tone: .ready)
+                        showBanner("已完成「\(dev.displayName)」自动配对。", tone: .ready)
                     }
                 }
             }
@@ -1578,7 +1618,7 @@ public final class AppViewModel: ObservableObject {
             )
             switch result.status {
             case .succeeded:
-                showBanner("「\(dev.displayName)」免 PIN 自动安全配对成功！", tone: .ready)
+                showBanner("「\(dev.displayName)」自动配对成功！", tone: .ready)
                 return
             case .needSecurityPin, .invalidSecurityPin:
                 securityPinPromptDeviceKey = dev.uniqueKey
@@ -1921,7 +1961,7 @@ public final class AppViewModel: ObservableObject {
         guard let config = effectiveEasyTierConfigForCurrentMode(), !config.networkName.isEmpty, !config.networkSecret.isEmpty else {
             if !silent {
                 let msg = isDirectP2PMode
-                    ? "请先一键创建或粘贴导入免服务器 P2P 组网口令。"
+                    ? "请先创建或导入 P2P 组网口令。"
                     : "请先登录账号同步或在下方展开填写手动组网参数。"
                 showBanner(msg, tone: .warning)
             }
@@ -2207,6 +2247,7 @@ public final class AppViewModel: ObservableObject {
         let normalizedTarget: NetworkMode = (targetMode == .directP2P) ? .directP2P : .cloudSync
         guard networkMode != normalizedTarget || settings.networkMode != normalizedTarget else { return }
 
+        cancelPendingAutoConnect()
         networkMode = normalizedTarget
         settings.networkMode = normalizedTarget
         if var d2p = settings.directP2P, d2p.hasCredentials {
@@ -2247,12 +2288,12 @@ public final class AppViewModel: ObservableObject {
                 scheduleEasyTierPostSwitchRefresh()
                 await refreshDirectP2PDiscovery(silent: true)
             }
-            showBanner("已切换至「免服务器 P2P 组网」模式（云同步账号配置与本地手动设备均已保留）。", tone: .ready)
+            showBanner("已切换至「P2P 直连组网」模式，原有账号同步与手动设备配置已保留。", tone: .ready)
         } else {
             if isLoggedIn {
                 await performCloudCheckin(silent: true)
             }
-            showBanner("已切换至「自建云同步账号」模式（免服务器 P2P 配置与本地手动设备均已保留）。", tone: .ready)
+            showBanner("已切换至「账号同步」模式，原有 P2P 组网与手动设备配置已保留。", tone: .ready)
         }
         rebuildUnifiedDevices()
         rebuildEasyTierPeerRows()
@@ -2261,6 +2302,7 @@ public final class AppViewModel: ObservableObject {
     public func createDirectP2PMesh() async {
         directP2PFeedback = nil
         directP2PFeedbackIsError = false
+        cancelPendingAutoConnect()
         do {
             let existingPeers = settings.directP2P?.peerUrls
             let labelDraft = directP2PLabelInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2289,11 +2331,11 @@ public final class AppViewModel: ObservableObject {
             await startEasyTier(silent: true)
             scheduleEasyTierPostSwitchRefresh()
 
-            directP2PFeedback = "已创建高熵私密 P2P 组网（\(payload.networkName)），请复制口令或展示二维码给自己的其他设备加入。"
+            directP2PFeedback = "已创建 P2P 网络（\(payload.networkName)），请复制口令或扫码让其他设备加入。"
             directP2PFeedbackIsError = false
-            showBanner("已一键创建免服务器 P2P 组网并启动 EasyTier。", tone: .ready)
+            showBanner("已创建 P2P 直连组网并启动 EasyTier。", tone: .ready)
         } catch {
-            directP2PFeedback = "创建 P2P 组网失败：\(error.localizedDescription)"
+            directP2PFeedback = "创建 P2P 网络失败：\(error.localizedDescription)"
             directP2PFeedbackIsError = true
         }
     }
@@ -2332,9 +2374,22 @@ public final class AppViewModel: ObservableObject {
             await startEasyTier(silent: true)
             scheduleEasyTierPostSwitchRefresh()
 
-            directP2PFeedback = "已导入组网口令（\(payload.networkName)），正在连接并探测同网设备。"
-            directP2PFeedbackIsError = false
-            showBanner("已导入免服务器 P2P 组网口令并启动组网。", tone: .ready)
+            if let targetHost = payload.targetHost, !targetHost.isEmpty {
+                let isSelfTarget = targetHost.deviceKey?.caseInsensitiveCompare(localDeviceKey) == .orderedSame
+                if isSelfTarget {
+                    directP2PFeedback = "已导入本机所属的组网口令（\(payload.networkName)）。"
+                    directP2PFeedbackIsError = false
+                    showBanner("已导入 P2P 组网口令。", tone: .ready)
+                } else {
+                    directP2PFeedback = "已加入网络（\(payload.networkName)），正在查找目标主机「\(targetHost.displayName)」…"
+                    directP2PFeedbackIsError = false
+                    beginPendingAutoConnect(to: targetHost)
+                }
+            } else {
+                directP2PFeedback = "已导入组网口令（\(payload.networkName)），正在探测同网设备。"
+                directP2PFeedbackIsError = false
+                showBanner("已导入 P2P 组网口令并启动组网。", tone: .ready)
+            }
         } catch {
             directP2PFeedback = "导入组网口令失败：\(error.localizedDescription)"
             directP2PFeedbackIsError = true
@@ -2352,9 +2407,197 @@ public final class AppViewModel: ObservableObject {
         await importDirectP2PInviteUri()
     }
 
+    public func importDirectP2PFromQRCodeImageFile() async {
+        directP2PFeedback = nil
+        directP2PFeedbackIsError = false
+
+        let panel = NSOpenPanel()
+        panel.title = "选择组网二维码图片"
+        panel.prompt = "识别并导入"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.image]
+
+        guard panel.runModal() == .OK, let url = panel.url else {
+            return
+        }
+
+        guard let decoded = MacDirectP2PQRCodeHelper.decodeQRCode(from: url) else {
+            directP2PFeedback = "未在该图片中识别到有效的二维码，请换一张更清晰的二维码图片。"
+            directP2PFeedbackIsError = true
+            return
+        }
+
+        directP2PImportUriInput = decoded
+        await importDirectP2PInviteUri()
+    }
+
+    public func importDirectP2PFromClipboardImage() async {
+        directP2PFeedback = nil
+        directP2PFeedbackIsError = false
+
+        guard let image = MacDirectP2PQRCodeHelper.readImageFromPasteboard() else {
+            directP2PFeedback = "剪贴板中没有图片，请先截图或复制二维码图片。"
+            directP2PFeedbackIsError = true
+            return
+        }
+
+        guard let decoded = MacDirectP2PQRCodeHelper.decodeQRCode(from: image) else {
+            directP2PFeedback = "未在剪贴板图片中识别到二维码，请确认截图包含完整二维码。"
+            directP2PFeedbackIsError = true
+            return
+        }
+
+        directP2PImportUriInput = decoded
+        await importDirectP2PInviteUri()
+    }
+
+    public func cancelPendingAutoConnect() {
+        pendingAutoConnectGeneration &+= 1
+        pendingAutoConnectTask?.cancel()
+        pendingAutoConnectTask = nil
+        pendingAutoConnectTarget = nil
+        pendingAutoConnectStatusText = nil
+        pendingAutoConnectTriggered = false
+    }
+
+    private func findBestMatch(
+        for target: DirectP2PInviteTargetHost,
+        in devices: [UnifiedDeviceItem]
+    ) -> UnifiedDeviceItem? {
+        target.findBestMatch(
+            in: devices,
+            deviceKey: { $0.deviceKey },
+            virtualIpv4: { $0.directP2PDevice?.virtualIpv4 ?? $0.syncedDevice?.virtualIpv4 ?? $0.primaryHost },
+            lanIpv4: { $0.syncedDevice?.lanIpv4 ?? $0.manualProfile?.hostAddress },
+            hostName: { $0.directP2PDevice?.hostname ?? $0.syncedDevice?.hostname ?? $0.displayName },
+            displayName: { $0.displayName }
+        )
+    }
+
+    private func beginPendingAutoConnect(to targetHost: DirectP2PInviteTargetHost) {
+        pendingAutoConnectGeneration &+= 1
+        let gen = pendingAutoConnectGeneration
+        pendingAutoConnectTask?.cancel()
+        pendingAutoConnectTarget = targetHost
+        pendingAutoConnectTriggered = false
+        pendingAutoConnectStatusText = "正在等待「\(targetHost.displayName)」上线，探测到后将自动连接…"
+        deviceSearchText = ""
+        selectedTab = .remote
+        rebuildUnifiedDevices()
+        showBanner("已加入 P2P 网络，正在查找目标主机「\(targetHost.displayName)」…", tone: .accent)
+
+        pendingAutoConnectTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let maxAttempts = 18
+            for attempt in 0..<maxAttempts {
+                guard !Task.isCancelled,
+                      gen == self.pendingAutoConnectGeneration,
+                      self.pendingAutoConnectTarget != nil,
+                      self.isDirectP2PMode,
+                      !self.pendingAutoConnectTriggered else {
+                    return
+                }
+
+                await self.refreshEasyTierStatus()
+                await self.refreshDirectP2PDiscovery(silent: true)
+
+                guard !Task.isCancelled,
+                      gen == self.pendingAutoConnectGeneration,
+                      self.pendingAutoConnectTarget != nil,
+                      !self.pendingAutoConnectTriggered else {
+                    return
+                }
+
+                if let matched = self.findBestMatch(for: targetHost, in: self.unifiedDevices),
+                   matched.isOnline && !matched.isBusy {
+                    self.highlightedTargetDeviceKey = matched.uniqueKey
+                    self.selectedDeviceKey = matched.uniqueKey
+                    self.pendingAutoConnectTriggered = true
+                    self.pendingAutoConnectStatusText = "已探测到「\(matched.displayName)」，正在发起连接…"
+                    self.pendingAutoConnectTarget = nil
+                    self.pendingAutoConnectTask = nil
+                    await self.connectSelectedDevice()
+                    self.pendingAutoConnectStatusText = nil
+                    return
+                }
+
+                // Fast path: try LAN direct reachability if targetHost carries a LAN IPv4.
+                if attempt < 3,
+                   let lanIp = targetHost.lanIpv4, !lanIp.isEmpty,
+                   let authKey = self.activeDirectP2PAuthKey, !authKey.isEmpty {
+                    let (ok, info, _) = await self.peerClient.getInfo(
+                        targetHost: lanIp,
+                        agentPort: AgentIpcConstants.defaultAgentPort,
+                        agentAuthKey: authKey,
+                        timeoutOverride: 1.5
+                    )
+                    guard !Task.isCancelled,
+                          gen == self.pendingAutoConnectGeneration,
+                          self.pendingAutoConnectTarget != nil,
+                          !self.pendingAutoConnectTriggered else {
+                        return
+                    }
+                    if ok, let info {
+                        let keyMatches = targetHost.deviceKey == nil ||
+                            info.deviceKey.isEmpty ||
+                            info.deviceKey.caseInsensitiveCompare(targetHost.deviceKey!) == .orderedSame
+                        if keyMatches && !info.isBeingControlled && !info.isControllingOther {
+                            let resolvedKey = info.deviceKey.isEmpty ? (targetHost.deviceKey ?? lanIp) : info.deviceKey
+                            let resolvedHost = info.hostname.isEmpty ? targetHost.displayName : info.hostname
+                            let lanDevice = DirectP2PDiscoveredDevice(
+                                deviceKey: resolvedKey,
+                                displayName: resolvedHost,
+                                hostname: resolvedHost,
+                                virtualIpv4: lanIp,
+                                isOnline: true,
+                                isPublicRelay: false,
+                                connectionType: EasyTierManager.connectionTypeP2P,
+                                latencyMs: 1.0,
+                                protocolName: "lan",
+                                sunshineReady: info.sunshineReady,
+                                sunshinePort: info.sunshinePort > 0 ? info.sunshinePort : DirectP2PCachedDevice.defaultSunshinePort,
+                                agentPort: AgentIpcConstants.defaultAgentPort,
+                                securityPinRequired: info.securityPinRequired,
+                                supportsLiteConsole: info.supportsLiteConsole ?? false,
+                                agentVersion: info.agentVersion,
+                                lastSeenUtc: Int64(Date().timeIntervalSince1970)
+                            )
+                            self.directP2PDevices.removeAll { $0.deviceKey.caseInsensitiveCompare(resolvedKey) == .orderedSame }
+                            self.directP2PDevices.insert(lanDevice, at: 0)
+                            self.rebuildUnifiedDevices()
+                            if let matched = self.findBestMatch(for: targetHost, in: self.unifiedDevices) {
+                                self.highlightedTargetDeviceKey = matched.uniqueKey
+                                self.selectedDeviceKey = matched.uniqueKey
+                                self.pendingAutoConnectTriggered = true
+                                self.pendingAutoConnectStatusText = "局域网已探测到「\(matched.displayName)」，正在自动连接…"
+                                self.pendingAutoConnectTarget = nil
+                                self.pendingAutoConnectTask = nil
+                                await self.connectSelectedDevice()
+                                self.pendingAutoConnectStatusText = nil
+                                return
+                            }
+                        }
+                    }
+                }
+
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+
+            if gen == self.pendingAutoConnectGeneration && self.pendingAutoConnectTarget != nil {
+                self.pendingAutoConnectTarget = nil
+                self.pendingAutoConnectStatusText = nil
+                self.pendingAutoConnectTask = nil
+                self.showBanner("暂未探测到「\(targetHost.displayName)」在线，请确认对方已启动 RemoteDesk 后在列表点击连接。", tone: .warning)
+            }
+        }
+    }
+
     public func resetDirectP2PKeys() async {
         directP2PFeedback = nil
         directP2PFeedbackIsError = false
+        cancelPendingAutoConnect()
         do {
             let current = settings.directP2P
             let payload = try DirectP2PInviteUri.generate(
@@ -2382,9 +2625,9 @@ public final class AppViewModel: ObservableObject {
             await startEasyTier(silent: true)
             scheduleEasyTierPostSwitchRefresh()
 
-            directP2PFeedback = "已轮换 P2P 组网密钥（新网络名：\(payload.networkName)），旧口令立即失效，请重新同步至本人其他设备。"
+            directP2PFeedback = "已重置组网口令（新网络：\(payload.networkName)），旧口令已失效，请重新同步到其他设备。"
             directP2PFeedbackIsError = false
-            showBanner("已重置 P2P 组网口令与离线鉴权密钥，旧设备已自动失效。", tone: .warning)
+            showBanner("已重置 P2P 组网口令，旧设备需重新加入。", tone: .warning)
         } catch {
             directP2PFeedback = "重置 P2P 口令失败：\(error.localizedDescription)"
             directP2PFeedbackIsError = true
@@ -2431,9 +2674,9 @@ public final class AppViewModel: ObservableObject {
                 scheduleEasyTierPostSwitchRefresh()
             }
 
-            directP2PFeedback = "已保存高级组网参数并刷新离线派生鉴权密钥。"
+            directP2PFeedback = "已保存高级设置并更新组网配置。"
             directP2PFeedbackIsError = false
-            showBanner("已保存免服务器 P2P 高级参数。", tone: .ready)
+            showBanner("已保存 P2P 高级设置。", tone: .ready)
         } catch {
             directP2PFeedback = "保存失败：\(error.localizedDescription)"
             directP2PFeedbackIsError = true
@@ -2442,11 +2685,11 @@ public final class AppViewModel: ObservableObject {
 
     public func copyDirectP2PInviteUri() {
         guard let plainUri = directP2PInviteUriPlain, !plainUri.isEmpty else {
-            showBanner("请先一键创建或导入免服务器 P2P 组网。", tone: .warning)
+            showBanner("请先创建或导入 P2P 组网口令。", tone: .warning)
             return
         }
         copyToPasteboard(plainUri)
-        showBanner("已复制组网口令。注意：口令等同全套控制权限，请仅在本人设备间使用！", tone: .ready)
+        showBanner("已复制完整组网口令，请仅在本人设备间使用。", tone: .ready)
     }
 
     public func addDirectP2PCustomPeer() async {
@@ -3750,8 +3993,8 @@ public final class AppViewModel: ObservableObject {
         guard let authKey = activeAgentAuthKey(for: device), !authKey.isEmpty else {
             showBanner(
                 isDirectP2PMode
-                    ? "请先创建或导入免服务器 P2P 组网口令以派生节点 HMAC 认证密钥。"
-                    : "轻控制台需要登录同账号云同步或启用免服务器 P2P 组网以获取节点 HMAC 认证密钥。",
+                    ? "请先创建或导入 P2P 组网口令后再使用轻控制台。"
+                    : "使用轻控制台需要先登录账号同步或启用 P2P 直连组网。",
                 tone: .warning
             )
             return

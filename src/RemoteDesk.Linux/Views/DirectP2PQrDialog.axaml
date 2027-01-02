@@ -1,0 +1,67 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="RemoteDesk.Linux.Views.DirectP2PQrDialog"
+        Title="分享本机 · 组网二维码"
+        Width="440"
+        Height="560"
+        MinWidth="380"
+        MinHeight="500"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Icon="avares://remotedesk/Assets/remotedesk.png">
+    <Grid RowDefinitions="Auto,*,Auto" Margin="22,20,22,20">
+        <!-- Header -->
+        <StackPanel Grid.Row="0" Spacing="4" Margin="0,0,0,14">
+            <TextBlock x:Name="TitleText" Text="分享本机二维码" FontSize="18" FontWeight="Bold" />
+            <TextBlock x:Name="SubtitleText" Text="使用另一台设备扫码或保存图片后识别，即可加入网络并直连此电脑。"
+                       FontSize="12" Classes="muted" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <!-- QR Card -->
+        <Border Grid.Row="1" Classes="card" Padding="18" VerticalAlignment="Center">
+            <StackPanel Spacing="12" HorizontalAlignment="Center">
+                <Border Background="#FFFFFF"
+                        BorderBrush="{DynamicResource Line}"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="14"
+                        HorizontalAlignment="Center">
+                    <Image x:Name="QrCodeImage"
+                           Width="256"
+                           Height="256"
+                           Stretch="Uniform"
+                           RenderOptions.BitmapInterpolationMode="None" />
+                </Border>
+
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                    <TextBlock x:Name="HostSummaryText"
+                               Text="本机"
+                               FontSize="13.5"
+                               FontWeight="SemiBold"
+                               HorizontalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="NetworkSummaryText"
+                               Text=""
+                               FontSize="11.5"
+                               Classes="muted"
+                               HorizontalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+
+                <TextBlock x:Name="FeedbackText"
+                           IsVisible="False"
+                           FontSize="12"
+                           HorizontalAlignment="Center"
+                           TextAlignment="Center"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <!-- Actions -->
+        <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*,Auto" Margin="0,16,0,0">
+            <Button Grid.Column="0" x:Name="CopyInviteButton" Classes="primary" Margin="0,0,8,0" Content="复制口令" Click="CopyInviteClicked" />
+            <Button Grid.Column="1" x:Name="SaveImageButton" Classes="quiet" Content="保存图片" Click="SaveImageClicked" />
+            <Button Grid.Column="3" Classes="quiet" Padding="16,8" Content="关闭" Click="CloseClicked" />
+        </Grid>
+    </Grid>
+</Window>

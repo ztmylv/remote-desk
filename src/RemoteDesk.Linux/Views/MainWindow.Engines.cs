@@ -216,7 +216,7 @@ public partial class MainWindow
     private bool isSyncingAutoUpdateToggle = true;
 
     private string CurrentAppVersion =>
-        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.5.0";
+        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.5.1";
 
     private void InitializeEngineHub()
     {
@@ -534,7 +534,7 @@ public partial class MainWindow
         AppVersionText.Text = $"RemoteDesk {CurrentAppVersion}";
         UpdateRepoInput.Text = GetEffectiveUpdateRepository();
         SyncAutoCheckUpdatesToggleFromSettings();
-        UpdateStatusText.Text = "启动时与每 6 小时检查 GitHub 最新版本并展示更新内容（不会后台静默下载），支持系统内一键安装 .deb。";
+        UpdateStatusText.Text = "启动时与每 6 小时检查 GitHub 最新版本并展示更新内容（不会在后台自动下载），支持系统内一键安装 .deb。";
         SetUpdateAvailableBadges(false);
         OpenUpdatePromptButton.IsVisible = false;
 
@@ -579,7 +579,7 @@ public partial class MainWindow
         {
             SaveSettings(settings with { AutoCheckUpdates = enabled });
             ShowStatus(enabled
-                ? "已开启启动与定时自动检查更新（仅提示，不静默下载）。"
+                ? "已开启启动与定时自动检查更新（仅提示，不自动下载）。"
                 : "已关闭自动检查更新，你仍可随时在此页手动点击「检查更新」。");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

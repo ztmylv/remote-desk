@@ -628,7 +628,7 @@ class RemoteSessionController(
 
             if (serverInfo.pairStatus == 0) {
                 if (pCtx != null && pClient != null) {
-                    setConnecting("正在自动完成 ${launch.device.name} 安全配对…", "同账号零 PIN 静默授权中")
+                    setConnecting("正在自动完成 ${launch.device.name} 配对…", "自动授权配对中")
                     val orchestrator = AutoPairOrchestrator(pClient)
                     val clientName = launch.lockContext?.localDeviceName ?: "Android"
                     val pairRes = withContext(Dispatchers.IO) {

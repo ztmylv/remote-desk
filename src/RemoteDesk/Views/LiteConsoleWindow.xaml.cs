@@ -143,8 +143,8 @@ public partial class LiteConsoleWindow : Window
         HeaderDeviceNameText.Text = _context.DisplayName;
         HeaderHostText.Text = $"{_context.TargetHost}:{_context.AgentPort}";
         HeaderSubtitleText.Text = string.IsNullOrWhiteSpace(_context.SyncedDevice.OsVersion)
-            ? "轻控制台 · 最小权限用户态执行"
-            : $"{_context.SyncedDevice.OsVersion} · 最小权限用户态执行";
+            ? "轻控制台"
+            : _context.SyncedDevice.OsVersion;
 
         if (_context.InitialMetrics is not null)
             RenderMetrics(_context.InitialMetrics);
@@ -1457,7 +1457,7 @@ public partial class LiteConsoleWindow : Window
             _terminalCts = CancellationTokenSource.CreateLinkedTokenSource(_windowCts.Token);
             UpdateTerminalStateUi("已连接", "Ready");
             TerminalReconnectButton.Content = "重连终端";
-            SetFooterStatus("远程迷你终端已连接（最小权限当前登录用户态）。");
+            SetFooterStatus("远程迷你终端已连接。");
 
             _ = RunTerminalReceiveLoopAsync(session, _terminalCts.Token);
             TerminalCommandInput.Focus();

@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -24,9 +26,9 @@ internal static class NetworkModeExtensions
 
     public static string GetDisplayLabel(this NetworkMode mode) => mode switch
     {
-        NetworkMode.DirectP2P => "免服务器 P2P 组网",
-        NetworkMode.Manual => "手动 / 局域网模式",
-        _ => "自建云同步账号",
+        NetworkMode.DirectP2P => "P2P 直连组网",
+        NetworkMode.Manual => "手动 / 局域网",
+        _ => "账号同步",
     };
 
     public static NetworkMode ResolveEffective(AppSettings? settings)
@@ -291,20 +293,43 @@ internal static class DirectP2PKeyDeriver
     }
 }
 
+internal sealed record DirectP2PInviteTargetHost(
+    string? DeviceKey = null,
+    string? HostName = null,
+    string? VirtualIpv4 = null,
+    string? LanIpv4 = null)
+{
+    public bool HasAnyIdentifier =>
+        !string.IsNullOrWhiteSpace(DeviceKey) ||
+        !string.IsNullOrWhiteSpace(HostName) ||
+        !string.IsNullOrWhiteSpace(VirtualIpv4) ||
+        !string.IsNullOrWhiteSpace(LanIpv4);
+
+    public string DisplayTitle =>
+        !string.IsNullOrWhiteSpace(HostName) ? HostName.Trim() :
+        !string.IsNullOrWhiteSpace(VirtualIpv4) ? VirtualIpv4.Trim() :
+        !string.IsNullOrWhiteSpace(LanIpv4) ? LanIpv4.Trim() :
+        !string.IsNullOrWhiteSpace(DeviceKey) ? DeviceKey.Trim() :
+        "目标设备";
+}
+
 internal sealed record DirectP2PInvitePayload(
     int Version,
     string NetworkName,
     string NetworkSecret,
     IReadOnlyList<string> PeerUrls,
-    string? Label = null);
+    string? Label = null,
+    DirectP2PInviteTargetHost? TargetHost = null);
 
 internal static class DirectP2PInviteUri
 {
     public const string UriPrefix = "remotedesk://p2p/v1/";
+    public const string MaskedInviteErrorMessage = "你粘贴的是隐藏后的口令，请点「复制口令」按钮获取完整内容。";
     public const int CurrentVersion = 1;
     public const int MinNetworkNameLength = 10;
     public const int MinNetworkSecretLength = 16;
     public const int MaxLabelLength = 32;
+    public const int MaxTargetHostFieldLength = 128;
     public const int GeneratedNameRandomBytes = 8;
     public const int GeneratedSecretLength = 32;
     private const int MaxUriLength = 4096;
@@ -349,6 +374,25 @@ internal static class DirectP2PInviteUri
         "qwertyuiop",
     };
 
+    private sealed record WireTargetHostDto
+    {
+        [JsonPropertyName("k")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? DeviceKey { get; init; }
+
+        [JsonPropertyName("n")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? HostName { get; init; }
+
+        [JsonPropertyName("v")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? VirtualIpv4 { get; init; }
+
+        [JsonPropertyName("l")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? LanIpv4 { get; init; }
+    }
+
     private sealed record WireInviteDto
     {
         [JsonPropertyName("v")]
@@ -367,6 +411,10 @@ internal static class DirectP2PInviteUri
         [JsonPropertyName("l")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Label { get; init; }
+
+        [JsonPropertyName("h")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public WireTargetHostDto? TargetHost { get; init; }
     }
 
     public static string GenerateNetworkName()
@@ -399,16 +447,19 @@ internal static class DirectP2PInviteUri
 
     public static DirectP2PInvitePayload Generate(
         string? label = null,
-        IReadOnlyList<string>? peerUrls = null)
+        IReadOnlyList<string>? peerUrls = null,
+        DirectP2PInviteTargetHost? targetHost = null)
     {
         var normalizedLabel = NormalizeLabel(label);
         var normalizedPeers = ValidateAndDeduplicatePeerUrls(peerUrls);
+        var normalizedTargetHost = NormalizeTargetHost(targetHost);
         return new DirectP2PInvitePayload(
             Version: CurrentVersion,
             NetworkName: GenerateNetworkName(),
             NetworkSecret: GenerateNetworkSecret(),
             PeerUrls: normalizedPeers,
-            Label: normalizedLabel);
+            Label: normalizedLabel,
+            TargetHost: normalizedTargetHost);
     }
 
     public static string Format(DirectP2PInvitePayload payload)
@@ -416,11 +467,12 @@ internal static class DirectP2PInviteUri
         ArgumentNullException.ThrowIfNull(payload);
 
         if (payload.Version != CurrentVersion)
-            throw new ArgumentException($"不支持的组网口令版本：v{payload.Version}（仅支持 v{CurrentVersion}）。", nameof(payload));
+            throw new ArgumentException($"不支持的组网口令版本（v{payload.Version}），当前仅支持 v{CurrentVersion}。", nameof(payload));
 
         ValidateStrength(payload.NetworkName, payload.NetworkSecret);
         var normalizedLabel = NormalizeLabel(payload.Label);
         var normalizedPeers = ValidateAndDeduplicatePeerUrls(payload.PeerUrls);
+        var normalizedTargetHost = NormalizeTargetHost(payload.TargetHost);
 
         var wire = new WireInviteDto
         {
@@ -429,6 +481,15 @@ internal static class DirectP2PInviteUri
             NetworkSecret = payload.NetworkSecret,
             PeerUrls = normalizedPeers.Count > 0 ? normalizedPeers : null,
             Label = normalizedLabel,
+            TargetHost = normalizedTargetHost is null
+                ? null
+                : new WireTargetHostDto
+                {
+                    DeviceKey = normalizedTargetHost.DeviceKey,
+                    HostName = normalizedTargetHost.HostName,
+                    VirtualIpv4 = normalizedTargetHost.VirtualIpv4,
+                    LanIpv4 = normalizedTargetHost.LanIpv4,
+                },
         };
 
         var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(wire, CompactJsonOptions);
@@ -437,9 +498,18 @@ internal static class DirectP2PInviteUri
     }
 
     public static string Format(
+        DirectP2PInvitePayload payload,
+        DirectP2PInviteTargetHost? targetHost)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        return Format(payload with { TargetHost = targetHost });
+    }
+
+    public static string Format(
         DirectP2PConfig config,
         string plaintextNetworkSecret,
-        bool includeCustomPeers = true)
+        bool includeCustomPeers = true,
+        DirectP2PInviteTargetHost? targetHost = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         var payload = new DirectP2PInvitePayload(
@@ -447,14 +517,25 @@ internal static class DirectP2PInviteUri
             NetworkName: config.NetworkName,
             NetworkSecret: plaintextNetworkSecret,
             PeerUrls: includeCustomPeers && config.PeerUrls is not null ? config.PeerUrls : [],
-            Label: config.Label);
+            Label: config.Label,
+            TargetHost: targetHost);
         return Format(payload);
+    }
+
+    public static bool ContainsMaskedPlaceholder(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return false;
+
+        return value.Contains('\u2022') ||
+               value.Contains('\u2026') ||
+               value.Contains("***", StringComparison.Ordinal);
     }
 
     public static DirectP2PInvitePayload Parse(string uri)
     {
         if (!TryParse(uri, out var payload, out var error) || payload is null)
-            throw new ArgumentException(error ?? "组网口令格式无效。", nameof(uri));
+            throw new ArgumentException(error ?? "组网口令无效。", nameof(uri));
 
         return payload;
     }
@@ -469,39 +550,45 @@ internal static class DirectP2PInviteUri
 
         if (string.IsNullOrWhiteSpace(uri))
         {
-            error = "请输入组网口令（remotedesk://p2p/v1/...）。";
+            error = "请输入组网口令。";
             return false;
         }
 
         var trimmed = uri.Trim();
+        if (ContainsMaskedPlaceholder(trimmed))
+        {
+            error = MaskedInviteErrorMessage;
+            return false;
+        }
+
         if (trimmed.Length > MaxUriLength)
         {
-            error = "组网口令过长，请确认粘贴内容完整且无多余文本。";
+            error = "组网口令过长，请检查是否粘贴了多余内容。";
             return false;
         }
 
         if (trimmed.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
         {
-            error = "组网口令不能包含空白或控制字符。";
+            error = "组网口令不能包含空格或换行。";
             return false;
         }
 
         if (!trimmed.StartsWith(UriPrefix, StringComparison.OrdinalIgnoreCase))
         {
-            error = $"组网口令必须以 \"{UriPrefix}\" 开头。";
+            error = $"组网口令格式不正确，应以 \"{UriPrefix}\" 开头。";
             return false;
         }
 
         var encodedPart = trimmed[UriPrefix.Length..];
         if (encodedPart.Length == 0)
         {
-            error = "组网口令缺少数据载荷。";
+            error = "组网口令内容不完整。";
             return false;
         }
 
         if (!TryBase64UrlDecode(encodedPart, out var jsonBytes))
         {
-            error = "组网口令编码损坏（无效的 Base64Url 数据）。";
+            error = "组网口令不完整或已被修改，请重新复制。";
             return false;
         }
 
@@ -512,7 +599,7 @@ internal static class DirectP2PInviteUri
         }
         catch (JsonException)
         {
-            error = "组网口令载荷不是有效的 JSON 格式。";
+            error = "组网口令内容损坏，请重新复制。";
             return false;
         }
 
@@ -524,7 +611,7 @@ internal static class DirectP2PInviteUri
 
         if (wire.Version != CurrentVersion)
         {
-            error = $"不支持的组网口令版本：v{wire.Version}（请升级客户端后重试）。";
+            error = $"不支持的组网口令版本（v{wire.Version}），请更新客户端后重试。";
             return false;
         }
 
@@ -552,23 +639,32 @@ internal static class DirectP2PInviteUri
         }
         catch (ArgumentException ex)
         {
-            error = $"组网口令中的引导节点地址无效：{ex.Message}";
+            error = $"组网口令中的节点地址无效：{ex.Message}";
             return false;
         }
+
+        var normalizedTargetHost = wire.TargetHost is null
+            ? null
+            : NormalizeTargetHost(new DirectP2PInviteTargetHost(
+                DeviceKey: wire.TargetHost.DeviceKey,
+                HostName: wire.TargetHost.HostName,
+                VirtualIpv4: wire.TargetHost.VirtualIpv4,
+                LanIpv4: wire.TargetHost.LanIpv4));
 
         payload = new DirectP2PInvitePayload(
             Version: wire.Version,
             NetworkName: wire.NetworkName!,
             NetworkSecret: wire.NetworkSecret!,
             PeerUrls: normalizedPeers,
-            Label: normalizedLabel);
+            Label: normalizedLabel,
+            TargetHost: normalizedTargetHost);
         return true;
     }
 
     public static void ValidateStrength(string? networkName, string? networkSecret)
     {
         if (!TryValidateStrength(networkName, networkSecret, out var error))
-            throw new ArgumentException(error ?? "组网名称或密钥不符合安全强度要求。");
+            throw new ArgumentException(error ?? "组网名称或密钥不符合要求。");
     }
 
     public static bool TryValidateStrength(
@@ -603,35 +699,55 @@ internal static class DirectP2PInviteUri
 
         if (name.Length < MinNetworkNameLength)
         {
-            error = $"免服务器公共节点模式下，组网名称至少需要 {MinNetworkNameLength} 个字符以防止撞车。";
+            error = $"组网名称至少需要 {MinNetworkNameLength} 个字符。";
             return false;
         }
 
         if (IsWeakNetworkName(name))
         {
-            error = "组网名称过于简单或为常见弱名称，请使用随机生成或更复杂的名称以防止公共节点蹭网。";
+            error = "组网名称过于简单，请换一个更不易重复的名称。";
             return false;
         }
 
         if (secret.Length < MinNetworkSecretLength)
         {
-            error = $"免服务器公共节点模式下，组网密钥至少需要 {MinNetworkSecretLength} 个字符。";
+            error = $"组网密钥至少需要 {MinNetworkSecretLength} 个字符。";
             return false;
         }
 
         if (CountCharacterClasses(secret) < 2)
         {
-            error = "组网密钥需至少包含两类字符（大写字母、小写字母、数字或允许的符号）。";
+            error = "组网密钥至少要包含两类字符（如大小写字母、数字或符号）。";
             return false;
         }
 
         if (CountDistinctCharacters(secret) < MinDistinctCharacters)
         {
-            error = "组网密钥重复字符过多，强度不足，请使用更高随机性的密钥。";
+            error = "组网密钥重复字符太多，请换一个更复杂的密钥。";
             return false;
         }
 
         return true;
+    }
+
+    public static DirectP2PInviteTargetHost? NormalizeTargetHost(DirectP2PInviteTargetHost? targetHost)
+    {
+        if (targetHost is null)
+            return null;
+
+        var deviceKey = NormalizeTargetTextField(targetHost.DeviceKey);
+        var hostName = NormalizeTargetTextField(targetHost.HostName);
+        var virtualIpv4 = NormalizeIpv4Hint(targetHost.VirtualIpv4);
+        var lanIpv4 = NormalizeIpv4Hint(targetHost.LanIpv4);
+
+        if (deviceKey is null && hostName is null && virtualIpv4 is null && lanIpv4 is null)
+            return null;
+
+        return new DirectP2PInviteTargetHost(
+            DeviceKey: deviceKey,
+            HostName: hostName,
+            VirtualIpv4: virtualIpv4,
+            LanIpv4: lanIpv4);
     }
 
     public static string? NormalizeLabel(string? label)
@@ -641,10 +757,10 @@ internal static class DirectP2PInviteUri
 
         var trimmed = label.Trim();
         if (trimmed.Any(char.IsControl))
-            throw new ArgumentException("组网备注不能包含控制字符。", nameof(label));
+            throw new ArgumentException("组网备注不能包含换行或特殊控制字符。", nameof(label));
 
         if (trimmed.Length > MaxLabelLength)
-            throw new ArgumentException($"组网备注长度不能超过 {MaxLabelLength} 个字符。", nameof(label));
+            throw new ArgumentException($"组网备注最多 {MaxLabelLength} 个字符。", nameof(label));
 
         return trimmed;
     }
@@ -681,6 +797,48 @@ internal static class DirectP2PInviteUri
             return true;
 
         return false;
+    }
+
+    private static string? NormalizeTargetTextField(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        var sb = new StringBuilder(value.Length);
+        foreach (var ch in value.Trim())
+        {
+            if (!char.IsControl(ch))
+                sb.Append(ch);
+        }
+
+        var cleaned = sb.ToString().Trim();
+        if (cleaned.Length == 0)
+            return null;
+
+        return cleaned.Length > MaxTargetHostFieldLength
+            ? cleaned[..MaxTargetHostFieldLength]
+            : cleaned;
+    }
+
+    internal static string? NormalizeIpv4Hint(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        var trimmed = value.Trim();
+        var slashIndex = trimmed.IndexOf('/');
+        if (slashIndex >= 0)
+            trimmed = trimmed[..slashIndex].Trim();
+
+        if (!IPAddress.TryParse(trimmed, out var ip) ||
+            ip.AddressFamily != AddressFamily.InterNetwork ||
+            IPAddress.IsLoopback(ip) ||
+            ip.Equals(IPAddress.Any))
+        {
+            return null;
+        }
+
+        return ip.ToString();
     }
 
     private static int CountCharacterClasses(string value)

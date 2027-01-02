@@ -395,6 +395,10 @@ public final class MobileAppViewModel: ObservableObject {
     @Published public var isPresentingDirectP2PQRCode: Bool = false
     @Published public var isPresentingDirectP2PQRScanner: Bool = false
     @Published public var isPresentingDirectP2PImportSheet: Bool = false
+    @Published public var pendingAutoConnectTarget: DirectP2PInviteTargetHost?
+    @Published public var pendingAutoConnectStatusText: String?
+    @Published public var highlightedTargetDeviceKey: String?
+    @Published public var switchToDevicesTabToken: UUID?
 
     // MARK: - Network & Account Sync
     @Published public var isRegisterMode: Bool = false
@@ -446,6 +450,9 @@ public final class MobileAppViewModel: ObservableObject {
     private var hasTriggeredStartupUpdateCheck: Bool = false
     private var startupUpdateCheckTask: Task<Void, Never>?
     private var deferredUpdateResumeTask: Task<Void, Never>?
+    private var pendingAutoConnectGeneration: UInt64 = 0
+    private var pendingAutoConnectTask: Task<Void, Never>?
+    private var pendingAutoConnectTriggered: Bool = false
 
     public init() {
         self.autoPairOrchestrator = AutoPairOrchestrator(peerClient: peerClient)
@@ -457,6 +464,7 @@ public final class MobileAppViewModel: ObservableObject {
         runtimeRefreshTask?.cancel()
         startupUpdateCheckTask?.cancel()
         deferredUpdateResumeTask?.cancel()
+        pendingAutoConnectTask?.cancel()
     }
 
     // MARK: - Computed Properties
@@ -900,7 +908,7 @@ public final class MobileAppViewModel: ObservableObject {
                 } else if let lat = dev.latencyMs {
                     subtitleParts.append(String(format: "%.0fms", lat))
                 }
-                let subtitle = subtitleParts.isEmpty ? "免服务器 P2P 设备" : subtitleParts.joined(separator: " · ")
+                let subtitle = subtitleParts.isEmpty ? "P2P 直连设备" : subtitleParts.joined(separator: " · ")
 
                 let (badgeText, badgeTone, isBusy, busyDetail) = Self.resolveDirectP2PDeviceBadge(device: dev)
 
@@ -1058,6 +1066,23 @@ public final class MobileAppViewModel: ObservableObject {
             ))
         }
 
+        if let target = pendingAutoConnectTarget,
+           let matched = findBestMatch(for: target, in: list),
+           let idx = list.firstIndex(where: { $0.uniqueKey == matched.uniqueKey }) {
+            if idx != 0 {
+                let item = list.remove(at: idx)
+                list.insert(item, at: 0)
+            }
+            highlightedTargetDeviceKey = matched.uniqueKey
+            selectedDeviceKey = matched.uniqueKey
+        } else if let hlKey = highlightedTargetDeviceKey,
+                  let idx = list.firstIndex(where: { $0.uniqueKey == hlKey }) {
+            if idx != 0 {
+                let item = list.remove(at: idx)
+                list.insert(item, at: 0)
+            }
+        }
+
         unifiedDevices = list
         if let key = selectedDeviceKey, let existing = list.first(where: { $0.uniqueKey == key }) {
             activeStreamOptions = existing.streamOptions
@@ -1074,8 +1099,8 @@ public final class MobileAppViewModel: ObservableObject {
     public func presentEditDeviceSheet(_ item: UnifiedDeviceItem) {
         guard !item.isCloudSynced && !item.isDirectP2P, let profile = item.manualProfile else {
             let msg = item.isDirectP2P
-                ? "免服务器 P2P 设备请使用「重命名」，虚拟 IP 由设备自动发现与重绑维护。"
-                : "云同步设备请使用「重命名」，地址由同步服务器自动维护。"
+                ? "P2P 设备请使用「重命名」，地址由组网自动维护。"
+                : "账号同步设备请使用「重命名」，地址由同步服务器自动维护。"
             showBanner(msg, tone: .neutral)
             return
         }
@@ -1451,14 +1476,48 @@ public final class MobileAppViewModel: ObservableObject {
         )
     }
 
-    private func resolveRouteForDevice(_ dev: UnifiedDeviceItem) async -> ResolvedRoute? {
+    private func resolveRouteForDevice(
+        _ dev: UnifiedDeviceItem,
+        directLanHostOverride: String? = nil
+    ) async -> ResolvedRoute? {
         if dev.isDirectP2P, let d2pDev = dev.directP2PDevice {
             guard let authKey = activeDirectP2PAgentAuthKey, !authKey.isEmpty else {
-                lastRouteFailureReason = "免服务器 P2P 组网凭据未就绪，请先创建或导入组网口令。"
+                lastRouteFailureReason = "P2P 直连组网凭据未就绪，请先创建或导入组网口令。"
                 return nil
             }
             let agentPort = d2pDev.agentPort > 0 ? d2pDev.agentPort : AgentIpcConstants.defaultAgentPort
             let sunshinePort = d2pDev.sunshinePort > 0 ? d2pDev.sunshinePort : 47989
+
+            // Fast path: direct LAN reachability (e.g., right after scanning a same-Wi-Fi host QR code).
+            if let lanOverride = directLanHostOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !lanOverride.isEmpty,
+               !lanOverride.hasPrefix("127.") {
+                connectingStatusMessage = "正在尝试局域网直连 \(lanOverride)…"
+                let (ok, info, _) = await peerClient.getInfo(
+                    targetHost: lanOverride,
+                    agentPort: agentPort,
+                    agentAuthKey: authKey,
+                    timeoutOverride: 2.0
+                )
+                if ok, let info {
+                    let keyMatches = d2pDev.deviceKey.isEmpty ||
+                        info.deviceKey.isEmpty ||
+                        info.deviceKey.caseInsensitiveCompare(d2pDev.deviceKey) == .orderedSame
+                    if keyMatches {
+                        lastAgentProbeError = nil
+                        return ResolvedRoute(
+                            targetHost: lanOverride,
+                            linkHint: "局域网直连",
+                            usingEasyTierTunnel: false,
+                            targetVirtualIp: nil,
+                            sunshinePort: info.sunshinePort > 0 ? info.sunshinePort : sunshinePort,
+                            agentPort: agentPort,
+                            peerInfo: info
+                        )
+                    }
+                }
+            }
+
             let virtualIp = EasyTierPeerHelpers.stripCidrSuffix(d2pDev.virtualIpv4)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !virtualIp.isEmpty else {
@@ -1476,7 +1535,7 @@ public final class MobileAppViewModel: ObservableObject {
                 linkHint = "EasyTier 隧道"
             }
 
-            connectingStatusMessage = "正在建立免服务器 P2P no-tun 隧道 (\(virtualIp))…"
+            connectingStatusMessage = "正在建立 P2P 隧道 (\(virtualIp))…"
             let probe = await probeTunnelAgentWithRecovery(
                 targetVirtualIp: virtualIp,
                 sunshinePort: sunshinePort,
@@ -1671,8 +1730,15 @@ public final class MobileAppViewModel: ObservableObject {
         )
     }
 
-    public func connectDevice(_ dev: UnifiedDeviceItem, securityPin: String? = nil) async {
+    public func connectDevice(
+        _ dev: UnifiedDeviceItem,
+        securityPin: String? = nil,
+        directLanHostOverride: String? = nil
+    ) async {
         if isConnectingOrPairing { return }
+        if pendingAutoConnectTarget != nil && dev.uniqueKey != highlightedTargetDeviceKey {
+            cancelPendingAutoConnect()
+        }
         selectedDeviceKey = dev.uniqueKey
 
         if dev.isCloudSynced, let synced = dev.syncedDevice {
@@ -1703,7 +1769,7 @@ public final class MobileAppViewModel: ObservableObject {
             connectingStatusMessage = nil
         }
 
-        guard let route = await resolveRouteForDevice(dev) else {
+        guard let route = await resolveRouteForDevice(dev, directLanHostOverride: directLanHostOverride) else {
             showBanner(lastRouteFailureReason ?? "无法解析「\(dev.displayName)」的有效网络路径。", tone: .danger)
             return
         }
@@ -1774,7 +1840,7 @@ public final class MobileAppViewModel: ObservableObject {
                 return
             }
             if serverInfo.pairStatus != 1 {
-                connectingStatusMessage = "正在进行零 PIN 安全配对…"
+                connectingStatusMessage = "正在自动配对…"
                 let pairResult = await autoPairOrchestrator.nativeAutoPair(
                     gsClient: gsClient,
                     targetHost: route.targetHost,
@@ -1867,7 +1933,7 @@ public final class MobileAppViewModel: ObservableObject {
             )
             switch result.status {
             case .succeeded:
-                showBanner("「\(dev.displayName)」零 PIN 安全配对成功！", tone: .ready)
+                showBanner("「\(dev.displayName)」自动配对成功！", tone: .ready)
                 return
             case .needSecurityPin, .invalidSecurityPin:
                 securityPinPromptDevice = dev
@@ -2187,6 +2253,7 @@ public final class MobileAppViewModel: ObservableObject {
             return
         }
 
+        cancelPendingAutoConnect()
         settings.networkMode = target
         activeNetworkMode = target
         if target == .directP2P, var d2p = settings.directP2P, d2p.hasCredentials {
@@ -2205,28 +2272,29 @@ public final class MobileAppViewModel: ObservableObject {
             if hasDirectP2PConfig {
                 await startEasyTier(silent: true, forceRestart: true)
                 await discoverDirectP2PPeers(silent: true)
-                showBanner("已切换至「免服务器 P2P 组网」模式，云同步账号配置已独立保留。", tone: .ready)
+                showBanner("已切换至「P2P 直连组网」模式，原有账号同步配置已保留。", tone: .ready)
             } else {
                 await stopEasyTier(silent: true)
-                showBanner("已切换至「免服务器 P2P 组网」模式，请创建或导入组网口令。", tone: .accent)
+                showBanner("已切换至「P2P 直连组网」模式，请创建网络或导入组网口令。", tone: .accent)
             }
         } else {
             rebuildUnifiedDevices()
             if isLoggedIn {
                 await performCloudCheckin(silent: true)
                 await startEasyTier(silent: true, forceRestart: true)
-                showBanner("已切换至「自建云同步账号」模式，免服务器 P2P 配置已独立保留。", tone: .ready)
+                showBanner("已切换至「账号同步」模式，原有 P2P 组网配置已保留。", tone: .ready)
             } else {
                 await stopEasyTier(silent: true)
-                showBanner("已切换至「自建云同步账号」模式，请登录同步账号。", tone: .accent)
+                showBanner("已切换至「账号同步」模式，请登录同步账号。", tone: .accent)
             }
         }
     }
 
     public func createNewDirectP2PNetwork(label: String? = nil) async {
+        cancelPendingAutoConnect()
         do {
             let requestedLabel = label ?? (directP2PLabelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "我的私密 P2P 组网"
+                ? "我的 P2P 网络"
                 : directP2PLabelInput)
             let payload = try DirectP2PInviteUri.generate(
                 label: requestedLabel,
@@ -2254,21 +2322,22 @@ public final class MobileAppViewModel: ObservableObject {
             syncDirectP2PFieldsFromSettings()
             rebuildUnifiedDevices()
 
-            directP2PFeedback = "已创建高熵私密 P2P 组网（\(config.networkName)），请复制口令或扫码分享给本人其他设备。"
+            directP2PFeedback = "已创建 P2P 网络（\(config.networkName)），请复制口令或扫码分享给本人其他设备。"
             directP2PFeedbackIsError = false
-            showBanner("已创建免服务器 P2P 组网，正在启动 EasyTier 隧道…", tone: .ready)
+            showBanner("已创建 P2P 直连组网，正在启动隧道…", tone: .ready)
 
             await startEasyTier(silent: true, forceRestart: true)
             await discoverDirectP2PPeers(silent: true)
         } catch {
-            directP2PFeedback = "创建 P2P 组网失败：\(error.localizedDescription)"
+            directP2PFeedback = "创建 P2P 网络失败：\(error.localizedDescription)"
             directP2PFeedbackIsError = true
             showBanner(error.localizedDescription, tone: .danger)
         }
     }
 
     public func resetDirectP2PNetwork() async {
-        let existingLabel = settings.directP2P?.label ?? (directP2PLabelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "我的私密 P2P 组网" : directP2PLabelInput)
+        cancelPendingAutoConnect()
+        let existingLabel = settings.directP2P?.label ?? (directP2PLabelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "我的 P2P 网络" : directP2PLabelInput)
         let existingPeers = settings.directP2P?.peerUrls ?? directP2PCustomPeerUrls
         let existingUseBuiltin = settings.directP2P?.useBuiltinPublicPeers ?? directP2PUseBuiltinPeers
         let existingRoute = settings.directP2P?.routeMode ?? directP2PRouteMode
@@ -2300,9 +2369,9 @@ public final class MobileAppViewModel: ObservableObject {
             syncDirectP2PFieldsFromSettings()
             rebuildUnifiedDevices()
 
-            directP2PFeedback = "已轮换组网口令（新网络：\(config.networkName)），旧设备需重新导入新口令。"
+            directP2PFeedback = "已重置组网口令（新网络：\(config.networkName)），旧设备需重新导入新口令。"
             directP2PFeedbackIsError = false
-            showBanner("组网口令已重置，旧设备已自动失效。", tone: .warning)
+            showBanner("组网口令已重置，旧设备已失效。", tone: .warning)
 
             await startEasyTier(silent: true, forceRestart: true)
             await discoverDirectP2PPeers(silent: true)
@@ -2314,8 +2383,8 @@ public final class MobileAppViewModel: ObservableObject {
     }
 
     /// Parses and imports a `remotedesk://p2p/v1/...` URI synchronously so QR scanner & paste sheets
-    /// get instant validation feedback, then kicks off EasyTier startup + peer discovery asynchronously.
-    /// Never logs the URI or network secret.
+    /// get instant validation feedback, then kicks off EasyTier startup + peer discovery (and
+    /// auto-connect if `targetHost` is included) asynchronously. Never logs the URI or network secret.
     @discardableResult
     public func importDirectP2PInviteUri(_ rawUri: String) -> String? {
         let (payload, parseError) = DirectP2PInviteUri.tryParse(rawUri)
@@ -2359,9 +2428,19 @@ public final class MobileAppViewModel: ObservableObject {
             rebuildUnifiedDevices()
 
             let labelSuffix = payload.label.map { "（\($0)）" } ?? ""
-            directP2PFeedback = "已导入免服务器 P2P 组网\(labelSuffix)：\(payload.networkName)。"
+            if let targetHost = payload.targetHost, !targetHost.isEmpty {
+                let isSelfTarget = targetHost.deviceKey?.caseInsensitiveCompare(localDeviceKey) == .orderedSame
+                if !isSelfTarget {
+                    directP2PFeedback = "已加入网络\(labelSuffix)，正在连接「\(targetHost.displayName)」…"
+                    directP2PFeedbackIsError = false
+                    beginPendingAutoConnect(to: targetHost)
+                    return nil
+                }
+            }
+
+            directP2PFeedback = "已导入 P2P 组网\(labelSuffix)：\(payload.networkName)。"
             directP2PFeedbackIsError = false
-            showBanner("已导入 P2P 组网「\(payload.label ?? payload.networkName)」，正在建立隧道…", tone: .ready)
+            showBanner("已加入 P2P 组网「\(payload.label ?? payload.networkName)」，正在建立隧道…", tone: .ready)
 
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -2374,6 +2453,156 @@ public final class MobileAppViewModel: ObservableObject {
             directP2PFeedback = msg
             directP2PFeedbackIsError = true
             return msg
+        }
+    }
+
+    public func cancelPendingAutoConnect() {
+        pendingAutoConnectGeneration &+= 1
+        pendingAutoConnectTask?.cancel()
+        pendingAutoConnectTask = nil
+        pendingAutoConnectTarget = nil
+        pendingAutoConnectStatusText = nil
+        pendingAutoConnectTriggered = false
+    }
+
+    private func findBestMatch(
+        for target: DirectP2PInviteTargetHost,
+        in devices: [UnifiedDeviceItem]
+    ) -> UnifiedDeviceItem? {
+        target.findBestMatch(
+            in: devices,
+            deviceKey: { $0.deviceKey },
+            virtualIpv4: { $0.directP2PDevice?.virtualIpv4 ?? $0.syncedDevice?.virtualIpv4 ?? $0.primaryHost },
+            lanIpv4: { $0.syncedDevice?.lanIpv4 ?? $0.manualProfile?.hostAddress },
+            hostName: { $0.directP2PDevice?.hostname ?? $0.syncedDevice?.hostname ?? $0.displayName },
+            displayName: { $0.displayName }
+        )
+    }
+
+    private func beginPendingAutoConnect(to targetHost: DirectP2PInviteTargetHost) {
+        pendingAutoConnectGeneration &+= 1
+        let gen = pendingAutoConnectGeneration
+        pendingAutoConnectTask?.cancel()
+        pendingAutoConnectTarget = targetHost
+        pendingAutoConnectTriggered = false
+        pendingAutoConnectStatusText = "正在探测「\(targetHost.displayName)」，在线后自动发起连接…"
+        deviceSearchText = ""
+        switchToDevicesTabToken = UUID()
+        rebuildUnifiedDevices()
+        showBanner("已加入组网，正在查找目标主机「\(targetHost.displayName)」…", tone: .accent)
+
+        pendingAutoConnectTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+
+            // Start/restart EasyTier tunnel for P2P discovery.
+            await self.startEasyTier(silent: true, forceRestart: true)
+
+            let maxAttempts = 18
+            for attempt in 0..<maxAttempts {
+                guard !Task.isCancelled,
+                      gen == self.pendingAutoConnectGeneration,
+                      self.pendingAutoConnectTarget != nil,
+                      self.activeNetworkMode == .directP2P,
+                      !self.pendingAutoConnectTriggered,
+                      !self.isInRemoteSession else {
+                    return
+                }
+
+                // Fast path: check direct LAN reachability on the first few iterations if lanIpv4 is present.
+                if attempt < 3,
+                   let lanIp = targetHost.lanIpv4, !lanIp.isEmpty,
+                   let authKey = self.activeDirectP2PAgentAuthKey, !authKey.isEmpty {
+                    self.pendingAutoConnectStatusText = "正在探测局域网直连 \(lanIp)…"
+                    let (ok, info, _) = await self.peerClient.getInfo(
+                        targetHost: lanIp,
+                        agentPort: AgentIpcConstants.defaultAgentPort,
+                        agentAuthKey: authKey,
+                        timeoutOverride: 1.6
+                    )
+                    guard !Task.isCancelled,
+                          gen == self.pendingAutoConnectGeneration,
+                          self.pendingAutoConnectTarget != nil,
+                          !self.pendingAutoConnectTriggered,
+                          !self.isInRemoteSession else {
+                        return
+                    }
+                    if ok, let info {
+                        let keyMatches = targetHost.deviceKey == nil ||
+                            info.deviceKey.isEmpty ||
+                            info.deviceKey.caseInsensitiveCompare(targetHost.deviceKey!) == .orderedSame
+                        if keyMatches && !info.isBeingControlled && !info.isControllingOther {
+                            let resolvedKey = info.deviceKey.isEmpty ? (targetHost.deviceKey ?? lanIp) : info.deviceKey
+                            let resolvedName = info.hostname.isEmpty ? targetHost.displayName : info.hostname
+                            let discovered = DirectP2PDiscoveredDevice(
+                                deviceKey: resolvedKey,
+                                displayName: resolvedName,
+                                hostname: resolvedName,
+                                virtualIpv4: targetHost.virtualIpv4 ?? lanIp,
+                                isOnline: true,
+                                isPublicRelay: false,
+                                connectionType: EasyTierPeerHelpers.connectionTypeP2P,
+                                latencyMs: 1.0,
+                                protocolName: "lan",
+                                sunshineReady: info.sunshineReady,
+                                sunshinePort: info.sunshinePort > 0 ? info.sunshinePort : DirectP2PCachedDevice.defaultSunshinePort,
+                                agentPort: AgentIpcConstants.defaultAgentPort,
+                                securityPinRequired: info.securityPinRequired,
+                                supportsLiteConsole: info.supportsLiteConsole ?? false,
+                                agentVersion: info.agentVersion,
+                                lastSeenUtc: Int64(Date().timeIntervalSince1970)
+                            )
+                            self.directP2PDiscoveredDevices.removeAll {
+                                $0.deviceKey.caseInsensitiveCompare(resolvedKey) == .orderedSame
+                            }
+                            self.directP2PDiscoveredDevices.insert(discovered, at: 0)
+                            self.rebuildUnifiedDevices()
+                            if let matched = self.findBestMatch(for: targetHost, in: self.unifiedDevices) {
+                                self.highlightedTargetDeviceKey = matched.uniqueKey
+                                self.selectedDeviceKey = matched.uniqueKey
+                                self.pendingAutoConnectTriggered = true
+                                self.pendingAutoConnectTarget = nil
+                                self.pendingAutoConnectStatusText = nil
+                                self.pendingAutoConnectTask = nil
+                                await self.connectDevice(matched, directLanHostOverride: lanIp)
+                                return
+                            }
+                        }
+                    }
+                }
+
+                self.pendingAutoConnectStatusText = "正在探测「\(targetHost.displayName)」，在线后自动发起连接…"
+                await self.refreshEasyTierStatus()
+                await self.discoverDirectP2PPeers(silent: true)
+
+                guard !Task.isCancelled,
+                      gen == self.pendingAutoConnectGeneration,
+                      self.pendingAutoConnectTarget != nil,
+                      !self.pendingAutoConnectTriggered,
+                      !self.isInRemoteSession else {
+                    return
+                }
+
+                if let matched = self.findBestMatch(for: targetHost, in: self.unifiedDevices),
+                   matched.isOnline && !matched.isBusy {
+                    self.highlightedTargetDeviceKey = matched.uniqueKey
+                    self.selectedDeviceKey = matched.uniqueKey
+                    self.pendingAutoConnectTriggered = true
+                    self.pendingAutoConnectTarget = nil
+                    self.pendingAutoConnectStatusText = nil
+                    self.pendingAutoConnectTask = nil
+                    await self.connectDevice(matched)
+                    return
+                }
+
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+
+            if gen == self.pendingAutoConnectGeneration && self.pendingAutoConnectTarget != nil {
+                self.pendingAutoConnectTarget = nil
+                self.pendingAutoConnectStatusText = nil
+                self.pendingAutoConnectTask = nil
+                self.showBanner("暂未探测到「\(targetHost.displayName)」在线，请确认目标电脑已启动 RemoteDesk 后在列表点击连接。", tone: .warning)
+            }
         }
     }
 
@@ -2393,7 +2622,7 @@ public final class MobileAppViewModel: ObservableObject {
         }
 
         if !directP2PUseBuiltinPeers && directP2PCustomPeerUrls.isEmpty {
-            let msg = "请启用内置公共引导节点，或至少添加一个自定义引导节点地址。"
+            let msg = "请开启内置公共节点，或至少添加一个自定义中继节点地址。"
             directP2PFeedback = msg
             directP2PFeedbackIsError = true
             return msg
@@ -2428,9 +2657,9 @@ public final class MobileAppViewModel: ObservableObject {
             hydrateDirectP2PCachedDevicesForDisplay()
             rebuildUnifiedDevices()
 
-            directP2PFeedback = "高级 P2P 参数已通过强度校验并生效。"
+            directP2PFeedback = "高级设置已保存并生效。"
             directP2PFeedbackIsError = false
-            showBanner("已保存免服务器 P2P 高级参数。", tone: .ready)
+            showBanner("已保存 P2P 高级设置。", tone: .ready)
 
             await startEasyTier(silent: true, forceRestart: true)
             await discoverDirectP2PPeers(silent: true)
@@ -2536,11 +2765,11 @@ public final class MobileAppViewModel: ObservableObject {
 
     public func copyActiveDirectP2PInviteUri() {
         guard let uri = activeDirectP2PInviteUri, !uri.isEmpty else {
-            showBanner("尚未生成免服务器 P2P 组网口令。", tone: .warning)
+            showBanner("尚未生成 P2P 组网口令。", tone: .warning)
             return
         }
         copyToPasteboard(uri)
-        showBanner("已复制组网口令（仅限本人设备使用，切勿发给他人）。", tone: .ready)
+        showBanner("已复制完整组网口令，请仅限本人设备使用。", tone: .ready)
     }
 
     public func refreshDirectP2PNow() async {
@@ -2819,7 +3048,7 @@ public final class MobileAppViewModel: ObservableObject {
             ) else {
                 if !silent {
                     let msg = activeNetworkMode == .directP2P
-                        ? "请先创建或导入免服务器 P2P 组网口令。"
+                        ? "请先创建或导入 P2P 组网口令。"
                         : "请先登录同步账号或展开填写手动组网参数。"
                     showBanner(msg, tone: .warning)
                 }
@@ -2843,7 +3072,7 @@ public final class MobileAppViewModel: ObservableObject {
             }
             easyTierRunning = true
             easyTierDetailMessage = activeNetworkMode == .directP2P
-                ? "免服务器 P2P no-tun 运行中（DHCP 自动分配 IP）"
+                ? "P2P 直连组网运行中（自动分配虚拟 IP）"
                 : "EasyTier no-tun 隧道运行中（无需 VPN 权限）"
             try? await Task.sleep(nanoseconds: 350_000_000)
             await refreshEasyTierStatus()
@@ -3073,7 +3302,7 @@ public final class MobileAppViewModel: ObservableObject {
 
         guard let noTunCfg = candidateNoTunCfg else {
             let msg = activeNetworkMode == .directP2P
-                ? "尚未配置免服务器 P2P 组网口令，请先在「网络与账号」页创建或导入口令。"
+                ? "尚未配置 P2P 组网口令，请先在「网络与账号」页创建或导入口令。"
                 : "尚未配置 EasyTier 组网参数，请先登录同步账号或手动填写组网信息。"
             return (false, msg)
         }
@@ -3699,7 +3928,7 @@ public final class MobileAppViewModel: ObservableObject {
         let authKey = (dev.isDirectP2P ? activeDirectP2PAgentAuthKey : activeAgentAuthKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !authKey.isEmpty else {
-            showBanner("轻控制台需要启用免服务器 P2P 组网或登录云同步账号以获取节点 HMAC 认证密钥。", tone: .warning)
+            showBanner("使用轻控制台需要先启用 P2P 直连组网或登录账号同步。", tone: .warning)
             return
         }
 
@@ -3815,7 +4044,7 @@ public final class MobileAppViewModel: ObservableObject {
         let resolvedAuthKey = (dev.isDirectP2P ? activeDirectP2PAgentAuthKey : activeAgentAuthKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !resolvedAuthKey.isEmpty else {
-            return (false, false, "请先启用免服务器 P2P 组网或登录云同步账号以获取节点 HMAC 认证密钥。")
+            return (false, false, "请先启用 P2P 直连组网或登录账号同步。")
         }
         let authKey = resolvedAuthKey
 

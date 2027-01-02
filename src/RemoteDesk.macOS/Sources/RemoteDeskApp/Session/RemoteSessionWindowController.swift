@@ -431,7 +431,7 @@ public final class RemoteSessionController: ObservableObject {
 
             if serverInfo.pairStatus != 1 {
                 if let pCtx = peerContext, let pClient = peerClient {
-                    setConnecting("正在自动完成 \(device.name) 安全配对…", detail: "同账号零 PIN 静默授权中")
+                    setConnecting("正在自动完成 \(device.name) 配对…", detail: "正在通过已授权通道自动配对")
                     let orchestrator = AutoPairOrchestrator(peerClient: pClient)
                     let hostName = HostNetworkInfoProvider.getLocalNetworkInfo().hostName
                     let pairRes = await orchestrator.nativeAutoPair(

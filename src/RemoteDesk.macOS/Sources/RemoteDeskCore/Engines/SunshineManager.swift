@@ -652,7 +652,7 @@ public enum SunshineManager {
                         ok = false
                     }
                     if ok {
-                        return SunshinePinSubmitResult(success: true, isUnauthorized: false, isUnreachable: false, message: "Sunshine 已静默完成配对。")
+                        return SunshinePinSubmitResult(success: true, isUnauthorized: false, isUnreachable: false, message: "Sunshine 已自动完成配对。")
                     }
                     let msg = (apiErr?.isEmpty == false)
                         ? "Sunshine 配对未通过：\(apiErr!)"
@@ -660,7 +660,7 @@ public enum SunshineManager {
                     return SunshinePinSubmitResult(success: false, isUnauthorized: false, isUnreachable: false, message: msg)
                 }
 
-                return SunshinePinSubmitResult(success: true, isUnauthorized: false, isUnreachable: false, message: "Sunshine 已静默完成配对。")
+                return SunshinePinSubmitResult(success: true, isUnauthorized: false, isUnreachable: false, message: "Sunshine 已自动完成配对。")
             } catch {
                 return SunshinePinSubmitResult(success: false, isUnauthorized: false, isUnreachable: true, message: "无法连接本地 Sunshine API：\(error.localizedDescription)")
             }

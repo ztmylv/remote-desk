@@ -661,6 +661,263 @@ internal static class DirectP2PChecks
             Equal(rawSecret, switchedBack.DirectP2P?.TryUnprotectNetworkSecret());
             Equal("alice", switchedBack.Account?.Username);
         }),
+
+        ("DirectP2PInviteUri supports backward-compatible TargetHost (h), masked invite detection, and clean labels", () =>
+        {
+            Equal("P2P 直连组网", NetworkMode.DirectP2P.GetDisplayLabel());
+            Equal("账号同步", NetworkMode.CloudSync.GetDisplayLabel());
+
+            // 1. Full TargetHost round-trip & exact wire JSON schema ("h": {"k","n","v","l"}).
+            var target = new DirectP2PInviteTargetHost(
+                DeviceKey: "  dev-win-01  ",
+                HostName: "  Studio-PC  ",
+                VirtualIpv4: "10.126.126.2/24",
+                LanIpv4: "192.168.1.88");
+            var cfg = DirectP2PConfig.CreateProtected(
+                networkName: "rdp2p-9f3a7c1e4b820d6a",
+                plaintextNetworkSecret: "K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8",
+                label: "工作室");
+
+            var uriWithHost = DirectP2PInviteUri.Format(cfg, "K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8", includeCustomPeers: false, targetHost: target);
+            var wireJson = Encoding.UTF8.GetString(Base64UrlDecodeUtf8(uriWithHost[DirectP2PInviteUri.UriPrefix.Length..]));
+            using (var doc = JsonDocument.Parse(wireJson))
+            {
+                Equal(true, doc.RootElement.TryGetProperty("h", out var hElem));
+                Equal("dev-win-01", hElem.GetProperty("k").GetString());
+                Equal("Studio-PC", hElem.GetProperty("n").GetString());
+                Equal("10.126.126.2", hElem.GetProperty("v").GetString());
+                Equal("192.168.1.88", hElem.GetProperty("l").GetString());
+            }
+
+            var parsedWithHost = DirectP2PInviteUri.Parse(uriWithHost);
+            Equal(true, parsedWithHost.TargetHost is not null);
+            Equal("dev-win-01", parsedWithHost.TargetHost!.DeviceKey);
+            Equal("Studio-PC", parsedWithHost.TargetHost.HostName);
+            Equal("10.126.126.2", parsedWithHost.TargetHost.VirtualIpv4);
+            Equal("192.168.1.88", parsedWithHost.TargetHost.LanIpv4);
+            Equal("Studio-PC", parsedWithHost.TargetHost.DisplayTitle);
+
+            // 2. Partial TargetHost omits null fields on the wire.
+            var partialTarget = new DirectP2PInviteTargetHost(HostName: "Laptop-A", VirtualIpv4: "10.126.126.9");
+            var partialUri = DirectP2PInviteUri.Format(parsedWithHost, partialTarget);
+            var partialJson = Encoding.UTF8.GetString(Base64UrlDecodeUtf8(partialUri[DirectP2PInviteUri.UriPrefix.Length..]));
+            using (var doc = JsonDocument.Parse(partialJson))
+            {
+                Equal(true, doc.RootElement.TryGetProperty("h", out var hElem));
+                Equal(false, hElem.TryGetProperty("k", out _));
+                Equal("Laptop-A", hElem.GetProperty("n").GetString());
+                Equal("10.126.126.9", hElem.GetProperty("v").GetString());
+                Equal(false, hElem.TryGetProperty("l", out _));
+            }
+
+            // 3. Empty TargetHost omits "h" completely; legacy payload without "h" parses with TargetHost == null.
+            var emptyTargetUri = DirectP2PInviteUri.Format(parsedWithHost, new DirectP2PInviteTargetHost("  ", "", "127.0.0.1", "not-an-ip"));
+            var emptyTargetJson = Encoding.UTF8.GetString(Base64UrlDecodeUtf8(emptyTargetUri[DirectP2PInviteUri.UriPrefix.Length..]));
+            using (var doc = JsonDocument.Parse(emptyTargetJson))
+            {
+                Equal(false, doc.RootElement.TryGetProperty("h", out _));
+            }
+
+            var legacyUri = DirectP2PInviteUri.UriPrefix +
+                Base64UrlEncodeUtf8("""{"v":1,"n":"rdp2p-9f3a7c1e4b820d6a","s":"K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8","l":"旧版本"}""");
+            var legacyParsed = DirectP2PInviteUri.Parse(legacyUri);
+            Equal<DirectP2PInviteTargetHost?>(null, legacyParsed.TargetHost);
+            Equal("旧版本", legacyParsed.Label);
+
+            // 4. Masked invite detection triggers exact friendly message before Base64Url decode.
+            string[] maskedSamples =
+            [
+                DirectP2PInviteUri.MaskForDisplay(uriWithHost),
+                "remotedesk://p2p/v1/eyJ2Ij••••••••N30",
+                "remotedesk://p2p/v1/eyJ2Ij…N30",
+                "remotedesk://p2p/v1/eyJ2Ij***N30",
+                "••••••••",
+                "prefix...***suffix",
+            ];
+            foreach (var sample in maskedSamples)
+            {
+                Equal(true, DirectP2PInviteUri.ContainsMaskedPlaceholder(sample));
+                Equal(false, DirectP2PInviteUri.TryParse(sample, out var failedPayload, out var err));
+                Equal<DirectP2PInvitePayload?>(null, failedPayload);
+                Equal(DirectP2PInviteUri.MaskedInviteErrorMessage, err);
+            }
+
+            // Non-masked invalid Base64Url returns clean wording without "Base64Url".
+            Equal(false, DirectP2PInviteUri.TryParse("remotedesk://p2p/v1/not+valid/base64=", out _, out var corruptErr));
+            Equal(false, corruptErr!.Contains("Base64Url", StringComparison.OrdinalIgnoreCase));
+        }),
+
+        ("DirectP2PPeerDiscovery matches TargetHost by DeviceKey -> VirtualIpv4 -> LanIpv4 -> HostName priority", () =>
+        {
+            DirectP2PDiscoveredDevice MakeDev(string key, string display, string host, string vip, string? lan, bool online) =>
+                new(
+                    DeviceKey: key,
+                    DisplayName: display,
+                    Hostname: host,
+                    VirtualIpv4: vip,
+                    IsOnline: online,
+                    IsPublicRelay: false,
+                    ConnectionType: EasyTierManager.ConnectionTypeP2P,
+                    LatencyMs: online ? 12 : null,
+                    Protocol: "udp",
+                    SunshineReady: online,
+                    SunshinePort: 47989,
+                    AgentPort: 47999,
+                    SecurityPinRequired: false,
+                    IsBeingControlled: false,
+                    IsControllingOther: false,
+                    ControlledByName: null,
+                    SupportsLiteConsole: true,
+                    LiteConsoleFilesEnabled: null,
+                    LiteConsoleProcessesEnabled: null,
+                    LiteConsoleTerminalEnabled: null,
+                    LiveThumbnailEnabled: null,
+                    ConsolePinRequired: null,
+                    AgentVersion: "2.5.0",
+                    HardwareSummary: null,
+                    LastSeenUtc: 1_760_000_500,
+                    LanIpv4: lan);
+
+            var devA = MakeDev("key-a", "主力机", "HOST-A", "10.126.126.2", "192.168.1.2", online: false);
+            var devB = MakeDev("key-b", "办公机", "HOST-B", "10.126.126.3", "192.168.1.3", online: true);
+            var devC = MakeDev("key-c", "书房机", "HOST-C", "10.126.126.4", "192.168.1.4", online: true);
+            var devD = MakeDev("key-d", "便携本", "HOST-D", "10.126.126.5", "192.168.1.5", online: true);
+            var devDOffline = MakeDev("key-d-old", "便携本旧", "HOST-D", "10.126.126.6", "192.168.1.6", online: false);
+
+            var devices = new[] { devDOffline, devD, devC, devB, devA };
+
+            // 1. DeviceKey wins over VirtualIpv4 / LanIpv4 / HostName (even if offline).
+            var match1 = DirectP2PPeerDiscovery.FindMatchingTargetHost(
+                devices,
+                new DirectP2PInviteTargetHost("KEY-A", "HOST-D", "10.126.126.3", "192.168.1.4"));
+            Equal("key-a", match1?.DeviceKey);
+
+            // 2. VirtualIpv4 wins over LanIpv4 / HostName.
+            var match2 = DirectP2PPeerDiscovery.FindMatchingTargetHost(
+                devices,
+                new DirectP2PInviteTargetHost("key-missing", "HOST-D", "10.126.126.3/24", "192.168.1.4"));
+            Equal("key-b", match2?.DeviceKey);
+
+            // 3. LanIpv4 wins over HostName.
+            var match3 = DirectP2PPeerDiscovery.FindMatchingTargetHost(
+                devices,
+                new DirectP2PInviteTargetHost("key-missing", "HOST-D", "10.126.126.99", "192.168.1.4"));
+            Equal("key-c", match3?.DeviceKey);
+
+            // 4. HostName matches and prefers online device on tie.
+            var match4 = DirectP2PPeerDiscovery.FindMatchingTargetHost(
+                devices,
+                new DirectP2PInviteTargetHost("key-missing", "host-d", "10.126.126.99", "192.168.1.99"));
+            Equal("key-d", match4?.DeviceKey);
+
+            // 5. SyncedDeviceInfo overload obeys the same priority.
+            var syncedList = devices.Select(d => d.ToSyncedDeviceInfo()).ToArray();
+            var syncedMatch = DirectP2PPeerDiscovery.FindMatchingTargetHost(
+                syncedList,
+                new DirectP2PInviteTargetHost(LanIpv4: "192.168.1.4", HostName: "HOST-D"));
+            Equal("key-c", syncedMatch?.DeviceKey);
+
+            // 6. No match returns null.
+            Equal<DirectP2PDiscoveredDevice?>(
+                null,
+                DirectP2PPeerDiscovery.FindMatchingTargetHost(devices, new DirectP2PInviteTargetHost(DeviceKey: "nope", HostName: "UNKNOWN")));
+        }),
+
+        ("DirectP2PQrHelper encodes and decodes QR codes across BGRA32, RGBA32, padded stride, alpha transparency, inverted, and embedded screenshots", () =>
+        {
+            var payload = DirectP2PInviteUri.Generate(
+                label: "测试节点",
+                peerUrls: ["tcp://public.easytier.cn:11010"],
+                targetHost: new DirectP2PInviteTargetHost(
+                    DeviceKey: "dev-qr-test-01",
+                    HostName: "DESKTOP-QR",
+                    VirtualIpv4: "10.126.126.18",
+                    LanIpv4: "192.168.31.18"));
+            var uri = DirectP2PInviteUri.Format(payload);
+
+            // 1. Matrix generation has quiet zone border.
+            var matrix = DirectP2PQrHelper.GenerateQrMatrix(uri, quietZone: 2);
+            Equal(matrix.GetLength(0), matrix.GetLength(1));
+            Equal(true, matrix.GetLength(0) >= 25);
+            Equal(false, matrix[0, 0]);
+            Equal(false, matrix[0, matrix.GetLength(1) - 1]);
+
+            // 2. BGRA32 render -> decode round-trip.
+            var bgra = DirectP2PQrHelper.RenderQrBgra32(uri, targetPixelSize: 280, quietZone: 2);
+            Equal(bgra.Width * 4, bgra.Stride);
+            Equal(bgra.Height * bgra.Stride, bgra.Pixels.Length);
+            var decodedBgra = DirectP2PQrHelper.DecodeQrFromBgra32(bgra.Pixels, bgra.Width, bgra.Height);
+            Equal(uri, decodedBgra);
+            var roundTripped = DirectP2PInviteUri.Parse(decodedBgra!);
+            Equal("dev-qr-test-01", roundTripped.TargetHost?.DeviceKey);
+            Equal("DESKTOP-QR", roundTripped.TargetHost?.HostName);
+
+            // 3. RGBA32 render -> decode round-trip.
+            var rgba = DirectP2PQrHelper.RenderQrRgba32(uri, targetPixelSize: 260, quietZone: 2);
+            var decodedRgba = DirectP2PQrHelper.DecodeQrFromRgba32(rgba.Pixels, rgba.Width, rgba.Height);
+            Equal(uri, decodedRgba);
+
+            // 4. Padded row stride decodes cleanly.
+            var paddedStride = bgra.Stride + 12;
+            var paddedBytes = new byte[bgra.Height * paddedStride];
+            for (var y = 0; y < bgra.Height; y++)
+            {
+                Buffer.BlockCopy(bgra.Pixels, y * bgra.Stride, paddedBytes, y * paddedStride, bgra.Stride);
+            }
+            Equal(uri, DirectP2PQrHelper.DecodeQrFromBgra32(paddedBytes, bgra.Width, bgra.Height, paddedStride));
+
+            // 5. Transparent-background RGBA QR (light pixels have alpha=0, RGB=0) decodes cleanly via white compositing.
+            var transparentRgba = (byte[])rgba.Pixels.Clone();
+            for (var i = 0; i < transparentRgba.Length; i += 4)
+            {
+                if (transparentRgba[i] > 200) // light pixel
+                {
+                    transparentRgba[i] = 0;
+                    transparentRgba[i + 1] = 0;
+                    transparentRgba[i + 2] = 0;
+                    transparentRgba[i + 3] = 0;
+                }
+            }
+            Equal(uri, DirectP2PQrHelper.DecodeQrFromRgba32(transparentRgba, rgba.Width, rgba.Height));
+
+            // 6. Inverted (white-on-dark) QR decodes cleanly.
+            var invertedBgra = DirectP2PQrHelper.RenderQrBgra32(
+                uri,
+                targetPixelSize: 260,
+                quietZone: 2,
+                darkR: 255, darkG: 255, darkB: 255,
+                lightR: 18, lightG: 24, lightB: 38);
+            Equal(uri, DirectP2PQrHelper.DecodeQrFromBgra32(invertedBgra.Pixels, invertedBgra.Width, invertedBgra.Height));
+
+            // 7. QR embedded in a larger simulated screenshot canvas decodes cleanly.
+            const int canvasW = 640;
+            const int canvasH = 480;
+            var canvas = new byte[canvasW * canvasH * 4];
+            for (var i = 0; i < canvas.Length; i += 4)
+            {
+                canvas[i] = 240;
+                canvas[i + 1] = 242;
+                canvas[i + 2] = 245;
+                canvas[i + 3] = 255;
+            }
+            const int offsetX = 180;
+            const int offsetY = 90;
+            for (var y = 0; y < bgra.Height; y++)
+            {
+                Buffer.BlockCopy(
+                    bgra.Pixels,
+                    y * bgra.Stride,
+                    canvas,
+                    ((offsetY + y) * canvasW + offsetX) * 4,
+                    bgra.Stride);
+            }
+            Equal(uri, DirectP2PQrHelper.DecodeQrFromBgra32(canvas, canvasW, canvasH));
+
+            // 8. Blank image and invalid args return null without throwing.
+            Equal<string?>(null, DirectP2PQrHelper.DecodeQrFromBgra32(new byte[64 * 64 * 4], 64, 64));
+            Equal<string?>(null, DirectP2PQrHelper.DecodeQrFromRgba32([], 0, 0));
+            Equal<string?>(null, DirectP2PQrHelper.DecodeQrFromBgra32(new byte[10], 10, 10));
+        }),
     ];
 
     private static string ReferenceHkdfSha256Hex(string networkName, string networkSecret)
@@ -686,6 +943,17 @@ internal static class DirectP2PChecks
             .Replace('+', '-')
             .Replace('/', '_')
             .TrimEnd('=');
+
+    private static byte[] Base64UrlDecodeUtf8(string encoded)
+    {
+        var padded = encoded.Replace('-', '+').Replace('_', '/');
+        var remainder = padded.Length % 4;
+        if (remainder == 2)
+            padded += "==";
+        else if (remainder == 3)
+            padded += "=";
+        return Convert.FromBase64String(padded);
+    }
 
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {

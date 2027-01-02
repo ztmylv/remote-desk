@@ -13,11 +13,11 @@ public enum NetworkMode: String, Codable, CaseIterable, Equatable, Sendable {
     public var displayLabel: String {
         switch self {
         case .directP2P:
-            return "免服务器 P2P 组网"
+            return "P2P 直连组网"
         case .manual:
             return "手动 / 局域网模式"
         case .cloudSync:
-            return "自建云同步账号"
+            return "账号同步"
         }
     }
 
@@ -364,6 +364,239 @@ public enum DirectP2PKeyDeriver {
     }
 }
 
+// MARK: - Direct P2P Invite Target Host
+
+public struct DirectP2PInviteTargetHost: Codable, Equatable, Sendable {
+    public enum MatchPriority: Int, Comparable, Sendable {
+        case deviceKey = 0
+        case virtualIpv4 = 1
+        case lanIpv4 = 2
+        case hostName = 3
+
+        public static func < (lhs: MatchPriority, rhs: MatchPriority) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    public let deviceKey: String?
+    public let hostName: String?
+    public let virtualIpv4: String?
+    public let lanIpv4: String?
+
+    enum CodingKeys: String, CodingKey {
+        case deviceKey = "k"
+        case hostName = "n"
+        case virtualIpv4 = "v"
+        case lanIpv4 = "l"
+    }
+
+    public init(
+        deviceKey: String? = nil,
+        hostName: String? = nil,
+        virtualIpv4: String? = nil,
+        lanIpv4: String? = nil
+    ) {
+        self.deviceKey = Self.normalizeText(deviceKey, maxLength: 128)
+        self.hostName = Self.normalizeText(hostName, maxLength: 64)
+        self.virtualIpv4 = Self.normalizeIpv4(virtualIpv4)
+        self.lanIpv4 = Self.normalizeIpv4(lanIpv4)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawKey = try c.decodeIfPresent(String.self, forKey: .deviceKey)
+        let rawHost = try c.decodeIfPresent(String.self, forKey: .hostName)
+        let rawVirtualIp = try c.decodeIfPresent(String.self, forKey: .virtualIpv4)
+        let rawLanIp = try c.decodeIfPresent(String.self, forKey: .lanIpv4)
+        self.init(
+            deviceKey: rawKey,
+            hostName: rawHost,
+            virtualIpv4: rawVirtualIp,
+            lanIpv4: rawLanIp
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(deviceKey, forKey: .deviceKey)
+        try c.encodeIfPresent(hostName, forKey: .hostName)
+        try c.encodeIfPresent(virtualIpv4, forKey: .virtualIpv4)
+        try c.encodeIfPresent(lanIpv4, forKey: .lanIpv4)
+    }
+
+    public var isEmpty: Bool {
+        deviceKey == nil && hostName == nil && virtualIpv4 == nil && lanIpv4 == nil
+    }
+
+    public var normalizedOrNil: DirectP2PInviteTargetHost? {
+        isEmpty ? nil : self
+    }
+
+    public var displayName: String {
+        hostName ?? virtualIpv4 ?? lanIpv4 ?? deviceKey ?? "目标设备"
+    }
+
+    /// Evaluates match priority in strict order:
+    /// `deviceKey` -> `virtualIpv4` -> `lanIpv4` -> `hostName`.
+    public func matchPriority(
+        deviceKey candidateDeviceKey: String?,
+        virtualIpv4 candidateVirtualIpv4: String? = nil,
+        lanIpv4 candidateLanIpv4: String? = nil,
+        hostName candidateHostName: String? = nil,
+        displayName candidateDisplayName: String? = nil
+    ) -> MatchPriority? {
+        if let expectedKey = self.deviceKey,
+           let candidateKey = Self.normalizeText(candidateDeviceKey, maxLength: 128),
+           expectedKey.caseInsensitiveCompare(candidateKey) == .orderedSame {
+            return .deviceKey
+        }
+
+        if let expectedVirtualIp = self.virtualIpv4,
+           let candidateIp = Self.normalizeIpv4(candidateVirtualIpv4),
+           expectedVirtualIp.caseInsensitiveCompare(candidateIp) == .orderedSame {
+            return .virtualIpv4
+        }
+
+        if let expectedLanIp = self.lanIpv4 {
+            if let candidateLan = Self.normalizeIpv4(candidateLanIpv4),
+               expectedLanIp.caseInsensitiveCompare(candidateLan) == .orderedSame {
+                return .lanIpv4
+            }
+            if let candidateVirtual = Self.normalizeIpv4(candidateVirtualIpv4),
+               expectedLanIp.caseInsensitiveCompare(candidateVirtual) == .orderedSame {
+                return .lanIpv4
+            }
+        }
+
+        if let expectedHost = self.hostName {
+            if let candidateHost = Self.normalizeText(candidateHostName, maxLength: 64),
+               expectedHost.caseInsensitiveCompare(candidateHost) == .orderedSame {
+                return .hostName
+            }
+            if let candidateName = Self.normalizeText(candidateDisplayName, maxLength: 64),
+               expectedHost.caseInsensitiveCompare(candidateName) == .orderedSame {
+                return .hostName
+            }
+        }
+
+        return nil
+    }
+
+    public func matches(
+        deviceKey candidateDeviceKey: String?,
+        virtualIpv4 candidateVirtualIpv4: String? = nil,
+        lanIpv4 candidateLanIpv4: String? = nil,
+        hostName candidateHostName: String? = nil,
+        displayName candidateDisplayName: String? = nil
+    ) -> Bool {
+        matchPriority(
+            deviceKey: candidateDeviceKey,
+            virtualIpv4: candidateVirtualIpv4,
+            lanIpv4: candidateLanIpv4,
+            hostName: candidateHostName,
+            displayName: candidateDisplayName
+        ) != nil
+    }
+
+    /// Finds the best matching candidate by priority (`deviceKey` -> `virtualIpv4` -> `lanIpv4` -> `hostName`).
+    public func findBestMatch<T>(
+        in candidates: [T],
+        deviceKey: (T) -> String?,
+        virtualIpv4: (T) -> String?,
+        lanIpv4: (T) -> String?,
+        hostName: (T) -> String?,
+        displayName: ((T) -> String?)? = nil
+    ) -> T? {
+        guard !isEmpty else { return nil }
+        var bestCandidate: T?
+        var bestPriority: MatchPriority?
+
+        for candidate in candidates {
+            guard let priority = matchPriority(
+                deviceKey: deviceKey(candidate),
+                virtualIpv4: virtualIpv4(candidate),
+                lanIpv4: lanIpv4(candidate),
+                hostName: hostName(candidate),
+                displayName: displayName?(candidate)
+            ) else {
+                continue
+            }
+            if bestPriority == nil || priority < bestPriority! {
+                bestPriority = priority
+                bestCandidate = candidate
+                if priority == .deviceKey {
+                    break
+                }
+            }
+        }
+        return bestCandidate
+    }
+
+    public func findBestMatch(in devices: [DirectP2PDiscoveredDevice]) -> DirectP2PDiscoveredDevice? {
+        guard !isEmpty else { return nil }
+        var bestDevice: DirectP2PDiscoveredDevice?
+        var bestPriority: MatchPriority?
+
+        for device in devices {
+            guard let priority = matchPriority(
+                deviceKey: device.deviceKey,
+                virtualIpv4: device.virtualIpv4,
+                lanIpv4: nil,
+                hostName: device.hostname,
+                displayName: device.displayName
+            ) else {
+                continue
+            }
+            let isBetter: Bool
+            if let currentBest = bestDevice, let currentPriority = bestPriority {
+                if priority != currentPriority {
+                    isBetter = priority < currentPriority
+                } else {
+                    isBetter = device.isOnline && !currentBest.isOnline
+                }
+            } else {
+                isBetter = true
+            }
+            if isBetter {
+                bestPriority = priority
+                bestDevice = device
+                if priority == .deviceKey && device.isOnline {
+                    break
+                }
+            }
+        }
+        return bestDevice
+    }
+
+    private static func normalizeText(_ value: String?, maxLength: Int) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !DeviceProfile.containsControlCharacter(trimmed) else {
+            return nil
+        }
+        if trimmed.count > maxLength {
+            return String(trimmed.prefix(maxLength))
+        }
+        return trimmed
+    }
+
+    private static func normalizeIpv4(_ value: String?) -> String? {
+        guard let value else { return nil }
+        var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let slash = trimmed.firstIndex(of: "/") {
+            trimmed = String(trimmed[..<slash]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard DeviceProfile.isValidIPv4(trimmed) else { return nil }
+        let octets = trimmed.split(separator: ".").compactMap { UInt8($0) }
+        guard octets.count == 4 else { return nil }
+        if octets[0] == 127 || octets == [0, 0, 0, 0] {
+            return nil
+        }
+        return "\(octets[0]).\(octets[1]).\(octets[2]).\(octets[3])"
+    }
+}
+
 // MARK: - Direct P2P Invite URI
 
 public struct DirectP2PInvitePayload: Equatable, Sendable {
@@ -372,19 +605,22 @@ public struct DirectP2PInvitePayload: Equatable, Sendable {
     public let networkSecret: String
     public let peerUrls: [String]
     public let label: String?
+    public let targetHost: DirectP2PInviteTargetHost?
 
     public init(
         version: Int = DirectP2PInviteUri.currentVersion,
         networkName: String,
         networkSecret: String,
         peerUrls: [String] = [],
-        label: String? = nil
+        label: String? = nil,
+        targetHost: DirectP2PInviteTargetHost? = nil
     ) {
         self.version = version
         self.networkName = networkName
         self.networkSecret = networkSecret
         self.peerUrls = peerUrls
         self.label = label
+        self.targetHost = targetHost?.normalizedOrNil
     }
 }
 
@@ -396,6 +632,7 @@ public enum DirectP2PInviteUri {
     public static let maxLabelLength = 32
     public static let generatedNameRandomBytes = 8
     public static let generatedSecretLength = 32
+    public static let maskedInviteErrorMessage = "你粘贴的是隐藏后的口令，请点「复制口令」按钮获取完整内容。"
 
     private static let maxUriLength = 4096
     private static let minDistinctCharacters = 4
@@ -438,6 +675,7 @@ public enum DirectP2PInviteUri {
         let networkSecret: String?
         let peerUrls: [String]?
         let label: String?
+        let targetHost: DirectP2PInviteTargetHost?
 
         enum CodingKeys: String, CodingKey {
             case version = "v"
@@ -445,6 +683,17 @@ public enum DirectP2PInviteUri {
             case networkSecret = "s"
             case peerUrls = "p"
             case label = "l"
+            case targetHost = "h"
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(version, forKey: .version)
+            try c.encodeIfPresent(networkName, forKey: .networkName)
+            try c.encodeIfPresent(networkSecret, forKey: .networkSecret)
+            try c.encodeIfPresent(peerUrls, forKey: .peerUrls)
+            try c.encodeIfPresent(label, forKey: .label)
+            try c.encodeIfPresent(targetHost?.normalizedOrNil, forKey: .targetHost)
         }
     }
 
@@ -480,7 +729,8 @@ public enum DirectP2PInviteUri {
 
     public static func generate(
         label: String? = nil,
-        peerUrls: [String]? = nil
+        peerUrls: [String]? = nil,
+        targetHost: DirectP2PInviteTargetHost? = nil
     ) throws -> DirectP2PInvitePayload {
         let normalizedLabel = try normalizeLabel(label)
         let normalizedPeers = try validateAndDeduplicatePeerUrls(peerUrls)
@@ -489,7 +739,8 @@ public enum DirectP2PInviteUri {
             networkName: generateNetworkName(),
             networkSecret: generateNetworkSecret(),
             peerUrls: normalizedPeers,
-            label: normalizedLabel
+            label: normalizedLabel,
+            targetHost: targetHost?.normalizedOrNil
         )
     }
 
@@ -501,13 +752,15 @@ public enum DirectP2PInviteUri {
         try validateStrength(networkName: payload.networkName, networkSecret: payload.networkSecret)
         let normalizedLabel = try normalizeLabel(payload.label)
         let normalizedPeers = try validateAndDeduplicatePeerUrls(payload.peerUrls)
+        let normalizedTargetHost = payload.targetHost?.normalizedOrNil
 
         let wire = WireInviteDto(
             version: currentVersion,
             networkName: payload.networkName,
             networkSecret: payload.networkSecret,
             peerUrls: normalizedPeers.isEmpty ? nil : normalizedPeers,
-            label: normalizedLabel
+            label: normalizedLabel,
+            targetHost: normalizedTargetHost
         )
 
         let encoder = JSONEncoder()
@@ -520,16 +773,22 @@ public enum DirectP2PInviteUri {
     public static func format(
         config: DirectP2PConfig,
         plaintextNetworkSecret: String,
-        includeCustomPeers: Bool = true
+        includeCustomPeers: Bool = true,
+        targetHost: DirectP2PInviteTargetHost? = nil
     ) throws -> String {
         let payload = DirectP2PInvitePayload(
             version: currentVersion,
             networkName: config.networkName,
             networkSecret: plaintextNetworkSecret,
             peerUrls: includeCustomPeers ? (config.peerUrls ?? []) : [],
-            label: config.label
+            label: config.label,
+            targetHost: targetHost?.normalizedOrNil
         )
         return try format(payload)
+    }
+
+    public static func containsMaskedPlaceholder(_ value: String) -> Bool {
+        value.contains("\u{2022}") || value.contains("\u{2026}") || value.contains("***")
     }
 
     public static func parse(_ uri: String) throws -> DirectP2PInvitePayload {
@@ -550,6 +809,10 @@ public enum DirectP2PInviteUri {
             return (nil, "组网口令过长，请确认粘贴内容完整且无多余文本。")
         }
 
+        if containsMaskedPlaceholder(trimmed) {
+            return (nil, maskedInviteErrorMessage)
+        }
+
         if DeviceProfile.containsControlCharacter(trimmed) || trimmed.contains(where: { $0.isWhitespace }) {
             return (nil, "组网口令不能包含空白或控制字符。")
         }
@@ -564,14 +827,14 @@ public enum DirectP2PInviteUri {
         }
 
         guard let jsonData = base64UrlDecode(encodedPart) else {
-            return (nil, "组网口令编码损坏（无效的 Base64Url 数据）。")
+            return (nil, "组网口令不完整或已被修改，请重新复制。")
         }
 
         let wire: WireInviteDto
         do {
             wire = try JSONDecoder().decode(WireInviteDto.self, from: jsonData)
         } catch {
-            return (nil, "组网口令载荷不是有效的 JSON 格式。")
+            return (nil, "组网口令内容损坏，请重新复制。")
         }
 
         guard let version = wire.version, version == currentVersion else {
@@ -598,7 +861,7 @@ public enum DirectP2PInviteUri {
         do {
             normalizedPeers = try validateAndDeduplicatePeerUrls(wire.peerUrls)
         } catch {
-            return (nil, "组网口令中的引导节点地址无效：\(error.localizedDescription)")
+            return (nil, "组网口令中的节点地址无效：\(error.localizedDescription)")
         }
 
         let payload = DirectP2PInvitePayload(
@@ -606,7 +869,8 @@ public enum DirectP2PInviteUri {
             networkName: networkName,
             networkSecret: networkSecret,
             peerUrls: normalizedPeers,
-            label: normalizedLabel
+            label: normalizedLabel,
+            targetHost: wire.targetHost?.normalizedOrNil
         )
         return (payload, nil)
     }
@@ -637,15 +901,15 @@ public enum DirectP2PInviteUri {
         }
 
         if name.count < minNetworkNameLength {
-            return (false, "免服务器公共节点模式下，组网名称至少需要 \(minNetworkNameLength) 个字符以防止撞车。")
+            return (false, "组网名称至少需要 \(minNetworkNameLength) 个字符。")
         }
 
         if isWeakNetworkName(name) {
-            return (false, "组网名称过于简单或为常见弱名称，请使用随机生成或更复杂的名称以防止公共节点蹭网。")
+            return (false, "组网名称过于简单，请使用随机生成或更复杂的名称。")
         }
 
         if secret.count < minNetworkSecretLength {
-            return (false, "免服务器公共节点模式下，组网密钥至少需要 \(minNetworkSecretLength) 个字符。")
+            return (false, "组网密钥至少需要 \(minNetworkSecretLength) 个字符。")
         }
 
         if countCharacterClasses(secret) < 2 {

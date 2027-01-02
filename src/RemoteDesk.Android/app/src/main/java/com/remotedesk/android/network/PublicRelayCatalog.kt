@@ -240,7 +240,7 @@ object PublicRelayCatalog {
 
                     val parsed = parseRemoteCatalogJson(text)
                     if (parsed.isEmpty()) {
-                        lastError = "远程节点清单未包含有效的公共引导节点。"
+                        lastError = "远程节点清单未包含有效的公共节点。"
                         return@use
                     }
 

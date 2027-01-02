@@ -101,7 +101,7 @@ public partial class UpdatePromptWindow : Window
 
         PreviouslyIgnoredBadge.IsVisible = _options.WasPreviouslyIgnored;
         ReleaseSubtitleText.Text = string.IsNullOrWhiteSpace(release.ReleaseName)
-            ? "点击「立即更新」后才开始下载并校验安装包，不会在后台静默下载。"
+            ? "点击「立即更新」后才开始下载并校验安装包，不会在后台自动下载。"
             : release.ReleaseName;
 
         var dateText = UpdatePromptPolicy.FormatPublishedDate(release.PublishedAtUtc);

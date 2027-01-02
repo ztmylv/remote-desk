@@ -11,7 +11,7 @@ fun resolveAppVersionName(): String {
     val raw = when {
         !propVer.isNullOrEmpty() -> propVer
         !envVer.isNullOrEmpty() -> envVer
-        else -> "2.5.0"
+        else -> "2.5.1"
     }
     return raw.removePrefix("v")
 }

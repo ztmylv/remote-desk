@@ -9,7 +9,7 @@
 
 <p align="center"><a href="https://github.com/ztmylv/remote-desk/releases/latest">下载最新版本</a> · <a href="README.en.md">English</a> · <a href="https://github.com/ztmylv/remote-desk">GitHub</a></p>
 
-<p align="center"><img src="https://img.shields.io/badge/Release-v2.5.0-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Latest Release v2.5.0" /> <img src="https://img.shields.io/badge/Platforms-5-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Five platforms" /> <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d6c29b?labelColor=0b0d0f&style=flat-square" alt="GPL-3.0 License" /></a></p>
+<p align="center"><img src="https://img.shields.io/badge/Release-v2.5.1-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Latest Release v2.5.1" /> <img src="https://img.shields.io/badge/Platforms-5-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Five platforms" /> <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d6c29b?labelColor=0b0d0f&style=flat-square" alt="GPL-3.0 License" /></a></p>
 
 <p align="center"><img src="docs/images/remotedesk-demo.gif" alt="RemoteDesk 实际运行演示" width="920" /></p>
 
@@ -22,7 +22,7 @@
 | 下载并安装 | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) |
 | 了解平台差异 | [Ubuntu](docs/ubuntu-support-guide.md) · [macOS](docs/macos-support-guide.md) · [iOS](docs/ios-support-guide.md) · [Android](docs/android-support-guide.md) |
 | 从源码构建 | [构建与验证](#构建与验证) |
-| 查看版本变化 | [v2.5.0 版本重点](#v250-版本重点) |
+| 查看版本变化 | [v2.5.1 版本重点](#v251-版本重点) |
 
 ## 为什么是 RemoteDesk
 
@@ -34,15 +34,14 @@
 
 RemoteDesk 的界面围绕“设备 → 路径 → 会话”展开。局域网与 EasyTier P2P 路径出现在同一设备列表中，进入会话后可以继续处理文件、进程、终端和硬件指标。
 
-## v2.5.0 版本重点
+## v2.5.1 版本重点
 
-- **五端免服务器 EasyTier P2P 远控**：Windows / Ubuntu / macOS / iOS / Android 全面支持无自建同步服务器的 DirectP2P 组网、跨网打洞与全功能远控（高刷串流、Lite Console、文件传输、终端与防窥）。
-- **离线 HKDF 鉴权与二维码扫码配网**：基于 RFC 5869 HKDF-SHA256 离线派生 `AgentAuthKey`，一键生成高熵邀请链接（`remotedesk://p2p/v1/...`）与配网二维码，支持 macOS / iOS（CoreImage + AVFoundation）与 Android（ZXing + Camera2）扫码加入。
-- **公共引导节点目录与去中心化发现**：内置并支持按需刷新的公共引导节点列表（`docs/public-peers.json`，最多启用 6 个 `-p` 节点）；通过 `/agent/v1/info` 去中心化发现同网设备，支持 `DeviceKey` 自动重绑与离线缓存。
-- **公共中继提示与省流预设**：DirectP2P 与云同步模式互斥切换并清理后台心跳；当路径回退至公共中继时，五端设备列表与串流 HUD 均展示琥珀色 `公共中继 · 带宽受限` 标识，并支持一键切换低码率省流预设。
-- **更新体验优化**：Windows Velopack 更新源 `releases.win.json` 内嵌完整 Markdown 更新日志（`NotesMarkdown`），国内网络或 GitHub API 限流时依然可查看完整更新说明。
+- **全五端 P2P 界面重构与扫码直连**：桌面端（Windows / Ubuntu / macOS）统一精简 P2P 主视图，内置配网二维码展示、放大保存与二维码图片/剪贴板截图识别；移动端（iOS / Android）支持扫码或相册识图后自动加入组网、切回设备页置顶高亮目标电脑并在在线后自动发起直连（支持随时取消）。
+- **协议向后兼容扩展与脱敏防呆**：`remotedesk://p2p/v1/...` 载荷新增可选目标主机信息（`h` 字段，老版本无损忽略）；全端拦截脱敏口令误复制，粘贴含 `••••` 的隐藏口令时直接给出清晰指引。
+- **Windows 体验修复**：修复剪贴板被其他程序短暂占用时频繁报错且与成功提示矛盾的问题（重试 + Win32 原生回退）；修复全部输入框左侧双倍内边距导致的超大空白；修复 P2P 卡片虚拟 IP 长期停在「等待分配…」的同步问题。
+- **全五端界面文案精简**：全面梳理各端高频界面、弹窗与状态提示，去掉生硬术语与冗长括号说教，统一为简洁直白的中文工具风格。
 
-完整更新记录见 [GitHub Release v2.5.0](https://github.com/ztmylv/remote-desk/releases/tag/v2.5.0)。
+完整更新记录见 [GitHub Release v2.5.1](https://github.com/ztmylv/remote-desk/releases/tag/v2.5.1)。
 
 ## 一次连接的路径
 

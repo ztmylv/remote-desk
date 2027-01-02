@@ -132,6 +132,7 @@ public partial class MainWindow : Window
 
             accountSyncTimer.Stop();
             p2pDiscoveryTimer.Stop();
+            pendingQrPollTimer.Stop();
             updateTimer.Stop();
             updateCts?.Cancel();
             updateCts?.Dispose();
@@ -139,6 +140,7 @@ public partial class MainWindow : Window
             easyTierQueryCts?.Dispose();
             p2pDiscoveryCts?.Cancel();
             p2pDiscoveryCts?.Dispose();
+            DisposeInlineDirectP2PQrBitmap();
         };
     }
 
@@ -185,18 +187,21 @@ public partial class MainWindow : Window
 
     private void ShowNetworkPageClicked(object? sender, RoutedEventArgs e)
     {
+        CancelPendingQrAutoConnect();
         NavigateTo(AppPage.Network);
         _ = RefreshEasyTierStatusAsync();
     }
 
     private void ShowHostPageClicked(object? sender, RoutedEventArgs e)
     {
+        CancelPendingQrAutoConnect();
         NavigateTo(AppPage.Host);
         RefreshHostAndNetworkInfo();
     }
 
     private void ShowEnginesPageClicked(object? sender, RoutedEventArgs e)
     {
+        CancelPendingQrAutoConnect();
         NavigateTo(AppPage.Engines);
         RefreshAllEngines();
     }
@@ -454,10 +459,10 @@ public partial class MainWindow : Window
             text.Foreground = fgBrush;
     }
 
-    private async Task CopyTextToClipboardAsync(string value, string label)
+    private async Task<bool> CopyTextToClipboardAsync(string value, string label, bool showStatus = true)
     {
         if (string.IsNullOrWhiteSpace(value))
-            return;
+            return false;
 
         try
         {
@@ -465,14 +470,19 @@ public partial class MainWindow : Window
             if (clipboard is not null)
             {
                 await clipboard.SetTextAsync(value);
-                ShowStatus($"已复制{label}：{value}");
-                return;
+                if (showStatus)
+                    ShowStatus($"已复制{label}：{value}");
+                return true;
             }
-            ShowStatus("当前会话无法访问剪贴板。", warning: true);
+            if (showStatus)
+                ShowStatus("当前会话无法访问剪贴板。", warning: true);
+            return false;
         }
         catch (Exception ex)
         {
-            ShowStatus($"复制{label}失败：{ex.Message}", warning: true);
+            if (showStatus)
+                ShowStatus($"复制{label}失败：{ex.Message}", warning: true);
+            return false;
         }
     }
 

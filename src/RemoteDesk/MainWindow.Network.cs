@@ -2,11 +2,17 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using RemoteDesk.UI;
 using Path = System.IO.Path;
 
@@ -89,7 +95,14 @@ public partial class MainWindow
     private IReadOnlyList<DirectP2PDiscoveredDevice> directP2PDevices = [];
     private CancellationTokenSource? easyTierQueryCts;
     private CancellationTokenSource? easyTierRouteSwitchCts;
+    private CancellationTokenSource? virtualIpWarmupCts;
     private CancellationTokenSource? directP2PDiscoveryCts;
+    private CancellationTokenSource? pendingDirectConnectCts;
+    private DirectP2PInviteTargetHost? pendingDirectConnectTarget;
+    private string? highlightedDirectConnectDeviceKey;
+    private bool isPendingDirectConnectLaunching;
+    private string? lastRenderedDirectP2PQrUri;
+    private BitmapSource? lastRenderedDirectP2PQrBitmap;
     private EasyTierStatus? lastEasyTierStatus;
     private bool isSyncingEasyTierForm;
     private bool isSyncingEasyTierSecret;
@@ -203,13 +216,42 @@ public partial class MainWindow
     {
         EasyTierPeersList.ItemsSource = easyTierPeers;
         DirectP2PCustomPeersList.ItemsSource = directP2PCustomPeers;
+        DataObject.AddCopyingHandler(DirectP2PInviteUriBox, OnDirectP2PInviteBoxCopying);
         directP2PDiscoveryTimer.Tick += async (_, _) => await SafeDirectP2PDiscoveryTickAsync();
-        Closed += (_, _) => CancelEasyTierRouteSwitch();
+        Closed += (_, _) =>
+        {
+            CancelEasyTierRouteSwitch();
+            CancelVirtualIpWarmup();
+            CancelPendingDirectConnect(clearHighlight: true);
+        };
         SyncEasyTierFormFromSettings();
         SyncDirectP2PFormFromSettings();
+        if (EasyTierDetailsExpander is not null)
+            EasyTierDetailsExpander.IsExpanded = !IsDirectP2PMode();
         RefreshNetworkModeSwitcherUi(animate: false);
         RefreshDirectP2PUi();
         RefreshAccountUi();
+    }
+
+    private void OnDirectP2PInviteBoxCopying(object sender, DataObjectCopyingEventArgs e)
+    {
+        var fullUri = TryBuildCurrentDirectP2PInviteUri();
+        if (string.IsNullOrEmpty(fullUri))
+            return;
+
+        if (e.IsDragDrop)
+        {
+            e.DataObject.SetData(DataFormats.UnicodeText, fullUri);
+            e.DataObject.SetData(DataFormats.Text, fullUri);
+            return;
+        }
+
+        // Always copy the real full invite URI via reliable clipboard helper instead of masked bullets.
+        e.CancelCommand();
+        if (CopyTextToClipboard(fullUri, "组网口令", showValueInStatus: false))
+            ShowDirectP2PFeedback("已复制完整组网口令。", warning: false);
+        else
+            ShowDirectP2PFeedback("剪贴板正被其他程序占用，请稍后重试。", warning: true);
     }
 
     private void SyncEasyTierFormFromSettings()
@@ -691,8 +733,8 @@ public partial class MainWindow
                 if (settings.DirectP2P is not { HasCredentials: true } dp ||
                     dp.TryUnprotectNetworkSecret() is not { Length: > 0 } secret)
                 {
-                    ShowDirectP2PFeedback("请先在上方点击「一键创建私密组网」或「粘贴导入口令」。", warning: true);
-                    ShowStatus("当前免服务器 P2P 尚未创建或导入口令。", warning: true);
+                    ShowDirectP2PFeedback("请先创建网络或导入组网口令。", warning: true);
+                    ShowStatus("尚未配置 P2P 直连组网。", warning: true);
                     return;
                 }
 
@@ -763,6 +805,8 @@ public partial class MainWindow
             ShowStatus($"已启动 EasyTier 组网（网络：{validated.NetworkName}）。");
             await Task.Delay(500);
             await RefreshEasyTierStatusAsync();
+            if (lastEasyTierStatus is { Running: true } && string.IsNullOrWhiteSpace(currentEasyTierVirtualIpv4))
+                ScheduleVirtualIpWarmupRefresh();
         }
         catch (Exception error) when (error is ArgumentException or IOException or Win32Exception or InvalidOperationException)
         {
@@ -923,20 +967,166 @@ public partial class MainWindow
         }
     }
 
-    private void ApplyEasyTierStatusToUi(EasyTierStatus status)
+    private static string? ResolveEffectiveLocalVirtualIpv4(EasyTierStatus? status)
     {
-        lastEasyTierStatus = status;
-        currentEasyTierVirtualIpv4 = status.VirtualIpv4;
-        RefreshLocalIdentityBadges();
+        if (status is null)
+            return null;
+
+        var direct = NormalizeVirtualIpForMatch(status.VirtualIpv4);
+        if (!string.IsNullOrWhiteSpace(direct))
+            return direct;
+
+        var osHost = HostServiceManager.GetLocalNetworkInfo().HostName;
+        if (status.Peers is { Count: > 0 })
+        {
+            foreach (var peer in status.Peers)
+            {
+                if (peer is null)
+                    continue;
+
+                if (peer.IsSelf || DeviceIdentityHelper.IsLocalPeer(peer, null, null, osHost))
+                {
+                    var peerIp = NormalizeVirtualIpForMatch(peer.VirtualIpv4);
+                    if (!string.IsNullOrWhiteSpace(peerIp))
+                        return peerIp;
+                }
+            }
+        }
 
         if (status.Running)
+        {
+            var nicIp = TryFindActiveEasyTierInterfaceIpv4();
+            if (!string.IsNullOrWhiteSpace(nicIp))
+                return nicIp;
+        }
+
+        return null;
+    }
+
+    private static string? TryFindActiveEasyTierInterfaceIpv4()
+    {
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up)
+                    continue;
+
+                var name = nic.Name ?? "";
+                var desc = nic.Description ?? "";
+                var isEasyTierNic =
+                    name.Contains("easytier", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("et_", StringComparison.OrdinalIgnoreCase) ||
+                    desc.Contains("EasyTier", StringComparison.OrdinalIgnoreCase) ||
+                    (desc.Contains("Wintun", StringComparison.OrdinalIgnoreCase) &&
+                     !name.Contains("clash", StringComparison.OrdinalIgnoreCase) &&
+                     !name.Contains("mihomo", StringComparison.OrdinalIgnoreCase) &&
+                     !name.Contains("tailscale", StringComparison.OrdinalIgnoreCase) &&
+                     !name.Contains("wireguard", StringComparison.OrdinalIgnoreCase) &&
+                     !name.Contains("zerotier", StringComparison.OrdinalIgnoreCase));
+
+                if (!isEasyTierNic)
+                    continue;
+
+                IPInterfaceProperties props;
+                try
+                {
+                    props = nic.GetIPProperties();
+                }
+                catch (NetworkInformationException)
+                {
+                    continue;
+                }
+
+                foreach (var uni in props.UnicastAddresses)
+                {
+                    var addr = uni.Address;
+                    if (addr.AddressFamily != AddressFamily.InterNetwork ||
+                        IPAddress.IsLoopback(addr) ||
+                        addr.Equals(IPAddress.Any))
+                    {
+                        continue;
+                    }
+
+                    var bytes = addr.GetAddressBytes();
+                    if (bytes.Length == 4 && bytes[0] == 169 && bytes[1] == 254)
+                        continue;
+                    if (bytes.Length == 4 && bytes[0] == 198 && (bytes[1] == 18 || bytes[1] == 19))
+                        continue;
+
+                    return addr.ToString();
+                }
+            }
+        }
+        catch (NetworkInformationException)
+        {
+        }
+
+        return null;
+    }
+
+    private void ScheduleVirtualIpWarmupRefresh()
+    {
+        CancelVirtualIpWarmup();
+        var cts = new CancellationTokenSource();
+        virtualIpWarmupCts = cts;
+        _ = RunVirtualIpWarmupLoopAsync(cts.Token);
+    }
+
+    private void CancelVirtualIpWarmup()
+    {
+        var previous = virtualIpWarmupCts;
+        virtualIpWarmupCts = null;
+        if (previous is not null)
+        {
+            try { previous.Cancel(); } catch { }
+            previous.Dispose();
+        }
+    }
+
+    private async Task RunVirtualIpWarmupLoopAsync(CancellationToken ct)
+    {
+        int[] delaysMs = [800, 1500, 2200, 3000];
+        try
+        {
+            foreach (var delay in delaysMs)
+            {
+                await Task.Delay(delay, ct);
+                if (ct.IsCancellationRequested)
+                    return;
+
+                await RefreshEasyTierStatusAsync();
+                if (!string.IsNullOrWhiteSpace(currentEasyTierVirtualIpv4) || lastEasyTierStatus is not { Running: true })
+                    return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void ApplyEasyTierStatusToUi(EasyTierStatus status)
+    {
+        var resolvedVirtualIpv4 = ResolveEffectiveLocalVirtualIpv4(status);
+        var normalizedStatus = string.Equals(resolvedVirtualIpv4, status.VirtualIpv4, StringComparison.Ordinal)
+            ? status
+            : status with { VirtualIpv4 = resolvedVirtualIpv4 };
+
+        lastEasyTierStatus = normalizedStatus;
+        currentEasyTierVirtualIpv4 = resolvedVirtualIpv4;
+        if (!string.IsNullOrWhiteSpace(resolvedVirtualIpv4))
+            CancelVirtualIpWarmup();
+
+        RefreshLocalIdentityBadges();
+
+        if (normalizedStatus.Running)
         {
             SetHostBadge(EasyTierStatusBadge, EasyTierStatusBadgeText, "已组网", "ReadySoft", "Ready");
             NetworkNavDot.SetResourceReference(Shape.FillProperty, "Ready");
             NetworkNavDot.Opacity = 1.0;
             MotionBehaviors.SetEnablePulse(NetworkNavDot, true);
         }
-        else if (status.Installed)
+        else if (normalizedStatus.Installed)
         {
             SetHostBadge(EasyTierStatusBadge, EasyTierStatusBadgeText, "未运行", "WarningSoft", "Warning");
             MotionBehaviors.SetEnablePulse(NetworkNavDot, false);
@@ -952,9 +1142,9 @@ public partial class MainWindow
             NetworkNavDot.Opacity = 0.45;
         }
 
-        if (!string.IsNullOrWhiteSpace(status.VirtualIpv4))
+        if (!string.IsNullOrWhiteSpace(resolvedVirtualIpv4))
         {
-            EasyTierVirtualIpText.Text = status.VirtualIpv4;
+            EasyTierVirtualIpText.Text = resolvedVirtualIpv4;
             EasyTierVirtualIpPill.Visibility = Visibility.Visible;
         }
         else
@@ -963,22 +1153,24 @@ public partial class MainWindow
             EasyTierVirtualIpPill.Visibility = Visibility.Collapsed;
         }
 
-        EasyTierDetailText.Text = !string.IsNullOrWhiteSpace(status.DetailMessage)
-            ? status.DetailMessage
-            : "登录后自动分配隔离网络与固定虚拟 IP；无账号时也可在下方高级选项手动组网。";
+        EasyTierDetailText.Text = !string.IsNullOrWhiteSpace(normalizedStatus.DetailMessage)
+            ? normalizedStatus.DetailMessage
+            : "加入网络后会自动分配虚拟 IP。";
 
-        EasyTierElevationBanner.Visibility = status.NeedsElevationWarning ? Visibility.Visible : Visibility.Collapsed;
+        EasyTierElevationBanner.Visibility = normalizedStatus.NeedsElevationWarning && string.IsNullOrWhiteSpace(resolvedVirtualIpv4)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         RefreshDaemonServiceUi();
         RefreshDirectP2PUi();
         RefreshAccountUi();
 
-        StartEasyTierButton.IsEnabled = status.Installed && !status.Running;
-        StopEasyTierButton.IsEnabled = status.Running;
-        EasyTierGoEnginesButton.Visibility = status.Installed ? Visibility.Collapsed : Visibility.Visible;
+        StartEasyTierButton.IsEnabled = normalizedStatus.Installed && !normalizedStatus.Running;
+        StopEasyTierButton.IsEnabled = normalizedStatus.Running;
+        EasyTierGoEnginesButton.Visibility = normalizedStatus.Installed ? Visibility.Collapsed : Visibility.Visible;
 
         RefreshEasyTierPeerViews();
 
-        if (IsDirectP2PMode() && IsDirectP2PConfigured() && status.Running)
+        if (IsDirectP2PMode() && IsDirectP2PConfigured() && normalizedStatus.Running)
             _ = DiscoverDirectP2PDevicesAsync(refreshEasyTierFirst: false);
 
         EasyTierPeerCountText.Text = $"{easyTierPeers.Count} 个节点";
@@ -1196,8 +1388,8 @@ public partial class MainWindow
         if (NetworkModeSummaryText is not null)
         {
             NetworkModeSummaryText.Text = isP2P
-                ? "当前模式：免服务器 P2P 组网（无需自建服务器）。你的云同步账号配置与本地局域网设备已安全保留，随时可一键切回。"
-                : "当前模式：自建云同步账号（固定虚拟 IP 与云端管理）。你的免服务器 P2P 口令与本地局域网设备已安全保留，随时可一键切换。";
+                ? "当前使用 P2P 直连组网，无需服务器。原有账号同步配置和局域网设备都会保留。"
+                : "当前使用账号同步。原有 P2P 组网口令和局域网设备都会保留。";
         }
 
         if (isP2P && ManualEasyTierExpander is not null)
@@ -1224,6 +1416,8 @@ public partial class MainWindow
             return;
         }
 
+        CancelPendingDirectConnect(clearHighlight: true);
+
         try
         {
             if (targetMode == NetworkMode.DirectP2P)
@@ -1239,6 +1433,8 @@ public partial class MainWindow
                     DirectP2P = nextDp,
                 });
 
+                if (EasyTierDetailsExpander is not null)
+                    EasyTierDetailsExpander.IsExpanded = false;
                 RefreshNetworkModeSwitcherUi(animate: true);
                 SyncEasyTierFormFromSettings();
                 SyncDirectP2PFormFromSettings();
@@ -1253,12 +1449,12 @@ public partial class MainWindow
                     directP2PDiscoveryTimer.Start();
                     await DiscoverDirectP2PDevicesAsync(refreshEasyTierFirst: false);
                     _ = EnsureRequiredEnginesSilentlyAsync();
-                    ShowStatus("已切换至「免服务器 P2P 组网」模式，原有云同步配置已保留。");
+                    ShowStatus("已切换至「P2P 直连组网」，原有账号配置已保留。");
                 }
                 else
                 {
                     directP2PDiscoveryTimer.Stop();
-                    ShowStatus("已切换至「免服务器 P2P 组网」模式，点击「一键创建私密组网」或「粘贴导入口令」即可开箱即用。");
+                    ShowStatus("已切换至「P2P 直连组网」，可创建网络或导入已有口令。");
                 }
             }
             else
@@ -1294,6 +1490,8 @@ public partial class MainWindow
                     EasyTier = restoredEasyTier,
                 });
 
+                if (EasyTierDetailsExpander is not null)
+                    EasyTierDetailsExpander.IsExpanded = true;
                 RefreshNetworkModeSwitcherUi(animate: true);
                 SyncEasyTierFormFromSettings();
                 RefreshAccountUi();
@@ -1305,11 +1503,11 @@ public partial class MainWindow
                 {
                     accountSyncTimer.Start();
                     await SyncWithServerAndApplyAsync(userInitiated: false);
-                    ShowStatus("已切换回「自建云同步账号」模式，免服务器 P2P 配置已独立保留。");
+                    ShowStatus("已切换至「账号同步」，P2P 组网配置已保留。");
                 }
                 else
                 {
-                    ShowStatus("已切换至「自建云同步账号」模式，免服务器 P2P 配置已独立保留。");
+                    ShowStatus("已切换至「账号同步」，P2P 组网配置已保留。");
                 }
             }
         }
@@ -1331,6 +1529,8 @@ public partial class MainWindow
                 await PushConfigToDaemonIfRunningAsync();
                 await Task.Delay(350);
                 await RefreshEasyTierStatusAsync();
+                if (lastEasyTierStatus is { Running: true } && string.IsNullOrWhiteSpace(currentEasyTierVirtualIpv4))
+                    ScheduleVirtualIpWarmupRefresh();
                 return;
             }
         }
@@ -1354,10 +1554,7 @@ public partial class MainWindow
             try
             {
                 var validated = EasyTierConfig.Validate(runtimeCfg);
-                if (EasyTierManager.IsCurrentProcessElevated())
-                    EasyTierManager.StartMesh(coreExe, validated);
-                else
-                    EasyTierManager.StartMesh(coreExe, validated);
+                EasyTierManager.StartMesh(coreExe, validated);
                 await Task.Delay(400);
             }
             catch
@@ -1366,6 +1563,8 @@ public partial class MainWindow
         }
 
         await RefreshEasyTierStatusAsync();
+        if (lastEasyTierStatus is { Running: true } && string.IsNullOrWhiteSpace(currentEasyTierVirtualIpv4))
+            ScheduleVirtualIpWarmupRefresh();
     }
 
     private void SyncDirectP2PFormFromSettings()
@@ -1419,25 +1618,39 @@ public partial class MainWindow
             SetHostBadge(DirectP2PStatusBadge, DirectP2PStatusBadgeText, "未配置", "SurfaceSubtle", "Muted");
             if (DirectP2PDaemonGuideBanner is not null)
                 DirectP2PDaemonGuideBanner.Visibility = Visibility.Collapsed;
+            lastRenderedDirectP2PQrUri = null;
+            lastRenderedDirectP2PQrBitmap = null;
+            if (DirectP2PQrButton is not null)
+                DirectP2PQrButton.Tag = null;
             return;
         }
 
+        var effectiveIp = !string.IsNullOrWhiteSpace(currentEasyTierVirtualIpv4)
+            ? currentEasyTierVirtualIpv4
+            : ResolveEffectiveLocalVirtualIpv4(lastEasyTierStatus);
+        if (!string.IsNullOrWhiteSpace(effectiveIp) && !string.Equals(currentEasyTierVirtualIpv4, effectiveIp, StringComparison.Ordinal))
+        {
+            currentEasyTierVirtualIpv4 = effectiveIp;
+            RefreshLocalIdentityBadges();
+        }
+
         var running = lastEasyTierStatus is { Running: true } && IsDirectP2PMode();
-        if (running && !string.IsNullOrWhiteSpace(currentEasyTierVirtualIpv4))
+        if (running && !string.IsNullOrWhiteSpace(effectiveIp))
             SetHostBadge(DirectP2PStatusBadge, DirectP2PStatusBadgeText, "已组网", "ReadySoft", "Ready");
         else if (running)
             SetHostBadge(DirectP2PStatusBadge, DirectP2PStatusBadgeText, "分配 IP 中", "WarningSoft", "Warning");
         else
-            SetHostBadge(DirectP2PStatusBadge, DirectP2PStatusBadgeText, "已就绪 · 未运行", "AccentSoft", "Accent");
+            SetHostBadge(DirectP2PStatusBadge, DirectP2PStatusBadgeText, "未运行", "AccentSoft", "Accent");
 
         DirectP2PLabelAndNameText.Text = !string.IsNullOrWhiteSpace(dp.Label)
             ? $"{dp.Label} ({dp.NetworkName})"
             : dp.NetworkName;
-        DirectP2PVirtualIpText.Text = !string.IsNullOrWhiteSpace(currentEasyTierVirtualIpv4)
-            ? currentEasyTierVirtualIpv4
+        DirectP2PVirtualIpText.Text = !string.IsNullOrWhiteSpace(effectiveIp)
+            ? effectiveIp
             : (running ? "等待分配…" : "未启动");
 
         UpdateDirectP2PInviteUriDisplay();
+        RefreshDirectP2PQrPreview();
         RefreshDirectP2PDeviceStatsUi();
         RefreshDirectP2PPublicPeersSummary();
 
@@ -1458,8 +1671,8 @@ public partial class MainWindow
         var offlineCount = list.Count(d => !d.IsOnline);
         var relayCount = list.Count(d => d.IsOnline && d.IsPublicRelay);
         DirectP2PDeviceStatsText.Text = relayCount > 0
-            ? $"在线 {onlineCount} 台（中继 {relayCount}）· 离线缓存 {offlineCount} 台"
-            : $"在线 {onlineCount} 台 · 离线缓存 {offlineCount} 台";
+            ? $"在线 {onlineCount} 台（中继 {relayCount}）· 离线 {offlineCount} 台"
+            : $"在线 {onlineCount} 台 · 离线 {offlineCount} 台";
     }
 
     private void RefreshDirectP2PPublicPeersSummary()
@@ -1474,20 +1687,30 @@ public partial class MainWindow
         if (!useBuiltin)
         {
             DirectP2PPublicPeersSummaryText.Text = customCount > 0
-                ? $"已关闭内置公共节点，仅使用下方 {customCount} 个自定义/自建引导节点。"
-                : "已关闭内置公共节点，请在下方至少添加 1 个自定义引导节点（如自建 EasyTier 地址）。";
+                ? $"已关闭内置公共节点，当前使用 {customCount} 个自定义节点。"
+                : "已关闭内置公共节点，请在下方至少添加 1 个自定义节点。";
             return;
         }
 
         var preview = string.Join("、", activePublic.Take(3).Select(p => p.Url));
         var cacheNote = settings.PublicRelayCache is { FetchedAtUtc: > 0 } cache
-            ? $"（已刷新 · {DateTimeOffset.FromUnixTimeSeconds(cache.FetchedAtUtc).ToLocalTime():MM-dd HH:mm}）"
-            : "（内置默认清单）";
+            ? $"（{DateTimeOffset.FromUnixTimeSeconds(cache.FetchedAtUtc).ToLocalTime():MM-dd HH:mm} 更新）"
+            : "";
         var customNote = customCount > 0 ? $" + {customCount} 个自定义节点" : "";
-        DirectP2PPublicPeersSummaryText.Text = $"公共引导节点（{activePublic.Count} 个{cacheNote}{customNote}）：{preview}";
+        DirectP2PPublicPeersSummaryText.Text = $"公共节点（{activePublic.Count} 个{cacheNote}{customNote}）：{preview}";
     }
 
-    private string? TryBuildCurrentDirectP2PInviteUri()
+    private DirectP2PInviteTargetHost BuildLocalDirectP2PTargetHost()
+    {
+        var netInfo = HostServiceManager.GetLocalNetworkInfo();
+        return new DirectP2PInviteTargetHost(
+            DeviceKey: EnsureLocalDeviceKeyPersisted(),
+            HostName: GetEffectiveLocalDeviceName(),
+            VirtualIpv4: currentEasyTierVirtualIpv4,
+            LanIpv4: netInfo.IPv4Addresses.FirstOrDefault());
+    }
+
+    private string? TryBuildCurrentDirectP2PInviteUri(bool includeTargetHost = true)
     {
         if (settings.DirectP2P is not { HasCredentials: true } dp)
             return null;
@@ -1498,7 +1721,8 @@ public partial class MainWindow
 
         try
         {
-            return DirectP2PInviteUri.Format(dp, secret, includeCustomPeers: true);
+            var targetHost = includeTargetHost ? BuildLocalDirectP2PTargetHost() : null;
+            return DirectP2PInviteUri.Format(dp, secret, includeCustomPeers: true, targetHost: targetHost);
         }
         catch (ArgumentException)
         {
@@ -1506,12 +1730,107 @@ public partial class MainWindow
         }
     }
 
+    private void RefreshDirectP2PQrPreview()
+    {
+        if (DirectP2PQrButton is null)
+            return;
+
+        var uri = TryBuildCurrentDirectP2PInviteUri(includeTargetHost: true);
+        if (string.IsNullOrEmpty(uri))
+        {
+            lastRenderedDirectP2PQrUri = null;
+            lastRenderedDirectP2PQrBitmap = null;
+            DirectP2PQrButton.Tag = null;
+            return;
+        }
+
+        if (string.Equals(uri, lastRenderedDirectP2PQrUri, StringComparison.Ordinal) &&
+            lastRenderedDirectP2PQrBitmap is not null)
+        {
+            DirectP2PQrButton.Tag = lastRenderedDirectP2PQrBitmap;
+            return;
+        }
+
+        try
+        {
+            var bitmap = RenderQrBitmapSource(uri, targetPixelSize: 280);
+            lastRenderedDirectP2PQrUri = uri;
+            lastRenderedDirectP2PQrBitmap = bitmap;
+            DirectP2PQrButton.Tag = bitmap;
+        }
+        catch
+        {
+            DirectP2PQrButton.Tag = null;
+        }
+    }
+
+    private static BitmapSource RenderQrBitmapSource(string content, int targetPixelSize)
+    {
+        var buffer = DirectP2PQrHelper.RenderQrBgra32(content, targetPixelSize: targetPixelSize, quietZone: 2);
+        var bmp = BitmapSource.Create(
+            buffer.Width,
+            buffer.Height,
+            96,
+            96,
+            PixelFormats.Bgra32,
+            null,
+            buffer.Pixels,
+            buffer.Stride);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    private void OpenDirectP2PQrDialogClicked(object sender, RoutedEventArgs e)
+    {
+        var uri = TryBuildCurrentDirectP2PInviteUri(includeTargetHost: true);
+        if (string.IsNullOrEmpty(uri))
+        {
+            ShowDirectP2PFeedback("尚未创建 P2P 网络，无法生成二维码。", warning: true);
+            return;
+        }
+
+        try
+        {
+            var largeBitmap = RenderQrBitmapSource(uri, targetPixelSize: 384);
+            var target = BuildLocalDirectP2PTargetHost();
+            var hostParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(target.HostName))
+                hostParts.Add(target.HostName);
+            if (!string.IsNullOrWhiteSpace(target.VirtualIpv4))
+                hostParts.Add(target.VirtualIpv4);
+            else if (!string.IsNullOrWhiteSpace(target.LanIpv4))
+                hostParts.Add(target.LanIpv4);
+
+            var dialog = new DirectP2PQrDialog(
+                settings.UseDarkTheme,
+                largeBitmap,
+                uri,
+                string.Join(" · ", hostParts),
+                $"remotedesk-{SanitizeFileNamePart(target.HostName ?? "p2p")}-qr.png")
+            {
+                Owner = this,
+            };
+            dialog.ShowDialog();
+        }
+        catch (Exception ex)
+        {
+            ShowDirectP2PFeedback($"生成二维码失败：{ex.Message}", warning: true);
+        }
+    }
+
+    private static string SanitizeFileNamePart(string raw)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(raw.Where(c => !invalid.Contains(c) && !char.IsWhiteSpace(c)).ToArray());
+        return string.IsNullOrWhiteSpace(cleaned) ? "p2p" : cleaned;
+    }
+
     private void UpdateDirectP2PInviteUriDisplay()
     {
         if (DirectP2PInviteUriBox is null || ToggleDirectP2PInviteVisibilityButton is null)
             return;
 
-        var fullUri = TryBuildCurrentDirectP2PInviteUri();
+        var fullUri = TryBuildCurrentDirectP2PInviteUri(includeTargetHost: true);
         if (string.IsNullOrEmpty(fullUri))
         {
             DirectP2PInviteUriBox.Text = "";
@@ -1528,7 +1847,7 @@ public partial class MainWindow
     {
         try
         {
-            var generated = DirectP2PInviteUri.Generate(label: "我的私密组网");
+            var generated = DirectP2PInviteUri.Generate(label: "我的 P2P 网络");
             var config = DirectP2PConfig.CreateProtected(
                 networkName: generated.NetworkName,
                 plaintextNetworkSecret: generated.NetworkSecret,
@@ -1539,11 +1858,11 @@ public partial class MainWindow
                 enabled: true,
                 autoStartWithApp: true);
 
+            CancelPendingDirectConnect(clearHighlight: true);
             accountSyncTimer.Stop();
             directP2PDevices = [];
             directP2PMetricsByKey.Clear();
             isDirectP2PInviteVisible = false;
-            DirectP2PImportPanel.Visibility = Visibility.Collapsed;
             DirectP2PResetConfirmBar.Visibility = Visibility.Collapsed;
 
             SaveSettings(settings with
@@ -1561,8 +1880,8 @@ public partial class MainWindow
             RefreshHostStatus();
             RefreshDevices(0);
 
-            ShowDirectP2PFeedback("已创建高熵私密 P2P 组网！复制上方口令到另一台电脑粘贴导入即可自动发现并连接。注意：口令等同全套控制权限，仅限本人设备。", warning: false);
-            ShowStatus("已一键创建免服务器私密 P2P 组网，正在启动虚拟网络…");
+            ShowDirectP2PFeedback("已创建 P2P 网络。扫码或复制口令到其他设备即可加入并直连。", warning: false);
+            ShowStatus("已创建 P2P 直连网络，正在分配虚拟 IP…");
 
             await ApplyRuntimeEasyTierAndAgentConfigAsync(restartLocalMesh: true);
             directP2PDiscoveryTimer.Start();
@@ -1571,22 +1890,24 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ShowDirectP2PFeedback($"创建私密组网失败：{ex.Message}", warning: true);
-            ShowStatus($"创建私密组网失败：{ex.Message}", warning: true);
+            ShowDirectP2PFeedback($"创建网络失败：{ex.Message}", warning: true);
+            ShowStatus($"创建网络失败：{ex.Message}", warning: true);
         }
     }
 
     private void CopyDirectP2PInviteClicked(object sender, RoutedEventArgs e)
     {
-        var fullUri = TryBuildCurrentDirectP2PInviteUri();
+        var fullUri = TryBuildCurrentDirectP2PInviteUri(includeTargetHost: true);
         if (string.IsNullOrEmpty(fullUri))
         {
-            ShowDirectP2PFeedback("当前未配置有效的私密组网口令。", warning: true);
+            ShowDirectP2PFeedback("当前未配置有效的组网口令。", warning: true);
             return;
         }
 
-        CopyTextToClipboard(fullUri, "私密 P2P 组网口令");
-        ShowDirectP2PFeedback("已复制私密组网口令到剪贴板！请仅在本人设备间粘贴使用（口令等同全套控制权限）。", warning: false);
+        if (CopyTextToClipboard(fullUri, "组网口令", showValueInStatus: false))
+            ShowDirectP2PFeedback("已复制完整组网口令。", warning: false);
+        else
+            ShowDirectP2PFeedback("剪贴板正被其他程序占用，复制失败，请稍后重试。", warning: true);
     }
 
     private void ToggleDirectP2PInviteVisibilityClicked(object sender, RoutedEventArgs e)
@@ -1595,66 +1916,103 @@ public partial class MainWindow
         UpdateDirectP2PInviteUriDisplay();
     }
 
-    private void OpenDirectP2PImportClicked(object sender, RoutedEventArgs e)
+    private void PasteDirectP2PToEmptyFromClipboardClicked(object sender, RoutedEventArgs e) =>
+        PasteClipboardIntoInput(DirectP2PEmptyImportInput);
+
+    private void PasteDirectP2PFromClipboardClicked(object sender, RoutedEventArgs e) =>
+        PasteClipboardIntoInput(DirectP2PImportInput);
+
+    private void PasteClipboardIntoInput(TextBox targetBox)
     {
-        DirectP2PResetConfirmBar.Visibility = Visibility.Collapsed;
-        DirectP2PImportPanel.Visibility = Visibility.Visible;
-        DirectP2PImportInput.Text = "";
-
-        try
+        if (!WindowsClipboardHelper.TryGetText(out var clipText) || string.IsNullOrWhiteSpace(clipText))
         {
-            if (Clipboard.ContainsText())
-            {
-                var clip = Clipboard.GetText()?.Trim();
-                if (!string.IsNullOrEmpty(clip) &&
-                    clip.StartsWith(DirectP2PInviteUri.UriPrefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    DirectP2PImportInput.Text = clip;
-                }
-            }
-        }
-        catch
-        {
+            ShowDirectP2PFeedback("剪贴板中暂无文本内容，或正被其他程序占用。", warning: true);
+            return;
         }
 
+        targetBox.Text = clipText.Trim();
         UpdateDirectP2PPlaceholders();
-        DirectP2PImportInput.Focus();
-        DirectP2PImportInput.CaretIndex = DirectP2PImportInput.Text.Length;
+        targetBox.Focus();
+        targetBox.CaretIndex = targetBox.Text.Length;
     }
 
-    private void PasteDirectP2PFromClipboardClicked(object sender, RoutedEventArgs e)
+    private async void ScanDirectP2PQrFromFileClicked(object sender, RoutedEventArgs e)
     {
-        try
+        var dialog = new OpenFileDialog
         {
-            if (!Clipboard.ContainsText())
+            Title = "选择包含 RemoteDesk 配网二维码的图片",
+            Filter = "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif",
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+        if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FileName))
+            return;
+
+        if (!WindowsClipboardHelper.TryLoadImageFileBgra32(
+                dialog.FileName,
+                out var bgra,
+                out var width,
+                out var height,
+                out var loadError) || bgra is null)
+        {
+            ShowDirectP2PFeedback(loadError ?? "无法读取所选图片。", warning: true);
+            return;
+        }
+
+        var decoded = DirectP2PQrHelper.DecodeQrFromBgra32(bgra, width, height);
+        if (string.IsNullOrWhiteSpace(decoded))
+        {
+            ShowDirectP2PFeedback("未在图片中识别到二维码，请确认二维码清晰完整。", warning: true);
+            return;
+        }
+
+        await ImportDirectP2PUriAsync(decoded, sourceDescription: "二维码图片");
+    }
+
+    private async void ScanDirectP2PQrFromClipboardClicked(object sender, RoutedEventArgs e)
+    {
+        if (!WindowsClipboardHelper.TryGetBitmapBgra32(out var bgra, out var width, out var height) || bgra is null)
+        {
+            if (WindowsClipboardHelper.TryGetText(out var clipText) &&
+                !string.IsNullOrWhiteSpace(clipText) &&
+                clipText.Trim().StartsWith(DirectP2PInviteUri.UriPrefix, StringComparison.OrdinalIgnoreCase))
             {
-                ShowDirectP2PFeedback("剪贴板中暂无文本内容。", warning: true);
+                await ImportDirectP2PUriAsync(clipText.Trim(), sourceDescription: "剪贴板口令");
                 return;
             }
 
-            DirectP2PImportInput.Text = Clipboard.GetText().Trim();
-            UpdateDirectP2PPlaceholders();
-            DirectP2PImportInput.Focus();
+            ShowDirectP2PFeedback("剪贴板中未检测到图片，请先截图后再试。", warning: true);
+            return;
         }
-        catch (Exception ex)
+
+        var decoded = DirectP2PQrHelper.DecodeQrFromBgra32(bgra, width, height);
+        if (string.IsNullOrWhiteSpace(decoded))
         {
-            ShowDirectP2PFeedback($"读取剪贴板失败：{ex.Message}", warning: true);
+            ShowDirectP2PFeedback("未在剪贴板截图中识别到二维码，请重新框选清晰二维码后重试。", warning: true);
+            return;
         }
+
+        await ImportDirectP2PUriAsync(decoded, sourceDescription: "剪贴板截图");
     }
 
-    private void CancelImportDirectP2PClicked(object sender, RoutedEventArgs e)
+    private async void ConfirmImportDirectP2PFromEmptyClicked(object sender, RoutedEventArgs e)
     {
-        DirectP2PImportInput.Text = "";
-        DirectP2PImportPanel.Visibility = Visibility.Collapsed;
+        var raw = DirectP2PEmptyImportInput.Text.Trim();
+        await ImportDirectP2PUriAsync(raw, sourceDescription: "组网口令", focusOnError: DirectP2PEmptyImportInput);
     }
 
     private async void ConfirmImportDirectP2PClicked(object sender, RoutedEventArgs e)
     {
         var raw = DirectP2PImportInput.Text.Trim();
+        await ImportDirectP2PUriAsync(raw, sourceDescription: "组网口令", focusOnError: DirectP2PImportInput);
+    }
+
+    private async Task ImportDirectP2PUriAsync(string raw, string sourceDescription, TextBox? focusOnError = null)
+    {
         if (!DirectP2PInviteUri.TryParse(raw, out var payload, out var parseError) || payload is null)
         {
-            ShowDirectP2PFeedback(parseError ?? "无法解析组网口令，请确认已完整复制 remotedesk://p2p/v1/... 文本。", warning: true);
-            DirectP2PImportInput.Focus();
+            ShowDirectP2PFeedback(parseError ?? $"无法解析{sourceDescription}中的组网口令。", warning: true);
+            focusOnError?.Focus();
             return;
         }
 
@@ -1668,19 +2026,21 @@ public partial class MainWindow
             var config = DirectP2PConfig.CreateProtected(
                 networkName: payload.NetworkName,
                 plaintextNetworkSecret: payload.NetworkSecret,
-                label: payload.Label ?? "已导入 P2P 组网",
+                label: payload.Label ?? "已加入的 P2P 网络",
                 peerUrls: customPeers.Length > 0 ? customPeers : null,
                 useBuiltinPublicPeers: useBuiltin || customPeers.Length == 0,
                 routeMode: settings.DirectP2P?.RouteMode ?? EasyTierRouteMode.AutoDirect,
                 enabled: true,
                 autoStartWithApp: true);
 
+            CancelPendingDirectConnect(clearHighlight: true);
             accountSyncTimer.Stop();
             directP2PDevices = [];
             directP2PMetricsByKey.Clear();
             isDirectP2PInviteVisible = false;
             DirectP2PImportInput.Text = "";
-            DirectP2PImportPanel.Visibility = Visibility.Collapsed;
+            if (DirectP2PEmptyImportInput is not null)
+                DirectP2PEmptyImportInput.Text = "";
 
             SaveSettings(settings with
             {
@@ -1689,6 +2049,8 @@ public partial class MainWindow
                 HostModeEnabled = true,
             });
 
+            if (EasyTierDetailsExpander is not null)
+                EasyTierDetailsExpander.IsExpanded = false;
             RefreshNetworkModeSwitcherUi(animate: false);
             SyncEasyTierFormFromSettings();
             SyncDirectP2PFormFromSettings();
@@ -1697,8 +2059,18 @@ public partial class MainWindow
             RefreshHostStatus();
             RefreshDevices(0);
 
-            ShowDirectP2PFeedback($"已导入私密组网「{config.Label ?? config.NetworkName}」，正在加入虚拟网络并探测同网设备…", warning: false);
-            ShowStatus($"已导入免服务器 P2P 组网（{config.NetworkName}），正在自动发现设备…");
+            var targetHost = DirectP2PInviteUri.NormalizeTargetHost(payload.TargetHost);
+            if (targetHost is { HasAnyIdentifier: true })
+            {
+                BeginPendingDirectConnect(targetHost);
+                ShowDirectP2PFeedback($"已通过{sourceDescription}加入网络，正在自动连接「{targetHost.DisplayTitle}」…", warning: false);
+                ShowStatus($"已加入 P2P 网络，正在连接「{targetHost.DisplayTitle}」…");
+            }
+            else
+            {
+                ShowDirectP2PFeedback($"已加入网络「{config.Label ?? config.NetworkName}」，正在搜索同网设备…", warning: false);
+                ShowStatus($"已加入 P2P 网络（{config.NetworkName}），正在搜索设备…");
+            }
 
             await ApplyRuntimeEasyTierAndAgentConfigAsync(restartLocalMesh: true);
             directP2PDiscoveryTimer.Start();
@@ -1707,13 +2079,236 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ShowDirectP2PFeedback($"导入组网口令失败：{ex.Message}", warning: true);
+            CancelPendingDirectConnect(clearHighlight: true);
+            ShowDirectP2PFeedback($"加入网络失败：{ex.Message}", warning: true);
+        }
+    }
+
+    private void BeginPendingDirectConnect(DirectP2PInviteTargetHost targetHost)
+    {
+        CancelPendingDirectConnect(clearHighlight: true);
+
+        pendingDirectConnectTarget = targetHost;
+        highlightedDirectConnectDeviceKey = targetHost.DeviceKey;
+        isPendingDirectConnectLaunching = false;
+
+        if (PendingDirectConnectTitleText is not null)
+            PendingDirectConnectTitleText.Text = $"正在连接「{targetHost.DisplayTitle}」…";
+        if (PendingDirectConnectDetailText is not null)
+            PendingDirectConnectDetailText.Text = "等待目标设备在线，发现后将自动发起直连。";
+        if (PendingDirectConnectBanner is not null)
+            PendingDirectConnectBanner.Visibility = Visibility.Visible;
+
+        NavigateTo(AppPage.Remote);
+        RefreshDevices(0, preserveTransientUi: false);
+
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        pendingDirectConnectCts = cts;
+        _ = RunPendingDirectConnectLoopAsync(targetHost, cts.Token);
+    }
+
+    private void CancelPendingDirectConnectClicked(object sender, RoutedEventArgs e)
+    {
+        CancelPendingDirectConnect(clearHighlight: false);
+        ShowStatus("已取消自动连接。");
+    }
+
+    private void CancelPendingDirectConnect(bool clearHighlight)
+    {
+        pendingDirectConnectTarget = null;
+        isPendingDirectConnectLaunching = false;
+        if (clearHighlight)
+            highlightedDirectConnectDeviceKey = null;
+
+        var cts = pendingDirectConnectCts;
+        pendingDirectConnectCts = null;
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+
+        if (PendingDirectConnectBanner is not null)
+            PendingDirectConnectBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task RunPendingDirectConnectLoopAsync(DirectP2PInviteTargetHost targetHost, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested &&
+                   pendingDirectConnectTarget is not null &&
+                   IsDirectP2PMode())
+            {
+                // 1. Check already discovered online P2P devices.
+                if (await TryLaunchMatchedPendingTargetAsync(targetHost, ct))
+                    return;
+
+                // 2. Also probe target's known LAN / virtual IP directly if available so same-LAN connects fast.
+                var directItem = await TryProbeTargetHostDirectlyAsync(targetHost, ct);
+                if (directItem is not null && !ct.IsCancellationRequested && pendingDirectConnectTarget is not null)
+                {
+                    await LaunchPendingDirectConnectItemAsync(directItem, targetHost, ct);
+                    return;
+                }
+
+                await Task.Delay(1500, ct);
+                if (ct.IsCancellationRequested || pendingDirectConnectTarget is null)
+                    return;
+
+                await DiscoverDirectP2PDevicesAsync(refreshEasyTierFirst: true);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (pendingDirectConnectTarget is not null && ReferenceEquals(pendingDirectConnectTarget, targetHost))
+            {
+                CancelPendingDirectConnect(clearHighlight: false);
+                ShowStatus($"暂未探测到「{targetHost.DisplayTitle}」在线，请确认对方已开启软件后在设备列表点击连接。", warning: true);
+            }
+        }
+    }
+
+    private async Task<bool> TryLaunchMatchedPendingTargetAsync(DirectP2PInviteTargetHost targetHost, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || isPendingDirectConnectLaunching)
+            return false;
+
+        var matched = DirectP2PPeerDiscovery.FindMatchingTargetHost(directP2PDevices, targetHost);
+        if (matched is not { IsOnline: true })
+            return false;
+
+        highlightedDirectConnectDeviceKey = matched.DeviceKey;
+        var selectKey = $"p2p:{matched.DeviceKey}";
+        RefreshDevices(0, selectUniqueKey: selectKey, preserveTransientUi: false);
+
+        var items = DeviceList.ItemsSource as IList<DeviceListItem>;
+        var listItem = items?.FirstOrDefault(i => string.Equals(i.UniqueKey, selectKey, StringComparison.Ordinal));
+        if (listItem is null)
+            return false;
+
+        await LaunchPendingDirectConnectItemAsync(listItem, targetHost, ct);
+        return true;
+    }
+
+    private async Task<DeviceListItem?> TryProbeTargetHostDirectlyAsync(DirectP2PInviteTargetHost targetHost, CancellationToken ct)
+    {
+        if (!TryGetDirectP2PAuthKey(out var authKey))
+            return null;
+
+        var localKey = EnsureLocalDeviceKeyPersisted();
+        var candidates = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(targetHost.VirtualIpv4))
+            candidates.Add(targetHost.VirtualIpv4);
+        if (!string.IsNullOrWhiteSpace(targetHost.LanIpv4) &&
+            !candidates.Contains(targetHost.LanIpv4, StringComparer.OrdinalIgnoreCase))
+        {
+            candidates.Add(targetHost.LanIpv4);
+        }
+
+        foreach (var host in candidates)
+        {
+            if (ct.IsCancellationRequested)
+                return null;
+
+            try
+            {
+                using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                probeCts.CancelAfter(TimeSpan.FromMilliseconds(1200));
+                var (ok, info, _) = await directP2PPeerClient.GetInfoAsync(
+                    host,
+                    AgentIpcConstants.DefaultAgentPort,
+                    authKey,
+                    probeCts.Token);
+
+                if (!ok || info is null)
+                    continue;
+
+                var probedKey = !string.IsNullOrWhiteSpace(info.DeviceKey) ? info.DeviceKey.Trim() : (targetHost.DeviceKey ?? host);
+                if (string.Equals(probedKey, localKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var displayName = !string.IsNullOrWhiteSpace(info.Hostname)
+                    ? info.Hostname.Trim()
+                    : targetHost.DisplayTitle;
+                var nowUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var discovered = new DirectP2PDiscoveredDevice(
+                    DeviceKey: probedKey,
+                    DisplayName: displayName,
+                    Hostname: displayName,
+                    VirtualIpv4: host,
+                    IsOnline: true,
+                    IsPublicRelay: false,
+                    ConnectionType: EasyTierManager.ConnectionTypeP2P,
+                    LatencyMs: null,
+                    Protocol: "direct",
+                    SunshineReady: info.SunshineReady,
+                    SunshinePort: info.SunshinePort > 0 ? info.SunshinePort : SunshineManager.DefaultStreamPort,
+                    AgentPort: AgentIpcConstants.DefaultAgentPort,
+                    SecurityPinRequired: info.SecurityPinRequired,
+                    IsBeingControlled: info.IsBeingControlled,
+                    IsControllingOther: info.IsControllingOther,
+                    ControlledByName: info.ControlledByName,
+                    SupportsLiteConsole: info.SupportsLiteConsole == true,
+                    LiteConsoleFilesEnabled: info.LiteConsoleFilesEnabled,
+                    LiteConsoleProcessesEnabled: info.LiteConsoleProcessesEnabled,
+                    LiteConsoleTerminalEnabled: info.LiteConsoleTerminalEnabled,
+                    LiveThumbnailEnabled: info.LiveThumbnailEnabled,
+                    ConsolePinRequired: info.ConsolePinRequired,
+                    AgentVersion: info.AgentVersion,
+                    HardwareSummary: null,
+                    LastSeenUtc: nowUtc,
+                    LanIpv4: targetHost.LanIpv4);
+
+                if (!DirectP2PPeerDiscovery.IsTargetHostMatch(discovered, targetHost))
+                    continue;
+
+                highlightedDirectConnectDeviceKey = discovered.DeviceKey;
+                var mergedList = directP2PDevices
+                    .Where(d => !string.Equals(d.DeviceKey, discovered.DeviceKey, StringComparison.OrdinalIgnoreCase))
+                    .Prepend(discovered)
+                    .ToArray();
+                directP2PDevices = mergedList;
+
+                var selectKey = $"p2p:{discovered.DeviceKey}";
+                RefreshDevices(0, selectUniqueKey: selectKey, preserveTransientUi: false);
+                var items = DeviceList.ItemsSource as IList<DeviceListItem>;
+                return items?.FirstOrDefault(i => string.Equals(i.UniqueKey, selectKey, StringComparison.Ordinal));
+            }
+            catch
+            {
+            }
+        }
+
+        return null;
+    }
+
+    private async Task LaunchPendingDirectConnectItemAsync(
+        DeviceListItem item,
+        DirectP2PInviteTargetHost targetHost,
+        CancellationToken ct)
+    {
+        if (isPendingDirectConnectLaunching || ct.IsCancellationRequested)
+            return;
+
+        isPendingDirectConnectLaunching = true;
+        try
+        {
+            CancelPendingDirectConnect(clearHighlight: false);
+            if (!IsHostControlledByLocal(item.HostAddress, item.SyncedDevice?.DeviceKey))
+            {
+                ShowStatus($"已发现「{item.Name}」在线，正在自动连接…");
+                await ConnectSyncedOrAutoPairDeviceAsync(item, securityPin: null, forcePair: false);
+            }
+        }
+        finally
+        {
+            isPendingDirectConnectLaunching = false;
         }
     }
 
     private void RequestResetDirectP2PClicked(object sender, RoutedEventArgs e)
     {
-        DirectP2PImportPanel.Visibility = Visibility.Collapsed;
         DirectP2PResetConfirmBar.Visibility = Visibility.Visible;
     }
 
@@ -1727,7 +2322,7 @@ public partial class MainWindow
         try
         {
             var prev = settings.DirectP2P ?? new DirectP2PConfig();
-            var generated = DirectP2PInviteUri.Generate(label: prev.Label ?? "我的私密组网", peerUrls: prev.PeerUrls);
+            var generated = DirectP2PInviteUri.Generate(label: prev.Label ?? "我的 P2P 网络", peerUrls: prev.PeerUrls);
             var rotated = DirectP2PConfig.CreateProtected(
                 networkName: generated.NetworkName,
                 plaintextNetworkSecret: generated.NetworkSecret,
@@ -1738,6 +2333,7 @@ public partial class MainWindow
                 enabled: true,
                 autoStartWithApp: prev.AutoStartWithApp);
 
+            CancelPendingDirectConnect(clearHighlight: true);
             DirectP2PResetConfirmBar.Visibility = Visibility.Collapsed;
             isDirectP2PInviteVisible = false;
             directP2PDevices = [];
@@ -1755,8 +2351,8 @@ public partial class MainWindow
             RefreshAccountUi();
             RefreshDevices(0);
 
-            ShowDirectP2PFeedback("已重置组网口令并轮换控制密钥，旧口令设备已自动失效，请复制新口令重新导入。", warning: false);
-            ShowStatus("已重置免服务器 P2P 组网口令并重连虚拟网络。");
+            ShowDirectP2PFeedback("已重置组网口令，旧设备需要重新导入新口令。", warning: false);
+            ShowStatus("已重置 P2P 组网口令并重新连接网络。");
 
             await ApplyRuntimeEasyTierAndAgentConfigAsync(restartLocalMesh: true);
             await DiscoverDirectP2PDevicesAsync(refreshEasyTierFirst: false);
@@ -1773,7 +2369,7 @@ public partial class MainWindow
         RefreshHostAndNetworkInfo();
         LocalHostPage.ScrollToTop();
         HostSecurityPinToggle.Focus();
-        ShowStatus("已跳转至「本机被控」：可在此开启独立被控安全密码，并按需调整下方轻控制台权限开关。");
+        ShowStatus("已跳转至「本机被控」，可在此设置安全密码与轻控制台权限。");
     }
 
     private async void DirectP2PUseBuiltinPeersToggled(object sender, RoutedEventArgs e)
@@ -1784,7 +2380,7 @@ public partial class MainWindow
         var useBuiltin = DirectP2PUseBuiltinPeersToggle.IsChecked == true;
         if (!useBuiltin && (dp.PeerUrls is null || dp.PeerUrls.Count == 0))
         {
-            ShowDirectP2PFeedback("已关闭内置公共节点，请至少添加一个自定义/自建引导节点后生效。", warning: true);
+            ShowDirectP2PFeedback("已关闭内置公共节点，请至少添加一个自定义节点后生效。", warning: true);
         }
 
         SaveSettings(settings with
@@ -1797,7 +2393,7 @@ public partial class MainWindow
             (useBuiltin || (settings.DirectP2P?.PeerUrls?.Count ?? 0) > 0))
         {
             await ApplyRuntimeEasyTierAndAgentConfigAsync(restartLocalMesh: true);
-            ShowStatus(useBuiltin ? "已启用内置公共引导节点并更新组网配置。" : "已切换为仅使用自定义引导节点并更新组网配置。");
+            ShowStatus(useBuiltin ? "已开启内置公共节点并更新配置。" : "已切换为仅使用自定义节点。");
         }
     }
 
@@ -2001,8 +2597,8 @@ public partial class MainWindow
             SyncDirectP2PFormFromSettings();
             RefreshDirectP2PUi();
             RefreshAccountUi();
-            ShowDirectP2PFeedback("已通过强度校验并保存高级 P2P 参数，正在应用到虚拟组网…", warning: false);
-            ShowStatus("已保存免服务器 P2P 高级参数。");
+            ShowDirectP2PFeedback("已保存高级设置，正在应用到网络…", warning: false);
+            ShowStatus("已保存 P2P 高级设置。");
 
             await ApplyRuntimeEasyTierAndAgentConfigAsync(restartLocalMesh: true);
             await DiscoverDirectP2PDevicesAsync(refreshEasyTierFirst: false);
@@ -2019,6 +2615,8 @@ public partial class MainWindow
             DirectP2PCustomPeerPlaceholder.Visibility = string.IsNullOrEmpty(DirectP2PCustomPeerInput.Text) ? Visibility.Visible : Visibility.Collapsed;
         if (DirectP2PImportPlaceholder is not null && DirectP2PImportInput is not null)
             DirectP2PImportPlaceholder.Visibility = string.IsNullOrEmpty(DirectP2PImportInput.Text) ? Visibility.Visible : Visibility.Collapsed;
+        if (DirectP2PEmptyImportPlaceholder is not null && DirectP2PEmptyImportInput is not null)
+            DirectP2PEmptyImportPlaceholder.Visibility = string.IsNullOrEmpty(DirectP2PEmptyImportInput.Text) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ShowDirectP2PFeedback(string message, bool warning)

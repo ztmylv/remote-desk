@@ -2,8 +2,10 @@ import SwiftUI
 import UIKit
 import CoreImage
 import AVFoundation
+import PhotosUI
+import RemoteDeskCore
 
-// MARK: - CoreImage QR Code Generator
+// MARK: - CoreImage QR Code Generator & Decoder
 
 public enum DirectP2PQRCodeGenerator {
     private static let context = CIContext(options: nil)
@@ -26,6 +28,35 @@ public enum DirectP2PQRCodeGenerator {
             return nil
         }
         return UIImage(cgImage: cgImage)
+    }
+
+    /// Decodes a QR code string from a `UIImage` using CoreImage `CIDetector`.
+    public static func decodeQRCode(from image: UIImage) -> String? {
+        let ciImage: CIImage?
+        if let cgImage = image.cgImage {
+            ciImage = CIImage(cgImage: cgImage)
+        } else if let existing = image.ciImage {
+            ciImage = existing
+        } else if let pngData = image.pngData() {
+            ciImage = CIImage(data: pngData)
+        } else {
+            ciImage = nil
+        }
+        guard let ciImage else { return nil }
+        guard let detector = CIDetector(
+            ofType: CIDetectorTypeQRCode,
+            context: context,
+            options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
+        ) else {
+            return nil
+        }
+        let messages = detector.features(in: ciImage)
+            .compactMap { ($0 as? CIQRCodeFeature)?.messageString?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if let invite = messages.first(where: { $0.lowercased().hasPrefix(DirectP2PInviteUri.uriPrefix) }) {
+            return invite
+        }
+        return messages.first
     }
 }
 
@@ -85,7 +116,7 @@ public struct DirectP2PQRCodeSheet: View {
                                         .strokeBorder(Color.black.opacity(0.08), lineWidth: 1)
                                 )
                                 .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 4)
-                                .accessibilityLabel("免服务器 P2P 组网口令二维码")
+                                .accessibilityLabel("P2P 组网口令二维码")
                         } else {
                             VStack(spacing: 10) {
                                 Image(systemName: "qrcode")
@@ -100,13 +131,13 @@ public struct DirectP2PQRCodeSheet: View {
                         }
                     }
 
-                    Text("使用另一台设备上的 RemoteDesk 扫码即可加入同一私密 P2P 组网")
+                    Text("使用另一台设备上的 RemoteDesk 扫码即可加入同一 P2P 网络")
                         .font(.subheadline)
                         .foregroundStyle(palette.muted)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 12)
 
-                    // Masked / Revealed URI Box
+                    // Masked / Revealed URI Box (prevent copying masked •••• text)
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("组网口令")
@@ -126,28 +157,42 @@ public struct DirectP2PQRCodeSheet: View {
                             .foregroundStyle(palette.accent)
                         }
 
-                        Text(revealPlainUri ? inviteUri : maskedUri)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(palette.ink)
-                            .lineLimit(revealPlainUri ? 6 : 2)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if revealPlainUri {
+                            Text(inviteUri)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(palette.ink)
+                                .lineLimit(6)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Text(maskedUri)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(palette.ink)
+                                .lineLimit(2)
+                                .textSelection(.disabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contextMenu {
+                                    Button("复制完整组网口令") {
+                                        onCopyUri()
+                                    }
+                                }
+                        }
                     }
                     .rdContentCard(padding: 14, cornerRadius: 16)
 
-                    // Security Notice
-                    HStack(alignment: .top, spacing: 10) {
+                    // Single-line Security Notice
+                    HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.shield.fill")
-                            .font(.title3)
+                            .font(.subheadline)
                             .foregroundStyle(palette.warning)
-                        Text("安全提示：此二维码包含私密组网密钥与设备控制鉴权凭证，拥有同等控制权限，请仅在本人设备间使用；切勿截图发给他人。")
+                        Text("安全提示：口令等同控制权限，请仅限本人设备使用。")
                             .font(.caption)
                             .foregroundStyle(palette.ink)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
                     }
-                    .padding(12)
+                    .padding(11)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.warningSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(palette.warningSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                     RDGlassContainer(spacing: 10) {
                         Button {
@@ -203,6 +248,8 @@ public struct DirectP2PQRScannerSheet: View {
     @State private var scanErrorMessage: String?
     @State private var isScannerPaused: Bool = false
     @State private var errorCooldownTask: Task<Void, Never>?
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var isDecodingPhoto: Bool = false
 
     public init(
         onScannedUri: @escaping @MainActor (String) -> String?,
@@ -246,8 +293,13 @@ public struct DirectP2PQRScannerSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
-                if cameraAvailable && authorizationStatus == .authorized && hasTorch {
-                    ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                        Image(systemName: "photo.on.rectangle")
+                    }
+                    .accessibilityLabel("从相册识别二维码")
+
+                    if cameraAvailable && authorizationStatus == .authorized && hasTorch {
                         Button {
                             torchEnabled.toggle()
                         } label: {
@@ -256,6 +308,13 @@ public struct DirectP2PQRScannerSheet: View {
                         .accessibilityLabel(torchEnabled ? "关闭手电筒" : "开启手电筒")
                     }
                 }
+            }
+        }
+        .onChange(of: selectedPhotoItem) { newItem in
+            guard let newItem else { return }
+            selectedPhotoItem = nil
+            Task { @MainActor in
+                await decodeQRCodeFromPickedPhoto(newItem)
             }
         }
         .onAppear {
@@ -353,23 +412,45 @@ public struct DirectP2PQRScannerSheet: View {
                             .background(Color.black.opacity(0.55), in: Capsule(style: .continuous))
                     }
 
-                    Button {
-                        dismiss()
-                        onFallbackToPaste()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "doc.on.clipboard")
-                                .imageScale(.small)
-                            Text("改为粘贴组网口令")
-                                .font(.subheadline.weight(.semibold))
+                    HStack(spacing: 10) {
+                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                            HStack(spacing: 6) {
+                                if isDecodingPhoto {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .tint(.white)
+                                } else {
+                                    Image(systemName: "photo")
+                                        .imageScale(.small)
+                                }
+                                Text("从相册识图")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.black.opacity(0.62), in: Capsule(style: .continuous))
+                            .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
                         }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(Color.black.opacity(0.62), in: Capsule(style: .continuous))
-                        .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
+
+                        Button {
+                            dismiss()
+                            onFallbackToPaste()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.on.clipboard")
+                                    .imageScale(.small)
+                                Text("粘贴口令")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.black.opacity(0.62), in: Capsule(style: .continuous))
+                            .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 Spacer()
@@ -411,6 +492,23 @@ public struct DirectP2PQRScannerSheet: View {
 
             RDGlassContainer(spacing: 10) {
                 VStack(spacing: 10) {
+                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                        HStack(spacing: 6) {
+                            if isDecodingPhoto {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "photo")
+                                    .imageScale(.small)
+                            }
+                            Text("从相册选择二维码图片")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .rdGlassProminentButton(tint: palette.accent)
+                    .controlSize(.regular)
+
                     Button {
                         dismiss()
                         onFallbackToPaste()
@@ -423,8 +521,15 @@ public struct DirectP2PQRScannerSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .rdGlassProminentButton(tint: palette.accent)
+                    .rdGlassButton(tint: palette.accent)
                     .controlSize(.regular)
+
+                    if let error = scanErrorMessage {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(palette.danger)
+                            .multilineTextAlignment(.center)
+                    }
 
                     if showOpenSettings, let settingsURL = URL(string: UIApplication.openSettingsURLString) {
                         Button {
@@ -455,6 +560,39 @@ public struct DirectP2PQRScannerSheet: View {
         let device = AVCaptureDevice.default(for: .video)
         cameraAvailable = device != nil
         hasTorch = device?.hasTorch ?? false
+    }
+
+    @MainActor
+    private func decodeQRCodeFromPickedPhoto(_ item: PhotosPickerItem) async {
+        isDecodingPhoto = true
+        defer { isDecodingPhoto = false }
+
+        guard let data = try? await item.loadTransferable(type: Data.self),
+              let image = UIImage(data: data) else {
+            showTransientScanError("无法读取所选图片，请重新选择。")
+            return
+        }
+
+        guard let decoded = DirectP2PQRCodeGenerator.decodeQRCode(from: image) else {
+            showTransientScanError("未在图片中识别到有效二维码，请换一张更清晰的二维码图片。")
+            return
+        }
+
+        handleDetectedCode(decoded)
+    }
+
+    @MainActor
+    private func showTransientScanError(_ message: String) {
+        let haptic = UINotificationFeedbackGenerator()
+        haptic.notificationOccurred(.warning)
+        scanErrorMessage = message
+        errorCooldownTask?.cancel()
+        errorCooldownTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            guard !Task.isCancelled else { return }
+            scanErrorMessage = nil
+            isScannerPaused = false
+        }
     }
 
     @MainActor

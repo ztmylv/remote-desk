@@ -4,6 +4,8 @@ import com.remotedesk.android.models.AgentIpcConstants
 import com.remotedesk.android.models.AgentPeerInfoDto
 import com.remotedesk.android.models.DeviceProfile
 import com.remotedesk.android.models.DirectP2PCachedDevice
+import com.remotedesk.android.models.DirectP2PInviteTargetHost
+import com.remotedesk.android.models.DirectP2PInviteUri
 import com.remotedesk.android.models.EasyTierPeerHelpers
 import com.remotedesk.android.models.EasyTierPeerInfo
 import com.remotedesk.android.models.SyncedDeviceInfo
@@ -46,6 +48,7 @@ data class DirectP2PDiscoveredDevice(
     val agentVersion: String?,
     val hardwareSummary: String?,
     val lastSeenUtc: Long,
+    val lanIpv4: String? = null,
 ) {
     fun toSyncedDeviceInfo(): SyncedDeviceInfo = SyncedDeviceInfo(
         id = "p2p:$deviceKey",
@@ -53,7 +56,7 @@ data class DirectP2PDiscoveredDevice(
         name = displayName,
         hostname = hostname,
         virtualIpv4 = virtualIpv4,
-        lanIpv4 = null,
+        lanIpv4 = lanIpv4,
         lanIpv6 = null,
         sunshineReady = sunshineReady,
         sunshinePort = sunshinePort,
@@ -424,6 +427,24 @@ object DirectP2PPeerDiscovery {
         if (target.isNullOrEmpty()) return cachedDevices
         return cachedDevices.filterNot { it.deviceKey.trim().equals(target, ignoreCase = true) }
     }
+
+    /**
+     * Matches a scanned invite's optional targetHost against discovered P2P devices
+     * strictly by priority: deviceKey -> virtualIpv4 -> lanIpv4 -> hostName.
+     */
+    fun findMatchingDevice(
+        targetHost: DirectP2PInviteTargetHost?,
+        devices: List<DirectP2PDiscoveredDevice>,
+    ): DirectP2PDiscoveredDevice? = DirectP2PInviteUri.findBestMatch(
+        targetHost = targetHost,
+        candidates = devices,
+        deviceKeySelector = { it.deviceKey },
+        virtualIpv4Selector = { it.virtualIpv4 },
+        lanIpv4Selector = { it.lanIpv4 },
+        hostNameSelector = { it.hostname },
+        displayNameSelector = { it.displayName },
+        isOnlineSelector = { it.isOnline },
+    )
 
     private fun isBetterRoute(candidate: EasyTierPeerInfo, current: EasyTierPeerInfo): Boolean {
         val candidateRelay = isRelayConnection(candidate.connectionType)

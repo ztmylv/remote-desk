@@ -245,7 +245,6 @@ fun DirectP2PQrDisplayDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalMobilePalette.current
-    val masked = remember(inviteUri) { DirectP2PInviteUri.maskForDisplay(inviteUri) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -308,32 +307,12 @@ fun DirectP2PQrDisplayDialog(
                 )
 
                 Text(
-                    text = masked,
+                    text = "此二维码包含组网口令，请仅使用本人设备扫描；如需复制文本请点下方「复制口令」。",
                     fontSize = 11.5.sp,
-                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 16.sp,
                     color = palette.muted,
                     textAlign = TextAlign.Center,
                 )
-
-                RDSubtleCard(padding = 10.dp, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Warning,
-                            contentDescription = null,
-                            tint = palette.warning,
-                            modifier = Modifier.size(16.dp).padding(top = 1.dp),
-                        )
-                        Text(
-                            text = "此二维码包含私密组网密钥与设备控制鉴权凭证，请仅使用本人设备扫码导入。",
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            color = palette.muted,
-                        )
-                    }
-                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -447,7 +426,7 @@ fun DirectP2PQrScannerDialog(
                             modifier = Modifier.size(21.dp),
                         )
                         Text(
-                            text = "扫码导入 P2P 组网",
+                            text = "扫码加入网络",
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.ink,
@@ -490,7 +469,7 @@ fun DirectP2PQrScannerDialog(
                     }
 
                     Text(
-                        text = "请将电脑端或其他设备展示的 P2P 组网二维码对准取景框",
+                        text = "对准电脑端展示的二维码，识别后将自动加入并连接",
                         fontSize = 12.sp,
                         color = palette.muted,
                         textAlign = TextAlign.Center,
@@ -557,7 +536,7 @@ fun DirectP2PQrScannerDialog(
                     ) {
                         Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("相册识别", fontSize = 13.sp)
+                        Text("相册识图", fontSize = 13.sp)
                     }
                     RDPrimaryButton(
                         onClick = onFallbackPaste,
@@ -566,7 +545,7 @@ fun DirectP2PQrScannerDialog(
                     ) {
                         Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("手动粘贴口令", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("粘贴口令", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

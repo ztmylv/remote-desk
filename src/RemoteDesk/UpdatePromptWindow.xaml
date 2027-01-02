@@ -143,7 +143,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Border Background="{DynamicResource SurfaceSubtle}"
                                 CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
-                            <TextBlock x:Name="CurrentVersionText" Text="v2.5.0"
+                            <TextBlock x:Name="CurrentVersionText" Text="v2.5.1"
                                        FontSize="12.5" FontWeight="Medium"
                                        Foreground="{DynamicResource Muted}" />
                         </Border>

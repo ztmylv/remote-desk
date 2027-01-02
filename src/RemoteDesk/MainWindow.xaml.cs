@@ -37,7 +37,8 @@ internal sealed record DeviceListItem(
     bool IsDirectP2P = false,
     bool IsPublicRelay = false,
     string? PublicRelayTooltip = null,
-    DirectP2PDiscoveredDevice? DirectP2PDevice = null)
+    DirectP2PDiscoveredDevice? DirectP2PDevice = null,
+    bool IsHighlightedTarget = false)
 {
     public string UniqueKey => DirectP2PDevice is not null
         ? $"p2p:{DirectP2PDevice.DeviceKey}"
@@ -643,7 +644,7 @@ public partial class MainWindow : Window
         }
         if (SelectedListItem is { IsDirectP2P: true } p2pItem)
         {
-            ShowStatus($"「{p2pItem.Name}」由免服务器 P2P 组网自动发现并按设备身份绑定，如需修改显示名称请点击「重命名」。");
+            ShowStatus($"「{p2pItem.Name}」由 P2P 直连组网自动发现，如需修改显示名称请点击「重命名」。");
             return;
         }
         if (SelectedListItem is { IsLocalDevice: true, LocalProfile: null })
@@ -756,9 +757,9 @@ public partial class MainWindow : Window
 
         pendingRemovalItem = item;
         RemovalMessage.Text = item.IsCloudSynced
-            ? $"确定要从云端同步账号中永久移除「{item.Name}」吗？"
+            ? $"确定要从账号同步列表中移除「{item.Name}」吗？"
             : item.IsDirectP2P
-                ? $"确定要从本地免服务器 P2P 缓存中移除「{item.Name}」吗？若该设备仍在同一私密组网中在线，下次刷新将自动重新发现。"
+                ? $"确定要从本地 P2P 缓存中移除「{item.Name}」吗？若该设备仍在同一网络中在线，下次刷新会重新出现。"
                 : $"将从本机列表中移除「{item.Name}」。之后可以重新添加该电脑。";
         DeviceView.Visibility = Visibility.Collapsed;
         EditorView.Visibility = Visibility.Collapsed;
@@ -1214,6 +1215,8 @@ public partial class MainWindow : Window
         if (SelectedListItem is not { } item)
             return;
 
+        CancelPendingDirectConnect(clearHighlight: false);
+
         if (item.IsLocalDevice)
         {
             ShowStatus("当前设备为本机，无需远控自己。", warning: true);
@@ -1302,7 +1305,7 @@ public partial class MainWindow : Window
 
             if (TryGetActiveAgentAuthKey(out var authKey))
             {
-                ShowStatus($"正在尝试对 {item.HostAddress} 执行静默自动配对…");
+                ShowStatus($"正在为 {item.HostAddress} 自动配对…");
                 var localHostName = HostServiceManager.GetLocalNetworkInfo().HostName;
                 var autoRes = await autoPairOrchestrator.NativeAutoPairAsync(
                     gsClient,
@@ -1313,7 +1316,7 @@ public partial class MainWindow : Window
                     securityPin: null);
                 if (autoRes.IsSuccess)
                 {
-                    ShowStatus($"已自动完成对「{item.Name}」的零 PIN 安全配对，可直接点击「发起高刷连接」。");
+                    ShowStatus($"已完成「{item.Name}」自动配对，可直接点击「发起高刷连接」。");
                     return;
                 }
                 if (autoRes.Status is AutoPairStatus.NeedSecurityPin or AutoPairStatus.InvalidSecurityPin)
@@ -1453,6 +1456,49 @@ public partial class MainWindow : Window
                 defaultStream));
         }
 
+        // Pin and highlight newly scanned/imported target host at the top of DeviceList.
+        if (pendingDirectConnectTarget is not null || !string.IsNullOrWhiteSpace(highlightedDirectConnectDeviceKey))
+        {
+            var matchIdx = -1;
+            if (pendingDirectConnectTarget is { } activeTarget)
+            {
+                var bestRank = int.MaxValue;
+                for (var i = 0; i < items.Count; i++)
+                {
+                    if (items[i].IsLocalDevice)
+                        continue;
+
+                    var rank = items[i].DirectP2PDevice is { } dpDev
+                        ? DirectP2PPeerDiscovery.GetTargetHostMatchRank(dpDev, activeTarget)
+                        : (items[i].SyncedDevice is { } syncDev
+                            ? DirectP2PPeerDiscovery.GetTargetHostMatchRank(syncDev, activeTarget)
+                            : int.MaxValue);
+                    if (rank < bestRank)
+                    {
+                        bestRank = rank;
+                        matchIdx = i;
+                    }
+                }
+            }
+
+            if (matchIdx < 0 && !string.IsNullOrWhiteSpace(highlightedDirectConnectDeviceKey))
+            {
+                matchIdx = items.FindIndex(i =>
+                    !i.IsLocalDevice &&
+                    (string.Equals(i.DirectP2PDevice?.DeviceKey, highlightedDirectConnectDeviceKey, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(i.SyncedDevice?.DeviceKey, highlightedDirectConnectDeviceKey, StringComparison.OrdinalIgnoreCase)));
+            }
+
+            if (matchIdx >= 0)
+            {
+                var matchedItem = items[matchIdx] with { IsHighlightedTarget = true };
+                items.RemoveAt(matchIdx);
+                items.Insert(0, matchedItem);
+                if (string.IsNullOrEmpty(selectUniqueKey))
+                    selectUniqueKey = matchedItem.UniqueKey;
+            }
+        }
+
         var resolvedIndex = -1;
         if (!string.IsNullOrEmpty(selectUniqueKey))
             resolvedIndex = items.FindIndex(i => string.Equals(i.UniqueKey, selectUniqueKey, StringComparison.Ordinal));
@@ -1588,17 +1634,17 @@ public partial class MainWindow : Window
         {
             if (!p2p.IsOnline)
             {
-                DeviceActiveModeText.Text = "免服务器 P2P · 离线";
+                DeviceActiveModeText.Text = "P2P · 离线";
                 DeviceActiveModeBadge.SetResourceReference(Border.BackgroundProperty, "SurfaceSubtle");
                 DeviceActiveModeText.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
                 DeviceHostText.Text = !string.IsNullOrWhiteSpace(p2p.VirtualIpv4)
                     ? $"上次虚拟 IP {p2p.VirtualIpv4}"
                     : "待发现虚拟 IP";
-                DeviceSecondaryText.Text = "重启换 IP 后将按设备身份自动重绑";
+                DeviceSecondaryText.Text = "上线后会自动更新地址";
             }
             else if (p2p.IsPublicRelay)
             {
-                DeviceActiveModeText.Text = "免服务器 P2P · 公共中继";
+                DeviceActiveModeText.Text = "P2P · 公共中继";
                 DeviceActiveModeBadge.SetResourceReference(Border.BackgroundProperty, "WarningSoft");
                 DeviceActiveModeText.SetResourceReference(TextBlock.ForegroundProperty, "Warning");
                 DeviceHostText.Text = !string.IsNullOrWhiteSpace(p2p.VirtualIpv4)
@@ -1610,7 +1656,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                DeviceActiveModeText.Text = "免服务器 P2P · 直连在线";
+                DeviceActiveModeText.Text = "P2P 直连";
                 DeviceActiveModeBadge.SetResourceReference(Border.BackgroundProperty, "ReadySoft");
                 DeviceActiveModeText.SetResourceReference(TextBlock.ForegroundProperty, "Ready");
                 DeviceHostText.Text = !string.IsNullOrWhiteSpace(p2p.VirtualIpv4)
@@ -1657,8 +1703,8 @@ public partial class MainWindow : Window
 
         if (item.IsPublicRelay && item.IsOnline && DevicePublicRelayBanner is not null)
         {
-            var rttText = item.DirectP2PDevice?.LatencyMs is { } ms ? $"（当前 RTT 约 {ms:0.#} ms）" : "";
-            DevicePublicRelayDetailText.Text = $"P2P 打洞暂未成功，当前经 EasyTier 公共节点中继连通{rttText}，仍可直接连接。建议先切「省流」画质预设，或前往「网络节点」配置自建中继。";
+            var rttText = item.DirectP2PDevice?.LatencyMs is { } ms ? $"（RTT 约 {ms:0.#} ms）" : "";
+            DevicePublicRelayDetailText.Text = $"当前经公共节点中继连通{rttText}，仍可直接连接。如画面卡顿可切「省流」画质，或在「网络节点」添加自建中继。";
             DevicePublicRelayBanner.Visibility = Visibility.Visible;
         }
         else if (DevicePublicRelayBanner is not null)
@@ -1877,10 +1923,12 @@ public partial class MainWindow : Window
     {
         var netInfo = HostServiceManager.GetLocalNetworkInfo();
         var effectiveName = DeviceIdentityHelper.GetEffectiveLocalDeviceName(settings.LocalDeviceName, netInfo.HostName);
-        var ipText = currentEasyTierVirtualIpv4
-            ?? settings.Account?.AssignedVirtualIpv4
-            ?? netInfo.IPv4Addresses.FirstOrDefault()
-            ?? "当前电脑";
+        var activeVirtualIp = IsDirectP2PMode()
+            ? currentEasyTierVirtualIpv4
+            : (currentEasyTierVirtualIpv4 ?? (IsAccountLoggedIn() ? settings.Account?.AssignedVirtualIpv4 : null));
+        var ipText = !string.IsNullOrWhiteSpace(activeVirtualIp)
+            ? activeVirtualIp
+            : (netInfo.IPv4Addresses.FirstOrDefault() ?? "当前电脑");
 
         if (SidebarLocalDeviceNameText is not null)
             SidebarLocalDeviceNameText.Text = effectiveName;

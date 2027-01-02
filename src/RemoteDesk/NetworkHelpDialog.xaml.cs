@@ -71,18 +71,17 @@ public partial class NetworkHelpDialog : Window
     private void CopyPromptClicked(object sender, RoutedEventArgs e)
     {
         var scenario = GetSelectedScenario();
-        try
+        if (WindowsClipboardHelper.TrySetText(scenario.Prompt, out var error))
         {
-            Clipboard.SetText(scenario.Prompt);
             CopyConfirmText.Text = $"已复制「{scenario.Title}」提示词，可直接粘贴给 AI Agent";
             CopyConfirmBadge.Visibility = Visibility.Visible;
             CopyPromptButtonText.Text = "已复制";
             _copyFeedbackTimer.Stop();
             _copyFeedbackTimer.Start();
         }
-        catch (Exception ex)
+        else
         {
-            MessageBox.Show(this, $"无法写入剪贴板：{ex.Message}", "复制失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, error ?? "剪贴板正被其他程序占用，请稍后重试。", "复制失败", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 

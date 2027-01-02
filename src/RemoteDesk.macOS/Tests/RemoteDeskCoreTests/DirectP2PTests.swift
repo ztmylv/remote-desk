@@ -212,6 +212,181 @@ final class DirectP2PTests: XCTestCase {
         }
     }
 
+    // MARK: - TargetHost Round-Trip, Backward Compatibility, Masked Detection & Matching
+
+    func testInviteUriTargetHostRoundTripAndWireSchema() throws {
+        let host = DirectP2PInviteTargetHost(
+            deviceKey: "dev-mac-001",
+            hostName: "Studio-Mac",
+            virtualIpv4: "10.126.126.42/24",
+            lanIpv4: "192.168.1.88"
+        )
+        XCTAssertEqual(host.virtualIpv4, "10.126.126.42")
+        XCTAssertEqual(host.lanIpv4, "192.168.1.88")
+        XCTAssertFalse(host.isEmpty)
+
+        let payload = try DirectP2PInviteUri.generate(
+            label: "工作站直连",
+            peerUrls: ["tcp://public.easytier.cn:11010"],
+            targetHost: host
+        )
+        let uri = try DirectP2PInviteUri.format(payload)
+        let encodedBody = String(uri.dropFirst(DirectP2PInviteUri.uriPrefix.count))
+        let decodedJson = try XCTUnwrap(base64UrlDecodeToUtf8(encodedBody))
+        let wireObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(decodedJson.utf8)) as? [String: Any])
+
+        // Wire JSON must strictly use "h": { "k", "n", "v", "l" }
+        let hObj = try XCTUnwrap(wireObj["h"] as? [String: Any])
+        XCTAssertEqual(hObj["k"] as? String, "dev-mac-001")
+        XCTAssertEqual(hObj["n"] as? String, "Studio-Mac")
+        XCTAssertEqual(hObj["v"] as? String, "10.126.126.42")
+        XCTAssertEqual(hObj["l"] as? String, "192.168.1.88")
+
+        let parsed = try DirectP2PInviteUri.parse(uri)
+        XCTAssertEqual(parsed.targetHost, host)
+
+        // Partial TargetHost omits nil fields in JSON.
+        let partialHost = DirectP2PInviteTargetHost(deviceKey: "dev-only-key", hostName: nil, virtualIpv4: nil, lanIpv4: "192.168.10.5")
+        let keyDir = tempDir.appendingPathComponent("keys-targethost", isDirectory: true)
+        let cfg = try DirectP2PConfig.createProtected(
+            networkName: "rdp2p-9f3a7c1e4b820d6a",
+            plaintextNetworkSecret: "K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8",
+            label: "主机",
+            keyDirectoryOverride: keyDir
+        )
+        let partialUri = try DirectP2PInviteUri.format(
+            config: cfg,
+            plaintextNetworkSecret: "K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8",
+            includeCustomPeers: false,
+            targetHost: partialHost
+        )
+        let partialBody = String(partialUri.dropFirst(DirectP2PInviteUri.uriPrefix.count))
+        let partialJson = try XCTUnwrap(base64UrlDecodeToUtf8(partialBody))
+        let partialObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(partialJson.utf8)) as? [String: Any])
+        let partialH = try XCTUnwrap(partialObj["h"] as? [String: Any])
+        XCTAssertEqual(partialH["k"] as? String, "dev-only-key")
+        XCTAssertEqual(partialH["l"] as? String, "192.168.10.5")
+        XCTAssertNil(partialH["n"])
+        XCTAssertNil(partialH["v"])
+
+        let parsedPartial = try DirectP2PInviteUri.parse(partialUri)
+        XCTAssertEqual(parsedPartial.targetHost, partialHost)
+
+        // Empty TargetHost omits "h" completely.
+        let emptyHost = DirectP2PInviteTargetHost(deviceKey: "  ", hostName: nil, virtualIpv4: "127.0.0.1", lanIpv4: "not-an-ip")
+        XCTAssertTrue(emptyHost.isEmpty)
+        let noHostUri = try DirectP2PInviteUri.format(
+            config: cfg,
+            plaintextNetworkSecret: "K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8",
+            includeCustomPeers: false,
+            targetHost: emptyHost
+        )
+        let noHostBody = String(noHostUri.dropFirst(DirectP2PInviteUri.uriPrefix.count))
+        let noHostJson = try XCTUnwrap(base64UrlDecodeToUtf8(noHostBody))
+        let noHostObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(noHostJson.utf8)) as? [String: Any])
+        XCTAssertNil(noHostObj["h"])
+
+        // Backward compatibility: legacy URI without "h" and URI with empty "h": {} both decode targetHost as nil.
+        let legacyUri = "remotedesk://p2p/v1/" + base64UrlEncodeUtf8(#"{"v":1,"n":"rdp2p-9f3a7c1e4b820d6a","s":"K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8"}"#)
+        let parsedLegacy = try DirectP2PInviteUri.parse(legacyUri)
+        XCTAssertNil(parsedLegacy.targetHost)
+
+        let emptyHObjUri = "remotedesk://p2p/v1/" + base64UrlEncodeUtf8(#"{"v":1,"n":"rdp2p-9f3a7c1e4b820d6a","s":"K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8","h":{}}"#)
+        let parsedEmptyH = try DirectP2PInviteUri.parse(emptyHObjUri)
+        XCTAssertNil(parsedEmptyH.targetHost)
+    }
+
+    func testInviteUriDetectsMaskedPlaceholdersBeforeBase64Decode() throws {
+        let validPayload = try DirectP2PInviteUri.generate()
+        let validUri = try DirectP2PInviteUri.format(validPayload)
+        let maskedUri = DirectP2PInviteUri.maskForDisplay(validUri)
+
+        let maskedCases = [
+            maskedUri,
+            "remotedesk://p2p/v1/eyJ2Ij\u{2022}\u{2022}\u{2022}\u{2022}abcd",
+            "remotedesk://p2p/v1/eyJ2Ij\u{2026}abcd",
+            "remotedesk://p2p/v1/eyJ2Ij***abcd",
+            "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}",
+        ]
+
+        for sample in maskedCases {
+            let (payload, err) = DirectP2PInviteUri.tryParse(sample)
+            XCTAssertNil(payload)
+            XCTAssertEqual(err, DirectP2PInviteUri.maskedInviteErrorMessage)
+            XCTAssertEqual(err, "你粘贴的是隐藏后的口令，请点「复制口令」按钮获取完整内容。")
+            XCTAssertThrowsError(try DirectP2PInviteUri.parse(sample)) { thrown in
+                XCTAssertEqual(thrown.localizedDescription, DirectP2PInviteUri.maskedInviteErrorMessage)
+            }
+        }
+    }
+
+    func testTargetHostMatchingPriorityOrder() {
+        let target = DirectP2PInviteTargetHost(
+            deviceKey: "key-target",
+            hostName: "Workstation",
+            virtualIpv4: "10.126.126.50",
+            lanIpv4: "192.168.1.50"
+        )
+
+        struct Candidate: Equatable {
+            let id: String
+            let key: String?
+            let vIp: String?
+            let lIp: String?
+            let host: String?
+        }
+
+        let byHost = Candidate(id: "host", key: "key-other-1", vIp: "10.126.126.91", lIp: "192.168.1.91", host: "WORKSTATION")
+        let byLan = Candidate(id: "lan", key: "key-other-2", vIp: "10.126.126.92", lIp: "192.168.1.50", host: "Other-2")
+        let byVirtual = Candidate(id: "virtual", key: "key-other-3", vIp: "10.126.126.50/24", lIp: "192.168.1.93", host: "Other-3")
+        let byKey = Candidate(id: "key", key: "KEY-TARGET", vIp: "10.126.126.99", lIp: "192.168.1.99", host: "Renamed-PC")
+        let unmatched = Candidate(id: "none", key: "key-other-4", vIp: "10.126.126.94", lIp: "192.168.1.94", host: "Unrelated")
+
+        // Priority: deviceKey > virtualIpv4 > lanIpv4 > hostName
+        XCTAssertEqual(
+            target.findBestMatch(in: [unmatched, byHost, byLan, byVirtual, byKey], deviceKey: \.key, virtualIpv4: \.vIp, lanIpv4: \.lIp, hostName: \.host),
+            byKey
+        )
+        XCTAssertEqual(
+            target.findBestMatch(in: [unmatched, byHost, byLan, byVirtual], deviceKey: \.key, virtualIpv4: \.vIp, lanIpv4: \.lIp, hostName: \.host),
+            byVirtual
+        )
+        XCTAssertEqual(
+            target.findBestMatch(in: [unmatched, byHost, byLan], deviceKey: \.key, virtualIpv4: \.vIp, lanIpv4: \.lIp, hostName: \.host),
+            byLan
+        )
+        XCTAssertEqual(
+            target.findBestMatch(in: [unmatched, byHost], deviceKey: \.key, virtualIpv4: \.vIp, lanIpv4: \.lIp, hostName: \.host),
+            byHost
+        )
+        XCTAssertNil(
+            target.findBestMatch(in: [unmatched], deviceKey: \.key, virtualIpv4: \.vIp, lanIpv4: \.lIp, hostName: \.host)
+        )
+
+        // DirectP2PDiscoveredDevice convenience overload
+        let discoveredHostMatch = DirectP2PDiscoveredDevice(
+            deviceKey: "dev-other",
+            displayName: "Workstation",
+            hostname: "Workstation",
+            virtualIpv4: "10.126.126.77",
+            isOnline: true,
+            isPublicRelay: false,
+            connectionType: EasyTierPeerHelpers.connectionTypeP2P,
+            sunshineReady: true
+        )
+        let discoveredKeyMatch = DirectP2PDiscoveredDevice(
+            deviceKey: "key-target",
+            displayName: "Renamed-Workstation",
+            hostname: "Renamed-Workstation",
+            virtualIpv4: "10.126.126.88",
+            isOnline: true,
+            isPublicRelay: false,
+            connectionType: EasyTierPeerHelpers.connectionTypeP2P,
+            sunshineReady: true
+        )
+        XCTAssertEqual(target.findBestMatch(in: [discoveredHostMatch, discoveredKeyMatch])?.deviceKey, "key-target")
+    }
+
     // MARK: - EasyTierConfig Multi-PeerUrls & No-Tun TOML
 
     func testEasyTierConfigMultiPeerUrlsAndNoTunToml() throws {

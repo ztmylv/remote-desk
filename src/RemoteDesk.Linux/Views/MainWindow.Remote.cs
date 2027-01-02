@@ -31,7 +31,8 @@ internal sealed record DeviceListItem(
     bool IsLocalDevice = false,
     bool IsDirectP2P = false,
     DirectP2PDiscoveredDevice? DirectP2PDevice = null,
-    bool IsPublicRelay = false)
+    bool IsPublicRelay = false,
+    bool IsPendingAutoConnect = false)
 {
     public string UniqueKey => DirectP2PDevice is not null
         ? $"p2p:{DirectP2PDevice.DeviceKey}"
@@ -248,7 +249,8 @@ internal sealed record DeviceListItem(
         DirectP2PDiscoveredDevice p2p,
         StreamOptions defaultStream,
         bool isControlledByLocal = false,
-        string? displayNameOverride = null)
+        string? displayNameOverride = null,
+        bool isPendingAutoConnect = false)
     {
         var displayName = !string.IsNullOrWhiteSpace(displayNameOverride)
             ? displayNameOverride.Trim()
@@ -311,7 +313,8 @@ internal sealed record DeviceListItem(
             IsLocalDevice: false,
             IsDirectP2P: true,
             DirectP2PDevice: p2p,
-            IsPublicRelay: p2p.IsOnline && p2p.IsPublicRelay);
+            IsPublicRelay: p2p.IsOnline && p2p.IsPublicRelay,
+            IsPendingAutoConnect: isPendingAutoConnect);
     }
 }
 
@@ -344,15 +347,22 @@ public partial class MainWindow
 
         DeviceListSubtitleText.Text = mode switch
         {
-            NetworkMode.DirectP2P => "免服务器 P2P + 手动主机",
-            NetworkMode.CloudSync => "云同步设备 + 手动主机",
+            NetworkMode.DirectP2P => "P2P 直连 + 手动主机",
+            NetworkMode.CloudSync => "账号同步 + 手动主机",
             _ => "手动局域网 / 公网主机",
         };
 
+        string? pendingMatchedKey = null;
         if (mode == NetworkMode.DirectP2P)
         {
+            var pendingMatched = pendingQrTargetHost is not null
+                ? DirectP2PPeerDiscovery.FindMatchingTargetHost(directP2PDevices, pendingQrTargetHost)
+                : null;
+            pendingMatchedKey = pendingMatched is not null ? $"p2p:{pendingMatched.DeviceKey}" : null;
+
             foreach (var p2p in directP2PDevices
-                .OrderByDescending(d => d.IsOnline)
+                .OrderByDescending(d => pendingMatched is not null && string.Equals(d.DeviceKey, pendingMatched.DeviceKey, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(d => d.IsOnline)
                 .ThenBy(d => d.DisplayName, StringComparer.OrdinalIgnoreCase))
             {
                 var isLocalControlling = IsHostControlledByLocal(p2p.VirtualIpv4, p2p.DeviceKey);
@@ -361,12 +371,15 @@ public partial class MainWindow
                             !string.IsNullOrWhiteSpace(customAlias)
                     ? customAlias
                     : p2p.DisplayName;
+                var isPendingTarget = pendingMatched is not null &&
+                    string.Equals(p2p.DeviceKey, pendingMatched.DeviceKey, StringComparison.OrdinalIgnoreCase);
 
                 items.Add(DeviceListItem.FromDirectP2PDevice(
                     p2p,
                     defaultStream,
                     isControlledByLocal: isLocalControlling,
-                    displayNameOverride: alias));
+                    displayNameOverride: alias,
+                    isPendingAutoConnect: isPendingTarget));
 
                 if (!string.IsNullOrWhiteSpace(p2p.VirtualIpv4))
                     managedHosts.Add(p2p.VirtualIpv4);
@@ -422,18 +435,26 @@ public partial class MainWindow
 
         if (!hasSelfItem && (items.Count > 0 || (mode == NetworkMode.DirectP2P && settings.DirectP2P is { Enabled: true, HasCredentials: true })))
         {
-            items.Insert(0, DeviceListItem.FromLocalSelf(
+            var selfItem = DeviceListItem.FromLocalSelf(
                 localName,
                 localVirtualIp ?? netInfo.IPv4Addresses.FirstOrDefault(),
-                defaultStream));
+                defaultStream);
+            // Keep pending auto-connect target pinned at index 0 above local self.
+            if (!string.IsNullOrEmpty(pendingMatchedKey) && items.Count > 0 && items[0].IsPendingAutoConnect)
+                items.Insert(1, selfItem);
+            else
+                items.Insert(0, selfItem);
         }
 
+        var effectiveSelectKey = !string.IsNullOrEmpty(selectUniqueKey)
+            ? selectUniqueKey
+            : pendingMatchedKey;
         var resolvedIndex = -1;
-        if (!string.IsNullOrEmpty(selectUniqueKey))
-            resolvedIndex = items.FindIndex(i => string.Equals(i.UniqueKey, selectUniqueKey, StringComparison.Ordinal));
+        if (!string.IsNullOrEmpty(effectiveSelectKey))
+            resolvedIndex = items.FindIndex(i => string.Equals(i.UniqueKey, effectiveSelectKey, StringComparison.Ordinal));
         if (resolvedIndex < 0 && items.Count > 0)
         {
-            if (index == 0 && string.IsNullOrEmpty(selectUniqueKey))
+            if (index == 0 && string.IsNullOrEmpty(effectiveSelectKey))
             {
                 var firstRemote = items.FindIndex(i => !i.IsLocalDevice);
                 resolvedIndex = firstRemote >= 0 ? firstRemote : 0;
@@ -485,6 +506,9 @@ public partial class MainWindow
         if (isRefreshingDevices)
             return;
 
+        if (pendingQrTargetHost is not null && SelectedListItem is { IsPendingAutoConnect: false })
+            CancelPendingQrAutoConnect();
+
         if (SelectedListItem is not null && currentPage != AppPage.Remote)
             NavigateTo(AppPage.Remote);
         ShowDevice();
@@ -525,9 +549,9 @@ public partial class MainWindow
 
         if (item.IsPublicRelay && item.DirectP2PDevice is { } relayDev)
         {
-            var rttInfo = relayDev.LatencyMs is { } ms ? $"（当前 RTT {ms:0.#} ms" : "（当前经公共引导节点中继";
+            var rttInfo = relayDev.LatencyMs is { } ms ? $"（当前延迟 {ms:0.#} ms" : "（当前经公共节点中继";
             var protoInfo = !string.IsNullOrWhiteSpace(relayDev.Protocol) ? $" · {relayDev.Protocol.ToUpperInvariant()}）" : "）";
-            DevicePublicRelayTipText.Text = $"两端 NAT 穿透暂未直连{rttInfo}{protoInfo}，仍可直接发起远控；建议一键切至省流画质预设或部署自建中继以获得更高码率。";
+            DevicePublicRelayTipText.Text = $"当前经公共节点中继连接{rttInfo}{protoInfo}，仍可直接远控；建议切换省流预设或配置自建中继以获得更高码率。";
         }
 
         if (item.IsLocalDevice)
@@ -577,7 +601,7 @@ public partial class MainWindow
             }
             else
             {
-                DeviceSecondaryText.Text = "离线缓存 · 重启换 IP 后将按 DeviceKey 自动重绑";
+                DeviceSecondaryText.Text = "离线缓存 · 重新上线后将自动更新地址";
             }
 
             DeleteDeviceButton.Content = p2p.IsOnline ? "移除缓存" : "移除离线设备";
@@ -641,12 +665,12 @@ public partial class MainWindow
         else if (item is { IsDirectP2P: true })
         {
             ActionEngineHint.Text = item.IsPublicRelay
-                ? "免服务器 P2P 公共中继兜底 · 离线密钥自动配对与全功能协同"
-                : "免服务器 P2P 直连 · 离线派生密钥自动配对与全功能协同";
+                ? "P2P 公共中继连接 · 支持自动配对与远控"
+                : "P2P 直连模式 · 支持自动配对与远控";
         }
         else if (item is { IsCloudSynced: true })
         {
-            ActionEngineHint.Text = "同账号设备免配对一键直连 · 自动选路与锁屏协同";
+            ActionEngineHint.Text = "同账号设备直连 · 自动选路与自动配对";
         }
         else
         {
@@ -1358,8 +1382,8 @@ public partial class MainWindow
         if (string.IsNullOrEmpty(plainAuthKey))
         {
             ShowStatus(IsDirectP2PMode()
-                ? "轻控制台需要有效的 P2P 离线派生鉴权密钥，请先在「网络节点」创建或导入私密组网口令。"
-                : "轻控制台需要同账号 HMAC 安全认证密钥，请先在「网络节点」登录账号并同步。", warning: true);
+                ? "请先在「网络节点」创建或加入 P2P 网络后再打开轻控制台。"
+                : "请先在「网络节点」登录账号并同步后再打开轻控制台。", warning: true);
             return;
         }
 
@@ -1386,7 +1410,7 @@ public partial class MainWindow
             if (p2p is not null)
             {
                 await EnsureEasyTierPeersFreshForConnectAsync(p2p.VirtualIpv4);
-                ShowStatus($"正在通过免服务器 P2P 链路连接「{item.Name}」轻控制台…");
+                ShowStatus($"正在通过 P2P 网络连接「{item.Name}」轻控制台…");
                 using var probeClient = new AgentPeerClient();
                 var (ok, info, err) = await probeClient.GetInfoAsync(targetHost, agentPort, plainAuthKey);
                 if (!ok || info is null)
@@ -1562,12 +1586,12 @@ public partial class MainWindow
             var activeAuthKey = GetEffectiveAgentAuthKey();
             if (!string.IsNullOrEmpty(activeAuthKey))
             {
-                ShowStatus($"正在尝试对 {item.HostAddress} 执行静默自动配对…");
+                ShowStatus($"正在对 {item.HostAddress} 进行自动配对…");
                 var autoRes = await autoPairOrchestrator.NativeAutoPairAsync(
                     gsClient, item.HostAddress, AgentIpcConstants.DefaultAgentPort, activeAuthKey, GetEffectiveLocalDeviceName(), securityPin: null);
                 if (autoRes.IsSuccess)
                 {
-                    ShowStatus($"已自动完成对「{item.Name}」的零 PIN 安全配对，可直接点击「一键高刷连接」。");
+                    ShowStatus($"已完成对「{item.Name}」的自动配对，可直接点击「一键高刷连接」。");
                     return;
                 }
                 if (autoRes.Status is AutoPairStatus.NeedSecurityPin or AutoPairStatus.InvalidSecurityPin)
@@ -1609,7 +1633,7 @@ public partial class MainWindow
         var plainAuthKey = GetEffectiveDirectP2PAuthKey();
         if (string.IsNullOrEmpty(plainAuthKey))
         {
-            ShowStatus("缺少有效的免服务器 P2P 鉴权密钥，请在「网络节点」检查组网口令。", warning: true);
+            ShowStatus("未找到有效的 P2P 组网配置，请在「网络节点」检查组网口令。", warning: true);
             return;
         }
 
@@ -1633,7 +1657,7 @@ public partial class MainWindow
                     !string.IsNullOrWhiteSpace(d.VirtualIpv4));
                 if (rebound is null)
                 {
-                    ShowStatus($"设备「{item.Name}」当前离线，待上线后将自动按 DeviceKey 重绑虚拟 IP。", warning: true);
+                    ShowStatus($"设备「{item.Name}」当前离线，重新上线后将自动更新地址。", warning: true);
                     return;
                 }
                 p2p = rebound;
@@ -1642,8 +1666,8 @@ public partial class MainWindow
 
             await EnsureEasyTierPeersFreshForConnectAsync(targetHost);
             ShowStatus(p2p.IsPublicRelay
-                ? $"正在通过公共中继链路探测「{item.Name}」（带宽受限，不断连）…"
-                : $"正在通过免服务器 P2P 链路探测「{item.Name}」…");
+                ? $"正在通过公共中继连接「{item.Name}」…"
+                : $"正在通过 P2P 网络连接「{item.Name}」…");
 
             using var probePeerClient = new AgentPeerClient();
             var (probeOk, peerInfo, probeErr) = await probePeerClient.GetInfoAsync(targetHost, agentPort, plainAuthKey);
@@ -1702,7 +1726,7 @@ public partial class MainWindow
 
             if (needsPair)
             {
-                ShowStatus($"正在为「{item.Name}」执行免服务器 P2P 静默安全配对…");
+                ShowStatus($"正在为「{item.Name}」自动配对…");
                 using var identity = GameStreamIdentity.LoadOrCreate();
                 var gsClient = new GameStreamClient(identity);
                 var result = await autoPairOrchestrator.NativeAutoPairAsync(
@@ -1740,7 +1764,7 @@ public partial class MainWindow
 
                 if (forcePair)
                 {
-                    ShowStatus($"已完成「{item.Name}」静默配对，可直接点击「一键高刷连接」。");
+                    ShowStatus($"已完成「{item.Name}」自动配对，可直接点击「一键高刷连接」。");
                     return;
                 }
             }
@@ -1868,7 +1892,7 @@ public partial class MainWindow
                         return;
                     }
 
-                    ShowStatus($"正在为「{synced.Name}」执行静默安全配对…");
+                    ShowStatus($"正在为「{synced.Name}」自动配对…");
                     using var identity = GameStreamIdentity.LoadOrCreate();
                     var gsClient = new GameStreamClient(identity);
                     var result = await autoPairOrchestrator.NativeAutoPairAsync(
@@ -1906,7 +1930,7 @@ public partial class MainWindow
 
                     if (forcePair)
                     {
-                        ShowStatus($"已完成「{synced.Name}」静默配对，可直接点击「一键高刷连接」。");
+                        ShowStatus($"已完成「{synced.Name}」自动配对，可直接点击「一键高刷连接」。");
                         return;
                     }
                 }
@@ -2092,6 +2116,9 @@ public partial class MainWindow
 
     private void OpenNativeSessionWindow(DeviceProfile device, string targetHost, DeviceListItem? listItem)
     {
+        if (pendingQrTargetHost is not null)
+            CancelPendingQrAutoConnect();
+
         if (activeStreamWindows.TryGetValue(targetHost, out var existing))
         {
             if (existing.WindowState == WindowState.Minimized)

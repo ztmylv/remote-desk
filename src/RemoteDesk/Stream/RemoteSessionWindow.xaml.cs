@@ -240,7 +240,7 @@ public partial class RemoteSessionWindow : Window
 
         if (!hasPeer)
         {
-            const string tip = "需要同账号云同步或免服务器 P2P 组网且对方启用被控服务";
+            const string tip = "需要账号同步或 P2P 直连组网，且对方已开启被控服务";
             UploadFilesBtn.ToolTip = tip;
             ClipboardSyncBtn.ToolTip = tip;
             PrivacyBtn.ToolTip = tip;
@@ -1102,10 +1102,9 @@ public partial class RemoteSessionWindow : Window
         string? sha = null;
         try
         {
-            if (Clipboard.ContainsText())
+            if (WindowsClipboardHelper.TryGetText(out var text) && !string.IsNullOrEmpty(text))
             {
-                var text = Clipboard.GetText();
-                if (!string.IsNullOrEmpty(text) && text.Length <= InteractiveClipboardController.MaxTextLength)
+                if (text.Length <= InteractiveClipboardController.MaxTextLength)
                 {
                     sha = InteractiveClipboardController.ComputePayloadSha256("text", Encoding.UTF8.GetBytes(text));
                     if (!string.Equals(sha, _lastClipboardSha256, StringComparison.Ordinal))
@@ -1174,7 +1173,7 @@ public partial class RemoteSessionWindow : Window
             {
                 if (clip.Kind == "text" && clip.Text is not null)
                 {
-                    Clipboard.SetText(clip.Text);
+                    WindowsClipboardHelper.TrySetText(clip.Text);
                 }
                 else if (clip.Kind == "image" && !string.IsNullOrEmpty(clip.ImageBase64))
                 {
@@ -1186,7 +1185,7 @@ public partial class RemoteSessionWindow : Window
                     bmp.StreamSource = ms;
                     bmp.EndInit();
                     bmp.Freeze();
-                    Clipboard.SetImage(bmp);
+                    WindowsClipboardHelper.TrySetImage(bmp);
                 }
             }
             catch
@@ -2150,8 +2149,7 @@ public partial class RemoteSessionWindow : Window
             _suppressLocalClipboardEvent = true;
             try
             {
-                Clipboard.SetImage(bmp);
-                return true;
+                return WindowsClipboardHelper.TrySetImage(bmp);
             }
             finally
             {

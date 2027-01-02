@@ -44,7 +44,7 @@
                 <Setter Property="BorderBrush" Value="{DynamicResource Field}" />
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="MinHeight" Value="40" />
-                <Setter Property="Padding" Value="12,0,38,0" />
+                <Setter Property="Padding" Value="10,0,38,0" />
                 <Setter Property="VerticalContentAlignment" Value="Center" />
                 <Setter Property="SnapsToDevicePixels" Value="True" />
                 <Setter Property="Template">
@@ -54,7 +54,8 @@
                                     BorderBrush="{TemplateBinding BorderBrush}"
                                     BorderThickness="{TemplateBinding BorderThickness}"
                                     CornerRadius="10" SnapsToDevicePixels="True">
-                                <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                                <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                                              HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"
                                               VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
                             </Border>
                             <ControlTemplate.Triggers>
@@ -517,6 +518,19 @@
                                                            Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"
                                                            ToolTip="{Binding TargetSubtitle}" Margin="0,2,0,0" />
 
+                                                <!-- Newly Scanned / Imported Target Highlight Badge -->
+                                                <Border Visibility="{Binding IsHighlightedTarget, Converter={StaticResource BoolToVis}}"
+                                                        Background="{DynamicResource AccentSoft}"
+                                                        BorderBrush="{DynamicResource AccentBorder}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="5"
+                                                        Padding="6,1.5"
+                                                        Margin="0,4,0,0"
+                                                        HorizontalAlignment="Left">
+                                                    <TextBlock Text="扫码目标" FontSize="10" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Accent}" />
+                                                </Border>
+
                                                 <!-- DirectP2P Public Relay Bandwidth Badge -->
                                                 <Border Visibility="{Binding IsPublicRelay, Converter={StaticResource BoolToVis}}"
                                                         Background="{DynamicResource WarningSoft}"
@@ -646,6 +660,34 @@
                         <Style TargetType="ScrollBar" BasedOn="{StaticResource GlassScrollBar}" />
                     </ScrollViewer.Resources>
 
+                    <StackPanel>
+                        <!-- Pending Direct Auto-Connect Banner (after importing QR / invite with TargetHost) -->
+                        <Border x:Name="PendingDirectConnectBanner" Visibility="Collapsed"
+                                Background="{DynamicResource AccentSoft}"
+                                BorderBrush="{DynamicResource AccentBorder}"
+                                BorderThickness="1"
+                                CornerRadius="12"
+                                Padding="14,10"
+                                Margin="0,0,0,12">
+                            <DockPanel>
+                                <Button x:Name="CancelPendingDirectConnectButton" DockPanel.Dock="Right"
+                                        Content="取消" Click="CancelPendingDirectConnectClicked"
+                                        Style="{StaticResource CompactQuietButton}"
+                                        MinHeight="30" Padding="12,3" Margin="12,0,0,0" VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="8" Height="8" Fill="{DynamicResource Accent}"
+                                             Margin="0,0,9,0" VerticalAlignment="Center"
+                                             ui:MotionBehaviors.EnablePulse="True" />
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="PendingDirectConnectTitleText" Text="正在连接目标电脑…"
+                                                   FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" />
+                                        <TextBlock x:Name="PendingDirectConnectDetailText" Text="等待对方在线，发现后将自动发起连接。"
+                                                   FontSize="11.5" Foreground="{DynamicResource Muted}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+
                     <Grid>
                         <!-- 1. Empty Hero State -->
                         <Border x:Name="EmptyView" Style="{StaticResource DashboardCard}" Padding="28">
@@ -653,8 +695,8 @@
                                 <Border Style="{StaticResource DeviceGlyph}">
                                     <TextBlock Text="&#xE7F4;" Style="{StaticResource Icon}" FontSize="24" />
                                 </Border>
-                                <TextBlock Text="开启原生高刷远程桌面体验" FontSize="22" FontWeight="SemiBold" Margin="0,16,0,6" />
-                                <TextBlock Text="内置原生 D3D11 硬件解码控屏窗口与 Sunshine 高刷服务端，配合账号云同步和 EasyTier P2P 组网，同校局域网与跨外网均可即点即连。"
+                                <TextBlock Text="开启高刷远程桌面" FontSize="22" FontWeight="SemiBold" Margin="0,16,0,6" />
+                                <TextBlock Text="内置 D3D11 硬件解码窗口与 Sunshine 被控端，支持局域网直连、P2P 直连组网与账号同步。"
                                            Foreground="{DynamicResource Muted}" TextWrapping="Wrap" LineHeight="21" />
 
                                 <Grid Margin="0,20,0,22">
@@ -665,15 +707,15 @@
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource SubPanelCard}" ui:MotionBehaviors.EnableSpotlight="True">
                                         <StackPanel>
-                                            <TextBlock Text="内置原生高刷窗 · 办公/游戏双模" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" />
-                                            <TextBlock Text="支持 1080p 120fps / 2K 60fps、HEVC/AV1 硬解、双向剪贴板、拖拽传文件与防窥黑屏。"
+                                            <TextBlock Text="原生高刷窗 · 办公/游戏双模" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" />
+                                            <TextBlock Text="支持 1080p 120fps / 2K 60fps、HEVC/AV1 硬解、剪贴板同步、拖拽传文件与防窥黑屏。"
                                                        FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0" />
                                         </StackPanel>
                                     </Border>
                                     <Border Grid.Column="2" Style="{StaticResource SubPanelCard}" ui:MotionBehaviors.EnableSpotlight="True">
                                         <StackPanel>
-                                            <TextBlock Text="账号云同步 · 零 PIN 自动配对" FontWeight="SemiBold" Foreground="{DynamicResource PurpleAccent}" />
-                                            <TextBlock Text="同一同步账号下的设备自动分配固定虚拟 IP 并静默互认配对，告别繁琐手动输入。"
+                                            <TextBlock Text="P2P 组网与账号同步 · 自动配对" FontWeight="SemiBold" Foreground="{DynamicResource PurpleAccent}" />
+                                            <TextBlock Text="扫码或登录后自动发现设备并完成配对，点一下即可连接。"
                                                        FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0" />
                                         </StackPanel>
                                     </Border>
@@ -1045,7 +1087,7 @@
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
                                             <PasswordBox x:Name="ConnectSecurityPinBox" Style="{StaticResource PasswordField}"
-                                                         Padding="12,0,12,0"
+                                                         Padding="10,0"
                                                          AutomationProperties.AutomationId="ConnectSecurityPinBox" />
                                             <Button Grid.Column="1" Content="验证并连接" Click="ConfirmSecurityPinAndConnectClicked"
                                                     Style="{StaticResource CompactPrimaryButton}" MinHeight="40" Margin="10,0,0,0" />
@@ -1224,6 +1266,7 @@
                                 </StackPanel>
                             </Border>
                         </Grid>
+                    </StackPanel>
                     </ScrollViewer>
                 </Grid>
 
@@ -1497,11 +1540,11 @@
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="&#xE756;" Style="{StaticResource Icon}" FontSize="17"
                                                    Foreground="{DynamicResource Accent}" Margin="0,0,9,0" />
-                                        <TextBlock Text="轻控制台权限（最小权限用户态执行）" FontSize="15.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <TextBlock Text="轻控制台权限" FontSize="15.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </DockPanel>
 
-                                <TextBlock Text="轻控制台的所有文件读写、进程终止、终端命令与桌面缩略图采集均严格在当前已登录桌面用户权限下执行，后台守护服务仅做签名校验与安全转发。若已开启上方独立安全密码，访问轻控制台还需额外通过 PIN 令牌验证。"
+                                <TextBlock Text="文件读写、进程结束、终端命令和桌面缩略图均在当前登录用户权限下运行。开启安全密码后，访问轻控制台还需先验证密码。"
                                            FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12" />
 
                                 <DockPanel Margin="0,0,0,10">
@@ -2063,8 +2106,8 @@
                                 </StackPanel>
                             </Button>
                             <StackPanel>
-                                <TextBlock Text="免服务器 P2P 组网与账号同步" FontSize="21" FontWeight="SemiBold" />
-                                <TextBlock Text="支持零服务器开箱即用的 EasyTier P2P 私有组网，也可一键切换至自建云同步账号；两种模式配置相互独立，本地局域网设备始终保留。"
+                                <TextBlock Text="P2P 直连组网与账号同步" FontSize="21" FontWeight="SemiBold" />
+                                <TextBlock Text="无需自建服务器即可通过 P2P 直连组网互通，也可切换至账号同步；两种模式的配置互不影响，局域网设备始终保留。"
                                            FontSize="12.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
                             </StackPanel>
                         </DockPanel>
@@ -2077,7 +2120,7 @@
                                             Click="OpenNetworkHelpClicked"
                                             Style="{StaticResource CompactQuietButton}"
                                             MinHeight="30" Padding="11,4"
-                                            ToolTip="查看组网原理、自建中继部署指南或一键复制部署提示词">
+                                            ToolTip="查看组网说明或自建中继教程">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="&#xE897;" Style="{StaticResource Icon}" FontSize="12"
                                                        Foreground="{DynamicResource Accent}" Margin="0,0,5,0" />
@@ -2087,7 +2130,7 @@
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="&#xE774;" Style="{StaticResource Icon}" FontSize="16"
                                                    Foreground="{DynamicResource Accent}" Margin="0,0,9,0" />
-                                        <TextBlock Text="跨网连接模式（二选一 · 各自独立保留配置）" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <TextBlock Text="连接方式" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </DockPanel>
 
@@ -2113,37 +2156,37 @@
                                                 Click="SelectNetworkModeDirectP2PClicked"
                                                 AutomationProperties.AutomationId="NetworkModeDirectP2PBtn">
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="免服务器 P2P 组网" VerticalAlignment="Center" />
+                                                <TextBlock Text="P2P 直连组网" VerticalAlignment="Center" />
                                                 <Border Background="{DynamicResource ReadySoft}" CornerRadius="4" Padding="5,1" Margin="6,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="零服务器" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Ready}" />
+                                                    <TextBlock Text="免服务器" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Ready}" />
                                                 </Border>
                                             </StackPanel>
                                         </Button>
                                         <Button x:Name="NetworkModeCloudSyncBtn" Grid.Column="1" Style="{StaticResource ModeSegmentButton}"
                                                 Click="SelectNetworkModeCloudSyncClicked" Tag="Selected"
                                                 AutomationProperties.AutomationId="NetworkModeCloudSyncBtn">
-                                            <TextBlock Text="自建云同步账号" VerticalAlignment="Center" />
+                                            <TextBlock Text="账号同步" VerticalAlignment="Center" />
                                         </Button>
                                     </Grid>
                                 </Border>
 
                                 <TextBlock x:Name="NetworkModeSummaryText"
-                                           Text="当前模式：自建云同步账号。切换至「免服务器 P2P 组网」无需部署服务器，原有云账号配置将安全保留。"
+                                           Text="当前使用账号同步。切换至「P2P 直连组网」无需服务器，原有账号配置会保留。"
                                            FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 
-                        <!-- Serverless DirectP2P Setup & Management Card -->
+                        <!-- DirectP2P Setup & Management Card -->
                         <Border x:Name="DirectP2PSetupCard" Style="{StaticResource DashboardCard}" Padding="20,17" Margin="0,0,0,12" Visibility="Collapsed">
                             <StackPanel>
-                                <DockPanel Margin="0,0,0,10">
+                                <DockPanel Margin="0,0,0,12">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                         <Button x:Name="RefreshDirectP2PDiscoveryButton" Click="RefreshDirectP2PDiscoveryClicked"
                                                 Style="{StaticResource CompactQuietButton}" MinHeight="30" Padding="10,4" Margin="0,0,8,0"
-                                                ToolTip="立即探测同组网下的在线 RemoteDesk 设备并更新主设备列表">
+                                                ToolTip="立即刷新虚拟 IP 与在线设备">
                                             <StackPanel Orientation="Horizontal">
                                                 <TextBlock Text="&#xE72C;" Style="{StaticResource Icon}" FontSize="11.5" Margin="0,0,5,0" />
-                                                <TextBlock Text="刷新 P2P 设备" VerticalAlignment="Center" />
+                                                <TextBlock Text="刷新" VerticalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
                                         <Border x:Name="DirectP2PStatusBadge" CornerRadius="11" Padding="10,4"
@@ -2155,37 +2198,71 @@
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="&#xE839;" Style="{StaticResource Icon}" FontSize="17"
                                                    Foreground="{DynamicResource Ready}" Margin="0,0,10,0" />
-                                        <TextBlock Text="免服务器 P2P 私有组网" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <TextBlock Text="P2P 直连组网" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </DockPanel>
 
-                                <!-- Unconfigured Empty Panel -->
-                                <StackPanel x:Name="DirectP2PEmptyPanel">
-                                    <TextBlock Text="无需购买或搭建任何服务器！一键生成高熵私密「组网口令」后，在你的另一台电脑粘贴导入，即可通过 EasyTier 公共引导节点自动打洞直连，完整支持高刷串流、无感自动配对、防窥、剪贴板、文件快传与轻控制台。"
-                                               FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,14" />
-                                    <WrapPanel>
-                                        <Button x:Name="CreateDirectP2PButton" Click="CreateDirectP2PClicked"
-                                                Style="{StaticResource CompactPrimaryButton}" MinHeight="38" Padding="18,6" Margin="0,0,10,6"
-                                                AutomationProperties.AutomationId="CreateDirectP2PButton">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="&#xE710;" Style="{StaticResource Icon}" FontSize="12.5" Margin="0,0,7,0" />
-                                                <TextBlock Text="一键创建私密组网" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button x:Name="OpenDirectP2PImportFromEmptyButton" Click="OpenDirectP2PImportClicked"
-                                                Style="{StaticResource CompactQuietButton}" MinHeight="38" Padding="16,6" Margin="0,0,0,6"
-                                                AutomationProperties.AutomationId="OpenDirectP2PImportFromEmptyButton">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="&#xE77F;" Style="{StaticResource Icon}" FontSize="12.5" Margin="0,0,7,0" />
-                                                <TextBlock Text="粘贴导入口令" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                        </Button>
-                                    </WrapPanel>
-                                </StackPanel>
+                                <!-- Unconfigured Empty Panel: Side-by-Side Create & Join -->
+                                <Grid x:Name="DirectP2PEmptyPanel">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="1.25*" />
+                                    </Grid.ColumnDefinitions>
 
-                                <!-- Configured DirectP2P Panel -->
+                                    <!-- Left: Create Network -->
+                                    <Border Grid.Column="0" Style="{StaticResource SubPanelCard}" Padding="16,14">
+                                        <DockPanel>
+                                            <Button x:Name="CreateDirectP2PButton" DockPanel.Dock="Bottom"
+                                                    Click="CreateDirectP2PClicked"
+                                                    Style="{StaticResource CompactPrimaryButton}" MinHeight="38" Padding="16,6"
+                                                    HorizontalAlignment="Left" Margin="0,14,0,0"
+                                                    AutomationProperties.AutomationId="CreateDirectP2PButton">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="&#xE710;" Style="{StaticResource Icon}" FontSize="12.5" Margin="0,0,7,0" />
+                                                    <TextBlock Text="创建网络" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <StackPanel>
+                                                <TextBlock Text="创建网络" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6" />
+                                                <TextBlock Text="生成一组专属的组网口令与二维码。在其他设备上扫码或粘贴口令，即可直接发现并远程控制。"
+                                                           FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" LineHeight="19" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+
+                                    <!-- Right: Join Existing Network -->
+                                    <Border Grid.Column="2" Style="{StaticResource SubPanelCard}" Padding="16,14">
+                                        <StackPanel>
+                                            <TextBlock Text="加入已有网络" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6" />
+                                            <TextBlock Text="粘贴其他设备的组网口令，或直接识别配网二维码图片 / 剪贴板截图。"
+                                                       FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                            <Grid Margin="0,0,0,10">
+                                                <TextBox x:Name="DirectP2PEmptyImportInput" Style="{StaticResource DeviceField}"
+                                                         FontFamily="Cascadia Mono, Consolas, Segoe UI" FontSize="12"
+                                                         MinHeight="36" TextChanged="DirectP2PFieldTextChanged"
+                                                         AutomationProperties.AutomationId="DirectP2PEmptyImportInput" />
+                                                <TextBlock x:Name="DirectP2PEmptyImportPlaceholder" Text="粘贴 remotedesk://p2p/v1/... 组网口令"
+                                                           Foreground="{DynamicResource Muted}" Opacity="0.58"
+                                                           VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
+                                            </Grid>
+                                            <WrapPanel>
+                                                <Button Content="加入网络" Click="ConfirmImportDirectP2PFromEmptyClicked"
+                                                        Style="{StaticResource CompactPrimaryButton}" MinHeight="34" Margin="0,0,8,4" />
+                                                <Button Content="从剪贴板读取" Click="PasteDirectP2PToEmptyFromClipboardClicked"
+                                                        Style="{StaticResource CompactQuietButton}" MinHeight="34" Margin="0,0,8,4" />
+                                                <Button Content="识别二维码图片" Click="ScanDirectP2PQrFromFileClicked"
+                                                        Style="{StaticResource CompactQuietButton}" MinHeight="34" Margin="0,0,8,4" />
+                                                <Button Content="识别剪贴板截图" Click="ScanDirectP2PQrFromClipboardClicked"
+                                                        Style="{StaticResource CompactQuietButton}" MinHeight="34" Margin="0,0,0,4" />
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <!-- Configured DirectP2P Panel: 3 Core Sections + Collapsed Advanced Settings -->
                                 <StackPanel x:Name="DirectP2PConfiguredPanel" Visibility="Collapsed">
-                                    <!-- Summary Strip -->
+                                    <!-- (a) Status Overview -->
                                     <Grid Margin="0,0,0,12">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
@@ -2196,265 +2273,288 @@
                                         </Grid.ColumnDefinitions>
                                         <Border Grid.Column="0" Style="{StaticResource SubPanelCard}" Padding="12,9">
                                             <StackPanel>
-                                                <TextBlock Text="私密组网标识" FontSize="11" Foreground="{DynamicResource Muted}" />
+                                                <TextBlock Text="网络名称" FontSize="11" Foreground="{DynamicResource Muted}" />
                                                 <TextBlock x:Name="DirectP2PLabelAndNameText" FontSize="13.5" FontWeight="Bold"
                                                            Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
                                             </StackPanel>
                                         </Border>
                                         <Border Grid.Column="2" Style="{StaticResource SubPanelCard}" Padding="12,9">
                                             <StackPanel>
-                                                <TextBlock Text="本机动态虚拟 IP (-d)" FontSize="11" Foreground="{DynamicResource Muted}" />
+                                                <TextBlock Text="本机虚拟 IP" FontSize="11" Foreground="{DynamicResource Muted}" />
                                                 <TextBlock x:Name="DirectP2PVirtualIpText" Text="等待分配…" FontSize="14" FontWeight="Bold"
                                                            FontFamily="Cascadia Mono, Consolas, Segoe UI" Foreground="{DynamicResource Accent}" Margin="0,2,0,0" />
                                             </StackPanel>
                                         </Border>
                                         <Border Grid.Column="4" Style="{StaticResource SubPanelCard}" Padding="12,9">
                                             <StackPanel>
-                                                <TextBlock Text="同网 RemoteDesk 设备" FontSize="11" Foreground="{DynamicResource Muted}" />
-                                                <TextBlock x:Name="DirectP2PDeviceStatsText" Text="在线 0 台 · 缓存 0 台" FontSize="13.5" FontWeight="SemiBold"
+                                                <TextBlock Text="在线设备" FontSize="11" Foreground="{DynamicResource Muted}" />
+                                                <TextBlock x:Name="DirectP2PDeviceStatsText" Text="在线 0 台 · 离线 0 台" FontSize="13.5" FontWeight="SemiBold"
                                                            Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
                                             </StackPanel>
                                         </Border>
                                     </Grid>
 
-                                    <!-- Masked Invite URI Bar -->
-                                    <Border Style="{StaticResource SubPanelCard}" Padding="13,11" Margin="0,0,0,10">
-                                        <StackPanel>
-                                            <DockPanel Margin="0,0,0,7">
-                                                <TextBlock DockPanel.Dock="Right" Text="HKDF-SHA256 离线派生控制密钥"
-                                                           FontSize="11" Foreground="{DynamicResource Ready}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                                <TextBlock Text="私密组网口令 (remotedesk://p2p/v1/...)" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                            </DockPanel>
-                                            <TextBox x:Name="DirectP2PInviteUriBox" Style="{StaticResource DeviceField}"
-                                                     IsReadOnly="True" MinHeight="36"
-                                                     FontFamily="Cascadia Mono, Consolas, Segoe UI" FontSize="12"
-                                                     Margin="0,0,0,9"
-                                                     AutomationProperties.AutomationId="DirectP2PInviteUriBox" />
-                                            <WrapPanel>
-                                                <Button x:Name="CopyDirectP2PInviteButton" Click="CopyDirectP2PInviteClicked"
-                                                        Style="{StaticResource CompactPrimaryButton}" MinHeight="32" Margin="0,0,8,4"
-                                                        AutomationProperties.AutomationId="CopyDirectP2PInviteButton">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <TextBlock Text="&#xE8C8;" Style="{StaticResource Icon}" FontSize="12" Margin="0,0,6,0" />
-                                                        <TextBlock Text="复制口令" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button x:Name="ToggleDirectP2PInviteVisibilityButton" Click="ToggleDirectP2PInviteVisibilityClicked"
-                                                        Style="{StaticResource CompactQuietButton}" MinHeight="32" Margin="0,0,8,4"
-                                                        Content="显示完整口令" />
-                                                <Button x:Name="OpenDirectP2PImportButton" Click="OpenDirectP2PImportClicked"
-                                                        Style="{StaticResource CompactQuietButton}" MinHeight="32" Margin="0,0,8,4"
-                                                        Content="粘贴导入口令" />
-                                                <Button x:Name="RequestResetDirectP2PButton" Click="RequestResetDirectP2PClicked"
-                                                        Style="{StaticResource CompactQuietButton}" Foreground="{DynamicResource Danger}"
-                                                        MinHeight="32" Margin="0,0,0,4" Content="重置口令" />
-                                            </WrapPanel>
-
-                                            <!-- Inline Reset Confirmation Strip -->
-                                            <Border x:Name="DirectP2PResetConfirmBar" Visibility="Collapsed"
-                                                    Background="{DynamicResource WarningSoft}" BorderBrush="{DynamicResource Warning}"
-                                                    BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,8,0,0">
-                                                <DockPanel>
-                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
-                                                        <Button Content="取消" Click="CancelResetDirectP2PClicked"
-                                                                Style="{StaticResource CompactQuietButton}" MinHeight="28" Padding="10,3" Margin="0,0,6,0" />
-                                                        <Button Content="确认重置并轮换密钥" Click="ConfirmResetDirectP2PClicked"
-                                                                Style="{StaticResource CompactPrimaryButton}" Background="{DynamicResource Danger}"
-                                                                MinHeight="28" Padding="10,3" />
-                                                    </StackPanel>
-                                                    <TextBlock Text="重置将生成全新网络名与密钥，旧设备将自动失效并需重新导入新口令。"
-                                                               FontSize="11.5" Foreground="{DynamicResource Ink}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                                </DockPanel>
-                                            </Border>
-                                        </StackPanel>
-                                    </Border>
-
-                                    <!-- Security Notice & Quick Jump to Host Security PIN / Lite Console -->
-                                    <Border x:Name="DirectP2PSecurityNoticeCard"
-                                            Background="{DynamicResource WarningSoft}" BorderBrush="{DynamicResource Warning}"
-                                            BorderThickness="1" CornerRadius="10" Padding="13,10" Margin="0,0,0,10">
-                                        <DockPanel>
-                                            <Button x:Name="JumpToHostSecurityPinButton" DockPanel.Dock="Right"
-                                                    Content="设置独立安全密码 / 权限"
-                                                    Click="JumpToHostSecurityPinClicked"
-                                                    Style="{StaticResource CompactQuietButton}"
-                                                    MinHeight="32" Margin="12,0,0,0" VerticalAlignment="Center" />
-                                            <StackPanel VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="&#xE72E;" Style="{StaticResource Icon}" FontSize="13"
-                                                               Foreground="{DynamicResource Warning}" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                                    <TextBlock Text="口令等同全套控制权限，仅限本人设备" FontSize="12.5" FontWeight="Bold"
-                                                               Foreground="{DynamicResource Warning}" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                                <TextBlock Text="此口令包含私密组网密钥与设备控制鉴权凭证，拥有同等控制权限，请仅在本人设备间使用；如需临时分享他人，请先在「本机被控」开启独立安全密码并按需收紧轻控制台开关。"
-                                                           FontSize="11.5" Foreground="{DynamicResource Ink}" TextWrapping="Wrap" Margin="0,3,0,0" />
-                                            </StackPanel>
-                                        </DockPanel>
-                                    </Border>
-
-                                    <!-- Windows Daemon Elevation Guide Banner -->
+                                    <!-- Windows Daemon Elevation Guide Banner (compact, shown only when service isn't running) -->
                                     <Border x:Name="DirectP2PDaemonGuideBanner" Visibility="Collapsed"
                                             Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource AccentBorder}"
-                                            BorderThickness="1" CornerRadius="10" Padding="13,10" Margin="0,0,0,10">
+                                            BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,12">
                                         <DockPanel>
                                             <Button x:Name="DirectP2PEnableDaemonButton" DockPanel.Dock="Right"
-                                                    Content="启用后台守护服务"
+                                                    Content="启用后台服务"
                                                     Click="ToggleDaemonServiceClicked"
                                                     Style="{StaticResource CompactPrimaryButton}"
-                                                    MinHeight="32" Margin="12,0,0,0" VerticalAlignment="Center" />
-                                            <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="建议启用 RemoteDeskAgent 后台守护服务（免 UAC 分配虚拟 IP）"
-                                                           FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" />
-                                                <TextBlock Text="Windows 下创建 Wintun 虚拟网卡需管理员或系统服务权限；开启守护服务后可自动免弹窗分配虚拟 IP 并支持锁屏/UAC 操控。"
-                                                           FontSize="11.5" Foreground="{DynamicResource Ink}" TextWrapping="Wrap" Margin="0,2,0,0" />
-                                            </StackPanel>
+                                                    MinHeight="30" Margin="12,0,0,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="建议启用后台服务，免 UAC 弹窗分配虚拟 IP 并支持锁屏远控。"
+                                                       FontSize="12" Foreground="{DynamicResource Ink}" TextWrapping="Wrap" VerticalAlignment="Center" />
                                         </DockPanel>
                                     </Border>
 
-                                    <!-- Public Bootstrap Peers & Custom Relay Manager -->
-                                    <Border Style="{StaticResource SubPanelCard}" Padding="13,11" Margin="0,0,0,10">
-                                        <StackPanel>
-                                            <DockPanel Margin="0,0,0,8">
-                                                <Button x:Name="RefreshPublicRelaysButton" DockPanel.Dock="Right"
-                                                        Click="RefreshPublicRelaysClicked"
-                                                        Style="{StaticResource CompactQuietButton}" MinHeight="28" Padding="10,3" FontSize="11.5"
-                                                        ToolTip="从配置仓库按需刷新公共引导节点清单（网络不可达时自动回退内置节点）">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <TextBlock Text="&#xE72C;" Style="{StaticResource Icon}" FontSize="11" Margin="0,0,5,0" />
-                                                        <TextBlock Text="刷新公共节点" VerticalAlignment="Center" />
+                                    <!-- (b) Share This Device: QR Code (Left) + Invite URI & Actions (Right) -->
+                                    <Border Style="{StaticResource SubPanelCard}" Padding="15,13" Margin="0,0,0,12">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="16" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <!-- Left: Clickable QR Code Card -->
+                                            <Button x:Name="DirectP2PQrButton" Grid.Column="0" Click="OpenDirectP2PQrDialogClicked"
+                                                    Cursor="Hand" FocusVisualStyle="{x:Null}" VerticalAlignment="Top"
+                                                    ToolTip="点击放大查看或保存配网二维码"
+                                                    AutomationProperties.AutomationId="DirectP2PQrButton">
+                                                <Button.Template>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <StackPanel HorizontalAlignment="Center">
+                                                            <Border Background="#FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                                                    BorderThickness="1" CornerRadius="11" Padding="8">
+                                                                <Image x:Name="QrThumbPresenter" Width="136" Height="136"
+                                                                       Source="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                                                       Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" />
+                                                            </Border>
+                                                            <TextBlock Text="点击放大 / 保存" FontSize="11"
+                                                                       Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" Margin="0,5,0,0" />
+                                                        </StackPanel>
+                                                    </ControlTemplate>
+                                                </Button.Template>
+                                            </Button>
+
+                                            <!-- Right: Invite URI, Action Buttons & One-Line Security Hint -->
+                                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                <TextBlock Text="分享本机" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                                <TextBlock Text="手机或其他电脑扫码或粘贴下方口令，即可加入网络并直连本机。"
+                                                           FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,9" />
+
+                                                <TextBox x:Name="DirectP2PInviteUriBox" Style="{StaticResource DeviceField}"
+                                                         IsReadOnly="True" MinHeight="36"
+                                                         FontFamily="Cascadia Mono, Consolas, Segoe UI" FontSize="12"
+                                                         Margin="0,0,0,9"
+                                                         AutomationProperties.AutomationId="DirectP2PInviteUriBox" />
+
+                                                <WrapPanel Margin="0,0,0,6">
+                                                    <Button x:Name="CopyDirectP2PInviteButton" Click="CopyDirectP2PInviteClicked"
+                                                            Style="{StaticResource CompactPrimaryButton}" MinHeight="32" Margin="0,0,8,4"
+                                                            AutomationProperties.AutomationId="CopyDirectP2PInviteButton">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Text="&#xE8C8;" Style="{StaticResource Icon}" FontSize="12" Margin="0,0,6,0" />
+                                                            <TextBlock Text="复制口令" VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <Button x:Name="ToggleDirectP2PInviteVisibilityButton" Click="ToggleDirectP2PInviteVisibilityClicked"
+                                                            Style="{StaticResource CompactQuietButton}" MinHeight="32" Margin="0,0,8,4"
+                                                            Content="显示完整口令" />
+                                                    <Button x:Name="RequestResetDirectP2PButton" Click="RequestResetDirectP2PClicked"
+                                                            Style="{StaticResource CompactQuietButton}" Foreground="{DynamicResource Danger}"
+                                                            MinHeight="32" Margin="0,0,0,4" Content="重置口令" />
+                                                </WrapPanel>
+
+                                                <!-- Inline Reset Confirmation Strip -->
+                                                <Border x:Name="DirectP2PResetConfirmBar" Visibility="Collapsed"
+                                                        Background="{DynamicResource WarningSoft}" BorderBrush="{DynamicResource Warning}"
+                                                        BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,2,0,8">
+                                                    <DockPanel>
+                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                            <Button Content="取消" Click="CancelResetDirectP2PClicked"
+                                                                    Style="{StaticResource CompactQuietButton}" MinHeight="28" Padding="10,3" Margin="0,0,6,0" />
+                                                            <Button Content="确认重置" Click="ConfirmResetDirectP2PClicked"
+                                                                    Style="{StaticResource CompactPrimaryButton}" Background="{DynamicResource Danger}"
+                                                                    MinHeight="28" Padding="10,3" />
+                                                        </StackPanel>
+                                                        <TextBlock Text="重置后会生成新口令，旧设备需要重新导入。"
+                                                                   FontSize="11.5" Foreground="{DynamicResource Ink}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                </Border>
+
+                                                <!-- One-Line Lightweight Security Tip -->
+                                                <DockPanel Margin="0,2,0,0">
+                                                    <Button x:Name="JumpToHostSecurityPinButton" DockPanel.Dock="Right"
+                                                            Content="安全密码"
+                                                            Click="JumpToHostSecurityPinClicked"
+                                                            Style="{StaticResource InlineLinkButton}"
+                                                            VerticalAlignment="Center" Margin="8,0,0,0" />
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="&#xE72E;" Style="{StaticResource Icon}" FontSize="11.5"
+                                                                   Foreground="{DynamicResource Muted}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                        <TextBlock Text="口令包含本机控制权限，请勿发给他人。"
+                                                                   FontSize="11.5" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" />
                                                     </StackPanel>
-                                                </Button>
-                                                <CheckBox x:Name="DirectP2PUseBuiltinPeersToggle"
-                                                          Style="{StaticResource ModernToggleSwitch}"
-                                                          Content="启用内置公共引导节点（多节点并行容灾）"
-                                                          IsChecked="True"
-                                                          Checked="DirectP2PUseBuiltinPeersToggled"
-                                                          Unchecked="DirectP2PUseBuiltinPeersToggled"
-                                                          VerticalAlignment="Center" />
-                                            </DockPanel>
+                                                </DockPanel>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
 
-                                            <TextBlock x:Name="DirectP2PPublicPeersSummaryText"
-                                                       Text="内置公共节点：tcp://public.easytier.cn:11010 等 3 个节点"
-                                                       FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8" />
-
-                                            <Grid Margin="0,0,0,8">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <Grid Grid.Column="0">
-                                                    <TextBox x:Name="DirectP2PCustomPeerInput" Style="{StaticResource DeviceField}"
-                                                             MinHeight="34" TextChanged="DirectP2PFieldTextChanged"
-                                                             AutomationProperties.AutomationId="DirectP2PCustomPeerInput" />
-                                                    <TextBlock x:Name="DirectP2PCustomPeerPlaceholder"
-                                                               Text="添加自定义或自建引导节点，如 tcp://your-relay.example.com:11010"
-                                                               Foreground="{DynamicResource Muted}" Opacity="0.58"
-                                                               VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
-                                                </Grid>
-                                                <Button x:Name="AddDirectP2PCustomPeerButton" Grid.Column="1" Content="添加节点"
-                                                        Click="AddDirectP2PCustomPeerClicked"
-                                                        Style="{StaticResource CompactQuietButton}" MinHeight="34" Margin="8,0,0,0" />
+                                    <!-- (c) Join Another Network (always directly accessible) -->
+                                    <Border Style="{StaticResource SubPanelCard}" Padding="15,13" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <TextBlock Text="加入其他网络" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                            <TextBlock Text="输入其他设备的组网口令或识别二维码；若包含目标设备信息，加入后会自动切回设备页并连接。"
+                                                       FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,9" />
+                                            <Grid Margin="0,0,0,9">
+                                                <TextBox x:Name="DirectP2PImportInput" Style="{StaticResource DeviceField}"
+                                                         FontFamily="Cascadia Mono, Consolas, Segoe UI" FontSize="12"
+                                                         MinHeight="36" TextChanged="DirectP2PFieldTextChanged"
+                                                         AutomationProperties.AutomationId="DirectP2PImportInput" />
+                                                <TextBlock x:Name="DirectP2PImportPlaceholder" Text="粘贴 remotedesk://p2p/v1/... 组网口令"
+                                                           Foreground="{DynamicResource Muted}" Opacity="0.58"
+                                                           VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
                                             </Grid>
-
-                                            <ItemsControl x:Name="DirectP2PCustomPeersList">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorder}"
-                                                                BorderThickness="1" CornerRadius="7" Padding="10,5" Margin="0,0,0,5">
-                                                            <DockPanel>
-                                                                <Button DockPanel.Dock="Right" Content="移除" Click="RemoveDirectP2PCustomPeerClicked"
-                                                                        Tag="{Binding}" Style="{StaticResource InlineLinkButton}"
-                                                                        Foreground="{DynamicResource Danger}" FontSize="11.5" Padding="6,1" />
-                                                                <TextBlock Text="{Binding}" FontFamily="Cascadia Mono, Consolas, Segoe UI"
-                                                                           FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                                            </DockPanel>
-                                                        </Border>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
+                                            <WrapPanel>
+                                                <Button Content="加入网络" Click="ConfirmImportDirectP2PClicked"
+                                                        Style="{StaticResource CompactPrimaryButton}" MinHeight="32" Margin="0,0,8,4" />
+                                                <Button Content="从剪贴板读取" Click="PasteDirectP2PFromClipboardClicked"
+                                                        Style="{StaticResource CompactQuietButton}" MinHeight="32" Margin="0,0,8,4" />
+                                                <Button Content="识别二维码图片" Click="ScanDirectP2PQrFromFileClicked"
+                                                        Style="{StaticResource CompactQuietButton}" MinHeight="32" Margin="0,0,8,4" />
+                                                <Button Content="识别剪贴板截图" Click="ScanDirectP2PQrFromClipboardClicked"
+                                                        Style="{StaticResource CompactQuietButton}" MinHeight="32" Margin="0,0,0,4" />
+                                            </WrapPanel>
                                         </StackPanel>
                                     </Border>
 
-                                    <!-- Collapsible Advanced Parameters -->
-                                    <Expander x:Name="DirectP2PAdvancedExpander" Header="高级参数（自定义网络名 / 密钥，强制高强度校验）"
+                                    <!-- Collapsible Advanced Settings (Public Peers + Custom Peers + Name/Secret + Auto-Join) -->
+                                    <Expander x:Name="DirectP2PAdvancedExpander" Header="高级设置"
                                               Foreground="{DynamicResource Muted}" FontSize="12.5" FontWeight="SemiBold" IsExpanded="False">
                                         <StackPanel Margin="0,10,0,0">
-                                            <Grid Margin="0,0,0,10">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="12" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <Grid.RowDefinitions>
-                                                    <RowDefinition Height="Auto" />
-                                                    <RowDefinition Height="10" />
-                                                    <RowDefinition Height="Auto" />
-                                                </Grid.RowDefinitions>
+                                            <!-- Public & Custom Bootstrap Peers -->
+                                            <Border Style="{StaticResource SubPanelCard}" Padding="13,11" Margin="0,0,0,10">
+                                                <StackPanel>
+                                                    <DockPanel Margin="0,0,0,8">
+                                                        <Button x:Name="RefreshPublicRelaysButton" DockPanel.Dock="Right"
+                                                                Click="RefreshPublicRelaysClicked"
+                                                                Style="{StaticResource CompactQuietButton}" MinHeight="28" Padding="10,3" FontSize="11.5"
+                                                                ToolTip="刷新公共引导节点列表">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Text="&#xE72C;" Style="{StaticResource Icon}" FontSize="11" Margin="0,0,5,0" />
+                                                                <TextBlock Text="刷新公共节点" VerticalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </Button>
+                                                        <CheckBox x:Name="DirectP2PUseBuiltinPeersToggle"
+                                                                  Style="{StaticResource ModernToggleSwitch}"
+                                                                  Content="使用内置公共节点"
+                                                                  IsChecked="True"
+                                                                  Checked="DirectP2PUseBuiltinPeersToggled"
+                                                                  Unchecked="DirectP2PUseBuiltinPeersToggled"
+                                                                  VerticalAlignment="Center" />
+                                                    </DockPanel>
 
-                                                <StackPanel Grid.Row="0" Grid.Column="0">
-                                                    <TextBlock Text="组网备注（可选，最多 32 字）" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,0,0,5" />
-                                                    <TextBox x:Name="DirectP2PLabelInput" MaxLength="32" Style="{StaticResource DeviceField}"
-                                                             TextChanged="DirectP2PFieldTextChanged" />
-                                                </StackPanel>
+                                                    <TextBlock x:Name="DirectP2PPublicPeersSummaryText"
+                                                               Text="内置公共节点：tcp://public.easytier.cn:11010 等 3 个节点"
+                                                               FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8" />
 
-                                                <StackPanel Grid.Row="0" Grid.Column="2">
-                                                    <TextBlock Text="网络名称（至少 10 字符，禁止弱名）" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,0,0,5" />
-                                                    <TextBox x:Name="DirectP2PAdvNetworkNameInput" Style="{StaticResource DeviceField}"
-                                                             FontFamily="Cascadia Mono, Consolas, Segoe UI"
-                                                             TextChanged="DirectP2PFieldTextChanged" />
-                                                </StackPanel>
-
-                                                <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3">
-                                                    <TextBlock Text="网络密钥（至少 16 字符且包含至少 2 类字符）" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,0,0,5" />
-                                                    <Grid>
-                                                        <PasswordBox x:Name="DirectP2PAdvSecretPasswordBox" Style="{StaticResource PasswordField}"
-                                                                     PasswordChanged="DirectP2PAdvSecretPasswordChanged" />
-                                                        <TextBox x:Name="DirectP2PAdvSecretTextBox" Style="{StaticResource DeviceField}"
-                                                                 FontFamily="Cascadia Mono, Consolas, Segoe UI"
-                                                                 Padding="12,0,38,0" Visibility="Collapsed"
-                                                                 TextChanged="DirectP2PAdvSecretTextChanged" />
-                                                        <Button x:Name="ToggleDirectP2PAdvSecretButton" Click="ToggleDirectP2PAdvSecretVisibilityClicked"
-                                                                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0"
-                                                                Width="28" Height="28" ToolTip="显示或隐藏网络密钥"
-                                                                Style="{StaticResource CaptionButton}" Content="&#xE7B3;" FontSize="12" />
+                                                    <Grid Margin="0,0,0,8">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid Grid.Column="0">
+                                                            <TextBox x:Name="DirectP2PCustomPeerInput" Style="{StaticResource DeviceField}"
+                                                                     MinHeight="34" TextChanged="DirectP2PFieldTextChanged"
+                                                                     AutomationProperties.AutomationId="DirectP2PCustomPeerInput" />
+                                                            <TextBlock x:Name="DirectP2PCustomPeerPlaceholder"
+                                                                       Text="添加自定义节点，如 tcp://your-relay.example.com:11010"
+                                                                       Foreground="{DynamicResource Muted}" Opacity="0.58"
+                                                                       VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
+                                                        </Grid>
+                                                        <Button x:Name="AddDirectP2PCustomPeerButton" Grid.Column="1" Content="添加节点"
+                                                                Click="AddDirectP2PCustomPeerClicked"
+                                                                Style="{StaticResource CompactQuietButton}" MinHeight="34" Margin="8,0,0,0" />
                                                     </Grid>
-                                                </StackPanel>
-                                            </Grid>
 
-                                            <DockPanel>
-                                                <Button x:Name="SaveDirectP2PAdvancedButton" DockPanel.Dock="Right" Content="校验并保存高级参数"
-                                                        Click="SaveDirectP2PAdvancedClicked" Style="{StaticResource CompactPrimaryButton}" MinHeight="34" />
-                                                <CheckBox x:Name="DirectP2PAutoStartToggle" Style="{StaticResource ModernToggleSwitch}"
-                                                          Content="启动软件时自动加入 P2P 组网" IsChecked="True" VerticalAlignment="Center" />
-                                            </DockPanel>
+                                                    <ItemsControl x:Name="DirectP2PCustomPeersList">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorder}"
+                                                                        BorderThickness="1" CornerRadius="7" Padding="10,5" Margin="0,0,0,5">
+                                                                    <DockPanel>
+                                                                        <Button DockPanel.Dock="Right" Content="移除" Click="RemoveDirectP2PCustomPeerClicked"
+                                                                                Tag="{Binding}" Style="{StaticResource InlineLinkButton}"
+                                                                                Foreground="{DynamicResource Danger}" FontSize="11.5" Padding="6,1" />
+                                                                        <TextBlock Text="{Binding}" FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                                                                   FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                                    </DockPanel>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <!-- Custom Network Name, Secret & Auto-Start -->
+                                            <Border Style="{StaticResource SubPanelCard}" Padding="13,11">
+                                                <StackPanel>
+                                                    <Grid Margin="0,0,0,10">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="12" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="10" />
+                                                            <RowDefinition Height="Auto" />
+                                                        </Grid.RowDefinitions>
+
+                                                        <StackPanel Grid.Row="0" Grid.Column="0">
+                                                            <TextBlock Text="网络备注（可选）" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,0,0,5" />
+                                                            <TextBox x:Name="DirectP2PLabelInput" MaxLength="32" Style="{StaticResource DeviceField}"
+                                                                     TextChanged="DirectP2PFieldTextChanged" />
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Row="0" Grid.Column="2">
+                                                            <TextBlock Text="网络名称（至少 10 位）" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,0,0,5" />
+                                                            <TextBox x:Name="DirectP2PAdvNetworkNameInput" Style="{StaticResource DeviceField}"
+                                                                     FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                                                     TextChanged="DirectP2PFieldTextChanged" />
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3">
+                                                            <TextBlock Text="网络密钥（至少 16 位）" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,0,0,5" />
+                                                            <Grid>
+                                                                <PasswordBox x:Name="DirectP2PAdvSecretPasswordBox" Style="{StaticResource PasswordField}"
+                                                                             PasswordChanged="DirectP2PAdvSecretPasswordChanged" />
+                                                                <TextBox x:Name="DirectP2PAdvSecretTextBox" Style="{StaticResource DeviceField}"
+                                                                         FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                                                         Padding="10,0,38,0" Visibility="Collapsed"
+                                                                         TextChanged="DirectP2PAdvSecretTextChanged" />
+                                                                <Button x:Name="ToggleDirectP2PAdvSecretButton" Click="ToggleDirectP2PAdvSecretVisibilityClicked"
+                                                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0"
+                                                                        Width="28" Height="28" ToolTip="显示或隐藏网络密钥"
+                                                                        Style="{StaticResource CaptionButton}" Content="&#xE7B3;" FontSize="12" />
+                                                            </Grid>
+                                                        </StackPanel>
+                                                    </Grid>
+
+                                                    <DockPanel>
+                                                        <Button x:Name="SaveDirectP2PAdvancedButton" DockPanel.Dock="Right" Content="保存高级设置"
+                                                                Click="SaveDirectP2PAdvancedClicked" Style="{StaticResource CompactPrimaryButton}" MinHeight="34" />
+                                                        <CheckBox x:Name="DirectP2PAutoStartToggle" Style="{StaticResource ModernToggleSwitch}"
+                                                                  Content="启动时自动加入网络" IsChecked="True" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                </StackPanel>
+                                            </Border>
                                         </StackPanel>
                                     </Expander>
                                 </StackPanel>
-
-                                <!-- Inline Paste Invite URI Import Panel (shared by Empty & Configured states) -->
-                                <Border x:Name="DirectP2PImportPanel" Visibility="Collapsed"
-                                        Style="{StaticResource SubPanelCard}" Padding="13,11" Margin="0,10,0,0">
-                                    <StackPanel>
-                                        <TextBlock Text="粘贴导入私密组网口令" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,6" />
-                                        <Grid Margin="0,0,0,8">
-                                            <TextBox x:Name="DirectP2PImportInput" Style="{StaticResource DeviceField}"
-                                                     FontFamily="Cascadia Mono, Consolas, Segoe UI" FontSize="12"
-                                                     TextChanged="DirectP2PFieldTextChanged"
-                                                     AutomationProperties.AutomationId="DirectP2PImportInput" />
-                                            <TextBlock x:Name="DirectP2PImportPlaceholder" Text="粘贴 remotedesk://p2p/v1/... 口令"
-                                                       Foreground="{DynamicResource Muted}" Opacity="0.58"
-                                                       VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
-                                        </Grid>
-                                        <WrapPanel>
-                                            <Button Content="从剪贴板读取" Click="PasteDirectP2PFromClipboardClicked"
-                                                    Style="{StaticResource CompactQuietButton}" MinHeight="32" Margin="0,0,8,4" />
-                                            <Button Content="导入并加入组网" Click="ConfirmImportDirectP2PClicked"
-                                                    Style="{StaticResource CompactPrimaryButton}" MinHeight="32" Margin="0,0,8,4" />
-                                            <Button Content="取消" Click="CancelImportDirectP2PClicked"
-                                                    Style="{StaticResource CompactQuietButton}" MinHeight="32" Margin="0,0,0,4" />
-                                        </WrapPanel>
-                                    </StackPanel>
-                                </Border>
 
                                 <TextBlock x:Name="DirectP2PFeedbackText" FontSize="12" Foreground="{DynamicResource Muted}"
                                            TextWrapping="Wrap" Margin="2,10,0,0" Visibility="Collapsed" />
@@ -2545,7 +2645,7 @@
                                                          AutomationProperties.AutomationId="SyncServerUrlInput" />
                                                 <TextBlock x:Name="SyncServerUrlPlaceholder" Text="https://&lt;阿里云公网IP&gt;:11020"
                                                            Foreground="{DynamicResource Muted}" Opacity="0.58"
-                                                           VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
+                                                           VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
                                             </Grid>
                                         </StackPanel>
 
@@ -2557,7 +2657,7 @@
                                                          AutomationProperties.AutomationId="SyncUsernameInput" />
                                                 <TextBlock x:Name="SyncUsernamePlaceholder" Text="3-32位字母数字或下划线"
                                                            Foreground="{DynamicResource Muted}" Opacity="0.58"
-                                                           VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
+                                                           VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
                                             </Grid>
                                         </StackPanel>
 
@@ -2565,12 +2665,12 @@
                                             <TextBlock Text="账号密码" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,0,0,5" />
                                             <Grid>
                                                 <PasswordBox x:Name="SyncPasswordBox" Style="{StaticResource PasswordField}"
-                                                             Padding="12,0,12,0"
+                                                             Padding="10,0"
                                                              PasswordChanged="SyncPasswordBoxChanged"
                                                              AutomationProperties.AutomationId="SyncPasswordBox" />
                                                 <TextBlock x:Name="SyncPasswordPlaceholder" Text="至少 6 位字符"
                                                            Foreground="{DynamicResource Muted}" Opacity="0.58"
-                                                           VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
+                                                           VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
                                             </Grid>
                                         </StackPanel>
 
@@ -2582,7 +2682,7 @@
                                                          AutomationProperties.AutomationId="SyncInviteCodeInput" />
                                                 <TextBlock x:Name="SyncInviteCodePlaceholder" Text="例如：RD-XXXX-XXXX"
                                                            Foreground="{DynamicResource Muted}" Opacity="0.58"
-                                                           VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
+                                                           VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
                                             </Grid>
                                         </StackPanel>
                                     </Grid>
@@ -2697,8 +2797,14 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Collapsible EasyTier Node & Connection Details (collapsed by default in P2P mode) -->
+                        <Border Style="{StaticResource DashboardCard}" Padding="16,12" Margin="0,0,0,12">
+                        <Expander x:Name="EasyTierDetailsExpander" Header="节点与连接详情"
+                                  Foreground="{DynamicResource Ink}" FontSize="14.5" FontWeight="SemiBold" IsExpanded="False">
+                        <StackPanel Margin="0,12,0,0">
+
                         <!-- EasyTier P2P Mesh Control & Config Card -->
-                        <Border Style="{StaticResource DashboardCard}" Padding="18,16" Margin="0,0,0,12">
+                        <Border Style="{StaticResource SubPanelCard}" Padding="16,14" Margin="0,0,0,12">
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,8">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -2896,7 +3002,7 @@
                                                      AutomationProperties.AutomationId="EasyTierPeerUrlInput" />
                                             <TextBlock x:Name="EasyTierPeerUrlPlaceholder" Text="tcp://&lt;阿里云公网IP&gt;:11010"
                                                        Foreground="{DynamicResource Muted}" Opacity="0.58"
-                                                       VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
+                                                       VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
                                         </Grid>
                                     </StackPanel>
 
@@ -2909,7 +3015,7 @@
                                                      AutomationProperties.AutomationId="EasyTierNetworkNameInput" />
                                             <TextBlock x:Name="EasyTierNetworkNamePlaceholder" Text="remotedesk-campus"
                                                        Foreground="{DynamicResource Muted}" Opacity="0.58"
-                                                       VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
+                                                       VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
                                         </Grid>
                                     </StackPanel>
 
@@ -2921,12 +3027,12 @@
                                                          PasswordChanged="EasyTierSecretPasswordChanged"
                                                          AutomationProperties.AutomationId="EasyTierSecretPasswordBox" />
                                             <TextBox x:Name="EasyTierSecretTextBox" Style="{StaticResource DeviceField}"
-                                                     Padding="12,0,38,0" Visibility="Collapsed"
+                                                     Padding="10,0,38,0" Visibility="Collapsed"
                                                      TextChanged="EasyTierSecretTextChanged"
                                                      AutomationProperties.AutomationId="EasyTierSecretTextBox" />
                                             <TextBlock x:Name="EasyTierSecretPlaceholder" Text="输入组网共享密钥"
                                                        Foreground="{DynamicResource Muted}" Opacity="0.58"
-                                                       VerticalAlignment="Center" Margin="14,0,40,0" IsHitTestVisible="False" />
+                                                       VerticalAlignment="Center" Margin="12,0,40,0" IsHitTestVisible="False" />
                                             <Button x:Name="ToggleEasyTierSecretButton" Click="ToggleEasyTierSecretVisibilityClicked"
                                                     HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0"
                                                     Width="28" Height="28" ToolTip="显示或隐藏网络密钥"
@@ -2943,7 +3049,7 @@
                                                      AutomationProperties.AutomationId="EasyTierVirtualIpv4Input" />
                                             <TextBlock x:Name="EasyTierVirtualIpv4Placeholder" Text="例如：10.126.126.1/24"
                                                        Foreground="{DynamicResource Muted}" Opacity="0.58"
-                                                       VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
+                                                       VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
                                         </Grid>
                                     </StackPanel>
                                 </Grid>
@@ -2974,7 +3080,7 @@
                         </Border>
 
                         <!-- Online Mesh Peers Card -->
-                        <Border Style="{StaticResource DashboardCard}" Padding="18,16">
+                        <Border Style="{StaticResource SubPanelCard}" Padding="16,14">
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,12">
                                     <Border DockPanel.Dock="Right" Style="{StaticResource StatusPillBorder}" Padding="8,2">
@@ -3061,6 +3167,9 @@
                                     </DockPanel>
                                 </Border>
                             </StackPanel>
+                        </Border>
+                        </StackPanel>
+                        </Expander>
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
@@ -3208,7 +3317,7 @@
                                                  AutomationProperties.AutomationId="MirrorPrefixInput" />
                                         <TextBlock x:Name="MirrorPlaceholder" Text="例如：https://gh-proxy.com/"
                                                    Foreground="{DynamicResource Muted}" Opacity="0.6"
-                                                   VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
+                                                   VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
                                     </Grid>
                                     <Button Grid.Column="1" Content="保存镜像" Click="SaveMirrorClicked"
                                             Style="{StaticResource PrimaryButton}" MinHeight="40" Margin="10,0,0,0" />
@@ -3378,7 +3487,7 @@
                                                  AutomationProperties.AutomationId="UpdateRepoInput" />
                                         <TextBlock x:Name="UpdateRepoPlaceholder" Text="zhengbaiyang/remote-desk"
                                                    Foreground="{DynamicResource Muted}" Opacity="0.6"
-                                                   VerticalAlignment="Center" Margin="14,0,0,0" IsHitTestVisible="False" />
+                                                   VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
                                     </Grid>
                                     <Button Grid.Column="1" x:Name="SaveUpdateRepoButton" Content="保存仓库"
                                             Click="SaveUpdateRepoClicked" Style="{StaticResource CompactQuietButton}"

@@ -103,7 +103,7 @@ public struct RemoteControlView: View {
                         }
                     }
                     .buttonStyle(RDQuietButtonStyle(horizontalPadding: 7, verticalPadding: 6))
-                    .help("探测同网免服务器 P2P 设备")
+                    .help("探测同网 P2P 设备")
                     .disabled(vm.isDiscoveringDirectP2P)
                 } else if vm.isLoggedIn {
                     Button {
@@ -126,6 +126,31 @@ public struct RemoteControlView: View {
                     Label("新增", systemImage: "plus")
                 }
                 .buttonStyle(RDQuietButtonStyle(horizontalPadding: 10, verticalPadding: 6))
+            }
+
+            if let target = vm.pendingAutoConnectTarget {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("待连接目标：\(target.displayName)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(1)
+                        Text(vm.pendingAutoConnectStatusText ?? "探测在线后自动连接…")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.muted)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+                    Button("取消") {
+                        vm.cancelPendingAutoConnect()
+                    }
+                    .buttonStyle(RDQuietButtonStyle(horizontalPadding: 8, verticalPadding: 4))
+                }
+                .padding(9)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.accentSoft))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.accent.opacity(0.45), lineWidth: 1))
             }
 
             if !vm.isDirectP2PMode && vm.hasUnreadableLegacySession {
@@ -186,7 +211,7 @@ public struct RemoteControlView: View {
                     Text(vm.unifiedDevices.isEmpty
                          ? (vm.isDirectP2PMode
                             ? "暂无已发现的 P2P 设备；请在「网络节点」创建/导入组网口令，或点击「+ 新增」添加局域网主机。"
-                            : "暂无设备，点击「+ 新增」添加局域网/公网主机，或在「网络节点」启用免服务器 P2P 或云同步。")
+                            : "暂无设备，点击「+ 新增」添加局域网/公网主机，或在「网络节点」启用 P2P 直连组网或账号同步。")
                          : "未找到匹配「\(vm.deviceSearchText)」的设备。")
                         .font(.system(size: 12))
                         .foregroundStyle(palette.muted)
@@ -211,6 +236,7 @@ public struct RemoteControlView: View {
     @ViewBuilder
     private func deviceRow(_ item: UnifiedDeviceItem) -> some View {
         let selected = vm.selectedDeviceKey == item.uniqueKey
+        let isHighlightedTarget = vm.highlightedTargetDeviceKey == item.uniqueKey
         Button {
             vm.selectDevice(item.uniqueKey)
         } label: {
@@ -225,6 +251,15 @@ public struct RemoteControlView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.ink)
                             .lineLimit(1)
+
+                        if isHighlightedTarget {
+                            Text("目标")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(RoundedRectangle(cornerRadius: 4).fill(palette.accentSoft))
+                        }
 
                         if let os = item.osBadge {
                             Text(os)
@@ -266,11 +301,11 @@ public struct RemoteControlView: View {
             .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? palette.deviceSelected : Color.clear)
+                    .fill(selected ? palette.deviceSelected : (isHighlightedTarget ? palette.accentSoft.opacity(0.6) : Color.clear))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(selected ? palette.accentBorder : Color.clear, lineWidth: 1)
+                    .strokeBorder(selected ? palette.accentBorder : (isHighlightedTarget ? palette.accent.opacity(0.55) : Color.clear), lineWidth: isHighlightedTarget ? 1.5 : 1)
             )
             .contentShape(Rectangle())
         }
@@ -303,7 +338,7 @@ public struct RemoteControlView: View {
             Text("选择或添加一台远程设备")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(palette.ink)
-            Text("支持同账号 EasyTier 跨网自动发现、零 PIN 静默配对与 Apple Silicon VideoToolbox / Metal 高刷低延迟远控。")
+            Text("支持 P2P 直连组网、账号同步自动发现与 Apple Silicon VideoToolbox / Metal 高刷低延迟远控。")
                 .font(.system(size: 12.5))
                 .foregroundStyle(palette.muted)
                 .multilineTextAlignment(.center)
@@ -317,7 +352,7 @@ public struct RemoteControlView: View {
                 .buttonStyle(RDPrimaryButtonStyle())
 
                 if !vm.isLoggedIn && !vm.isDirectP2PConfigured {
-                    Button("免服务器 P2P / 网络节点") {
+                    Button("P2P 直连组网 / 网络节点") {
                         vm.selectedTab = .network
                     }
                     .buttonStyle(RDQuietButtonStyle())
@@ -360,7 +395,7 @@ public struct RemoteControlView: View {
                         if device.isDirectP2P {
                             let proto = device.protocolName.map { $0.uppercased() } ?? "EasyTier"
                             let lat = device.latencyMs.map { String(format: " · %.0f ms", $0) } ?? ""
-                            Text(device.isOnline ? "免服务器 P2P (\(proto)\(lat))" : "免服务器 P2P · 离线缓存")
+                            Text(device.isOnline ? "P2P 直连 (\(proto)\(lat))" : "P2P 直连 · 离线缓存")
                                 .font(.system(size: 12))
                                 .foregroundStyle(palette.muted)
                         } else {

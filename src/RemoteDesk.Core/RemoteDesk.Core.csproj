@@ -3,8 +3,11 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>2.5.0</Version>
+    <Version>2.5.1</Version>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
+  </ItemGroup>
   <ItemGroup>
     <Compile Include="../RemoteDesk/Core/*.cs" Link="Core/%(Filename)%(Extension)" />
   </ItemGroup>

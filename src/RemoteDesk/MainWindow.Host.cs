@@ -110,7 +110,7 @@ public partial class MainWindow
                         var (ok, runtime, err) = await AgentIpcClient.StartSunshineAsync();
                         UpdateCachedDaemonSunshinePrivilege(runtime);
                         ShowStatus(ok
-                            ? "已开启本机被控模式，已由后台托管 Sunshine（支持同账号自动静默配对）。"
+                            ? "已开启本机被控，已由后台启动 Sunshine。"
                             : (err ?? "守护服务启动 Sunshine 失败。"), warning: !ok);
                     }
                     else if (localHostPeerHost is not null)
@@ -593,7 +593,7 @@ public partial class MainWindow
                 UpdateCachedDaemonSunshinePrivilege(runtime);
                 RefreshHostStatus();
                 ShowStatus(ok
-                    ? "后台守护服务已启动 Sunshine 并开启同账号零配置自动配对。"
+                    ? "后台服务已启动 Sunshine。"
                     : (err ?? "守护服务启动 Sunshine 失败。"), warning: !ok);
                 return;
             }
@@ -609,7 +609,7 @@ public partial class MainWindow
             var started = HostServiceManager.StartSunshineHost(sunshineExe);
             RefreshHostStatus();
             ShowStatus(started
-                ? "已启动 Sunshine 高刷被控端（建议同时启用「后台守护服务」实现同账号零配置自动配对）。"
+                ? "已启动 Sunshine 被控端（建议启用后台服务以支持 UAC 与锁屏操作）。"
                 : "Sunshine 进程未能启动，请检查安装目录。", warning: !started);
         }
         catch (Exception error) when (error is IOException or Win32Exception or InvalidOperationException)
@@ -805,20 +805,19 @@ public partial class MainWindow
             CopyTextToClipboard(address, "直连地址");
     }
 
-    private void CopyTextToClipboard(string value, string label)
+    private bool CopyTextToClipboard(string value, string label, bool showValueInStatus = true)
     {
         if (string.IsNullOrWhiteSpace(value))
-            return;
+            return false;
 
-        try
+        if (WindowsClipboardHelper.TrySetText(value, out var error))
         {
-            Clipboard.SetText(value);
-            ShowStatus($"已复制{label}：{value}");
+            ShowStatus(showValueInStatus ? $"已复制{label}：{value}" : $"已复制{label}。");
+            return true;
         }
-        catch (ExternalException)
-        {
-            ShowStatus("剪贴板正被其他程序占用，请稍后重试复制。", warning: true);
-        }
+
+        ShowStatus(error ?? "剪贴板正被其他程序占用，请稍后重试复制。", warning: true);
+        return false;
     }
 
     private static void SetHostBadge(Border badge, TextBlock text, string label, string backgroundKey, string foregroundKey)

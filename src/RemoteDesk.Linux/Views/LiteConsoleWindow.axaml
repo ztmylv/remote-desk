@@ -275,7 +275,7 @@
                     <Border Grid.Row="0" x:Name="TerminalDisabledBanner" Classes="card-subtle" Padding="12,10" Margin="0,0,0,8" IsVisible="False">
                         <StackPanel Spacing="3">
                             <TextBlock Text="远程迷你终端未启用（FEATURE_DISABLED）" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Warning}" />
-                            <TextBlock Text="出于安全最小权限原则，迷你终端默认关闭。请在被控端本地「本机被控 -> 轻控制台与实时仪表盘权限」手动开启「远程迷你终端」后再点击重连。"
+                            <TextBlock Text="出于安全考虑，迷你终端默认关闭。请在被控端本地「本机被控 -> 轻控制台与实时仪表盘权限」开启「远程迷你终端」后再点击重连。"
                                        FontSize="11.5" Classes="muted" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>

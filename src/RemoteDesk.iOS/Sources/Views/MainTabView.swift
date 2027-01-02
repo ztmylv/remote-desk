@@ -115,7 +115,15 @@ public struct MainTabView: View {
                 // Cancelled when banner is dismissed or replaced.
             }
         }
+        .onChange(of: vm.switchToDevicesTabToken) { token in
+            if token != nil {
+                selectedTab = .devices
+            }
+        }
         .onChange(of: selectedTab) { newTab in
+            if newTab != .devices && vm.pendingAutoConnectTarget != nil {
+                vm.cancelPendingAutoConnect()
+            }
             if newTab == .devices || newTab == .network {
                 if vm.activeNetworkMode == .cloudSync && vm.isLoggedIn && vm.syncedDevices.isEmpty {
                     Task { await vm.performCloudCheckin(silent: true) }

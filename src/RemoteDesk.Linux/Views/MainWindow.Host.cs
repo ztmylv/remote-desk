@@ -729,7 +729,7 @@ internal sealed class LinuxLocalPeerHost : IDisposable
             SecurityPinRequired: _securityPinRequired,
             SecurityPinSalt: _securityPinSalt,
             SecurityPinHash: _securityPinHash,
-            AgentVersion: typeof(LinuxLocalPeerHost).Assembly.GetName().Version?.ToString(3) ?? "2.5.0",
+            AgentVersion: typeof(LinuxLocalPeerHost).Assembly.GetName().Version?.ToString(3) ?? "2.5.1",
             LiteConsoleFilesEnabled: _liteConsoleFilesEnabled,
             LiteConsoleProcessesEnabled: _liteConsoleProcessesEnabled,
             LiteConsoleTerminalEnabled: _liteConsoleTerminalEnabled,
@@ -1064,7 +1064,7 @@ public partial class MainWindow
             var modeLabel = agentStatus.IsSystemService ? "运行中 (Systemd)" : "运行中 (User)";
             SetBadge(HostDaemonBadge, HostDaemonBadgeText, modeLabel, "ReadySoft", "Ready");
             ToggleDaemonServiceButton.Content = "停用系统守护服务";
-            HostDaemonDetailText.Text = "remotedesk-agent 正在后台托管 EasyTier 虚拟网卡、Sunshine 与同账号免 PIN 自动配对。";
+            HostDaemonDetailText.Text = "remotedesk-agent 正在后台托管 EasyTier 组网、Sunshine 与自动配对。";
         }
         else
         {

@@ -9,7 +9,7 @@
 
 <p align="center"><a href="https://github.com/ztmylv/remote-desk/releases/latest">Download latest</a> · <a href="README.md">中文</a> · <a href="https://github.com/ztmylv/remote-desk">GitHub</a></p>
 
-<p align="center"><img src="https://img.shields.io/badge/Release-v2.5.0-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Latest Release v2.5.0" /> <img src="https://img.shields.io/badge/Platforms-5-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Five platforms" /> <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d6c29b?labelColor=0b0d0f&style=flat-square" alt="GPL-3.0 License" /></a></p>
+<p align="center"><img src="https://img.shields.io/badge/Release-v2.5.1-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Latest Release v2.5.1" /> <img src="https://img.shields.io/badge/Platforms-5-9fe4d6?labelColor=0b0d0f&style=flat-square" alt="Five platforms" /> <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d6c29b?labelColor=0b0d0f&style=flat-square" alt="GPL-3.0 License" /></a></p>
 
 <p align="center"><img src="docs/images/remotedesk-demo.gif" alt="RemoteDesk recorded product demo" width="920" /></p>
 
@@ -22,7 +22,7 @@
 | Download and install | [GitHub Releases](https://github.com/ztmylv/remote-desk/releases/latest) |
 | Compare platforms | [Ubuntu](docs/ubuntu-support-guide.md) · [macOS](docs/macos-support-guide.md) · [iOS](docs/ios-support-guide.md) · [Android](docs/android-support-guide.md) |
 | Build from source | [Build and verify](#build-and-verify) |
-| Read the release focus | [v2.5.0 focus](#v250-focus) |
+| Read the release focus | [v2.5.1 focus](#v251-focus) |
 
 ## Why RemoteDesk
 
@@ -34,15 +34,14 @@
 
 RemoteDesk is organized around **device → path → session**. LAN and EasyTier P2P paths live in the same device list. Once a session is active, files, processes, terminal access and hardware metrics stay close by.
 
-## v2.5.0 focus
+## v2.5.1 focus
 
-- **Five-platform serverless EasyTier P2P**: Full remote desktop, Lite Console, file transfer, terminal, and privacy controls across Windows, Ubuntu, macOS, iOS, and Android without deploying a self-hosted sync server.
-- **Offline HKDF auth & QR pairing**: RFC 5869 HKDF-SHA256 offline `AgentAuthKey` derivation with one-click high-entropy invite URIs (`remotedesk://p2p/v1/...`) and QR display/scanning (macOS/iOS CoreImage + AVFoundation, Android ZXing + Camera2).
-- **Public bootstrap peer catalog & decentralized discovery**: Built-in, refreshable public bootstrap peer catalog (`docs/public-peers.json`, up to 6 `-p` peers) and `/agent/v1/info` peer discovery with `DeviceKey` IP auto-rebind and offline cache.
-- **Public relay HUD & saver preset**: Mutually exclusive DirectP2P vs CloudSync mode switching with clean daemon checkin teardown, amber `公共中继 · 带宽受限` badges, and a one-tap low-bitrate saver preset across device lists and stream HUDs.
-- **Embedded Windows update notes**: Velopack `releases.win.json` embeds full `NotesMarkdown` release notes so update dialogs remain complete even when `api.github.com` is rate-limited or unreachable.
+- **Five-platform P2P UI overhaul & QR direct-connect**: Streamlined P2P layouts across Windows, Ubuntu, macOS, iOS, and Android; desktop apps now render shareable QR codes and decode QR images or clipboard screenshots, while mobile apps automatically switch to the device list, highlight the scanned host, and connect as soon as it comes online (cancellable at any time).
+- **Backward-compatible target host payload & masked-invite guard**: Extended `remotedesk://p2p/v1/...` with an optional target host (`h`) object ignored cleanly by older clients; blocked accidental copying of masked `••••` invite previews and added clear error guidance across all platforms.
+- **Windows usability fixes**: Added retry + Win32 native clipboard fallback to eliminate false "clipboard busy" conflicts, fixed doubled left padding inside all WPF input boxes, and resolved the P2P card virtual IP staying stuck on "waiting for assignment".
+- **Cleaner, concise UI copy**: Rewrote high-frequency UI copy, dialogs, and status messages across all five platforms into plain, direct language.
 
-See the full update notes in [GitHub Release v2.5.0](https://github.com/ztmylv/remote-desk/releases/tag/v2.5.0).
+See the full update notes in [GitHub Release v2.5.1](https://github.com/ztmylv/remote-desk/releases/tag/v2.5.1).
 
 ## One connection path
 

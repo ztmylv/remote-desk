@@ -30,13 +30,13 @@ enum class NetworkMode(
     val displayLabel: String,
 ) {
     @SerialName("cloud_sync")
-    CLOUD_SYNC("cloud_sync", "自建云同步账号"),
+    CLOUD_SYNC("cloud_sync", "账号同步"),
 
     @SerialName("direct_p2p")
-    DIRECT_P2P("direct_p2p", "免服务器 P2P 组网"),
+    DIRECT_P2P("direct_p2p", "P2P 直连组网"),
 
     @SerialName("manual")
-    MANUAL("manual", "手动 / 局域网模式"),
+    MANUAL("manual", "手动 / 局域网"),
     ;
 
     companion object {
@@ -322,12 +322,84 @@ object DirectP2PKeyDeriver {
     }
 }
 
+data class DirectP2PInviteTargetHost(
+    val deviceKey: String? = null,
+    val hostName: String? = null,
+    val virtualIpv4: String? = null,
+    val lanIpv4: String? = null,
+) {
+    val isEmpty: Boolean
+        get() = deviceKey.isNullOrBlank() &&
+            hostName.isNullOrBlank() &&
+            virtualIpv4.isNullOrBlank() &&
+            lanIpv4.isNullOrBlank()
+
+    val displayName: String
+        get() = hostName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: virtualIpv4?.trim()?.takeIf { it.isNotEmpty() }
+            ?: lanIpv4?.trim()?.takeIf { it.isNotEmpty() }
+            ?: deviceKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "目标主机"
+
+    /**
+     * Returns match priority rank (lower is higher priority):
+     * 0 = deviceKey, 1 = virtualIpv4, 2 = lanIpv4, 3 = hostName; null if not matched.
+     */
+    fun matchRank(
+        candidateDeviceKey: String? = null,
+        candidateVirtualIpv4: String? = null,
+        candidateLanIpv4: String? = null,
+        candidateHostName: String? = null,
+        candidateDisplayName: String? = null,
+    ): Int? {
+        val targetKey = deviceKey?.trim()?.takeIf { it.isNotEmpty() }
+        val candKey = candidateDeviceKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (targetKey != null && candKey != null && targetKey.equals(candKey, ignoreCase = true)) {
+            return 0
+        }
+
+        val targetVip = normalizeIpv4ForMatch(virtualIpv4)
+        val candVip = normalizeIpv4ForMatch(candidateVirtualIpv4)
+        if (targetVip != null && candVip != null && targetVip == candVip) {
+            return 1
+        }
+
+        val targetLan = normalizeIpv4ForMatch(lanIpv4)
+        val candLan = normalizeIpv4ForMatch(candidateLanIpv4)
+        if (targetLan != null && candLan != null && targetLan == candLan) {
+            return 2
+        }
+
+        val targetHost = hostName?.trim()?.takeIf { it.isNotEmpty() }
+        if (targetHost != null) {
+            val candHost = candidateHostName?.trim()?.takeIf { it.isNotEmpty() }
+            val candDisplay = candidateDisplayName?.trim()?.takeIf { it.isNotEmpty() }
+            if ((candHost != null && targetHost.equals(candHost, ignoreCase = true)) ||
+                (candDisplay != null && targetHost.equals(candDisplay, ignoreCase = true))
+            ) {
+                return 3
+            }
+        }
+
+        return null
+    }
+
+    companion object {
+        private fun normalizeIpv4ForMatch(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val stripped = EasyTierPeerHelpers.stripCidrSuffix(raw.trim()).trim()
+            return stripped.takeIf { it.isNotEmpty() }?.lowercase()
+        }
+    }
+}
+
 data class DirectP2PInvitePayload(
     val version: Int,
     val networkName: String,
     val networkSecret: String,
     val peerUrls: List<String> = emptyList(),
     val label: String? = null,
+    val targetHost: DirectP2PInviteTargetHost? = null,
 )
 
 data class DirectP2PInviteParseResult(
@@ -342,9 +414,12 @@ object DirectP2PInviteUri {
     const val MIN_NETWORK_NAME_LENGTH = 10
     const val MIN_NETWORK_SECRET_LENGTH = 16
     const val MAX_LABEL_LENGTH = 32
+    const val MASKED_URI_ERROR = "你粘贴的是隐藏后的口令，请点「复制口令」按钮获取完整内容。"
     const val GENERATED_NAME_RANDOM_BYTES = 8
     const val GENERATED_SECRET_LENGTH = 32
     private const val MAX_URI_LENGTH = 4096
+    private const val MAX_TARGET_KEY_LENGTH = 128
+    private const val MAX_TARGET_HOST_NAME_LENGTH = 64
     private const val MIN_DISTINCT_CHARACTERS = 4
 
     private const val SECRET_UPPER_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -390,12 +465,21 @@ object DirectP2PInviteUri {
     )
 
     @Serializable
+    private data class WireInviteTargetHostDto(
+        @SerialName("k") val deviceKey: String? = null,
+        @SerialName("n") val hostName: String? = null,
+        @SerialName("v") val virtualIpv4: String? = null,
+        @SerialName("l") val lanIpv4: String? = null,
+    )
+
+    @Serializable
     private data class WireInviteDto(
         @SerialName("v") val version: Int = 0,
         @SerialName("n") val networkName: String? = null,
         @SerialName("s") val networkSecret: String? = null,
         @SerialName("p") val peerUrls: List<String>? = null,
         @SerialName("l") val label: String? = null,
+        @SerialName("h") val targetHost: WireInviteTargetHostDto? = null,
     )
 
     fun generateNetworkName(): String {
@@ -429,19 +513,25 @@ object DirectP2PInviteUri {
     fun generate(
         label: String? = null,
         peerUrls: List<String>? = null,
+        targetHost: DirectP2PInviteTargetHost? = null,
     ): DirectP2PInvitePayload {
         val normalizedLabel = normalizeLabel(label)
         val normalizedPeers = validateAndDeduplicatePeerUrls(peerUrls)
+        val normalizedTarget = normalizeTargetHost(targetHost)
         return DirectP2PInvitePayload(
             version = CURRENT_VERSION,
             networkName = generateNetworkName(),
             networkSecret = generateNetworkSecret(),
             peerUrls = normalizedPeers,
             label = normalizedLabel,
+            targetHost = normalizedTarget,
         )
     }
 
-    fun format(payload: DirectP2PInvitePayload): String {
+    fun format(
+        payload: DirectP2PInvitePayload,
+        targetHostOverride: DirectP2PInviteTargetHost? = null,
+    ): String {
         if (payload.version != CURRENT_VERSION) {
             throw RemoteDeskException.ValidationError(
                 "不支持的组网口令版本：v${payload.version}（仅支持 v$CURRENT_VERSION）。",
@@ -451,6 +541,7 @@ object DirectP2PInviteUri {
         validateStrength(payload.networkName, payload.networkSecret)
         val normalizedLabel = normalizeLabel(payload.label)
         val normalizedPeers = validateAndDeduplicatePeerUrls(payload.peerUrls)
+        val normalizedTarget = normalizeTargetHost(targetHostOverride ?: payload.targetHost)
 
         val wire = WireInviteDto(
             version = CURRENT_VERSION,
@@ -458,6 +549,14 @@ object DirectP2PInviteUri {
             networkSecret = payload.networkSecret,
             peerUrls = normalizedPeers.takeIf { it.isNotEmpty() },
             label = normalizedLabel,
+            targetHost = normalizedTarget?.let {
+                WireInviteTargetHostDto(
+                    deviceKey = it.deviceKey,
+                    hostName = it.hostName,
+                    virtualIpv4 = it.virtualIpv4,
+                    lanIpv4 = it.lanIpv4,
+                )
+            },
         )
 
         val jsonBytes = compactJson.encodeToString(wire).toByteArray(Charsets.UTF_8)
@@ -469,6 +568,7 @@ object DirectP2PInviteUri {
         config: DirectP2PConfig,
         plaintextNetworkSecret: String,
         includeCustomPeers: Boolean = true,
+        targetHost: DirectP2PInviteTargetHost? = null,
     ): String {
         val payload = DirectP2PInvitePayload(
             version = CURRENT_VERSION,
@@ -476,8 +576,66 @@ object DirectP2PInviteUri {
             networkSecret = plaintextNetworkSecret,
             peerUrls = if (includeCustomPeers && config.peerUrls != null) config.peerUrls else emptyList(),
             label = config.label,
+            targetHost = normalizeTargetHost(targetHost),
         )
         return format(payload)
+    }
+
+    fun containsMaskedPlaceholder(raw: String?): Boolean {
+        if (raw.isNullOrEmpty()) return false
+        return raw.indexOf('\u2022') >= 0 ||
+            raw.indexOf('\u2026') >= 0 ||
+            raw.contains("***")
+    }
+
+    fun normalizeTargetHost(targetHost: DirectP2PInviteTargetHost?): DirectP2PInviteTargetHost? {
+        if (targetHost == null) return null
+        val key = sanitizeOptionalField(targetHost.deviceKey, MAX_TARGET_KEY_LENGTH)
+        val name = sanitizeOptionalField(targetHost.hostName, MAX_TARGET_HOST_NAME_LENGTH)
+        val vip = sanitizeOptionalIpv4(targetHost.virtualIpv4)
+        val lan = sanitizeOptionalIpv4(targetHost.lanIpv4)
+        if (key == null && name == null && vip == null && lan == null) {
+            return null
+        }
+        return DirectP2PInviteTargetHost(
+            deviceKey = key,
+            hostName = name,
+            virtualIpv4 = vip,
+            lanIpv4 = lan,
+        )
+    }
+
+    fun <T> findBestMatch(
+        targetHost: DirectP2PInviteTargetHost?,
+        candidates: Iterable<T>,
+        deviceKeySelector: (T) -> String?,
+        virtualIpv4Selector: (T) -> String?,
+        lanIpv4Selector: (T) -> String? = { null },
+        hostNameSelector: (T) -> String?,
+        displayNameSelector: (T) -> String? = { null },
+        isOnlineSelector: (T) -> Boolean = { false },
+    ): T? {
+        val normalized = normalizeTargetHost(targetHost) ?: return null
+        var bestItem: T? = null
+        var bestRank = Int.MAX_VALUE
+        var bestOnline = false
+
+        for (candidate in candidates) {
+            val rank = normalized.matchRank(
+                candidateDeviceKey = deviceKeySelector(candidate),
+                candidateVirtualIpv4 = virtualIpv4Selector(candidate),
+                candidateLanIpv4 = lanIpv4Selector(candidate),
+                candidateHostName = hostNameSelector(candidate),
+                candidateDisplayName = displayNameSelector(candidate),
+            ) ?: continue
+            val online = isOnlineSelector(candidate)
+            if (bestItem == null || rank < bestRank || (rank == bestRank && online && !bestOnline)) {
+                bestItem = candidate
+                bestRank = rank
+                bestOnline = online
+            }
+        }
+        return bestItem
     }
 
     fun parse(uri: String): DirectP2PInvitePayload {
@@ -494,6 +652,10 @@ object DirectP2PInviteUri {
         }
 
         val trimmed = uri.trim()
+        if (containsMaskedPlaceholder(trimmed)) {
+            return DirectP2PInviteParseResult(false, error = MASKED_URI_ERROR)
+        }
+
         if (trimmed.length > MAX_URI_LENGTH) {
             return DirectP2PInviteParseResult(false, error = "组网口令过长，请确认粘贴内容完整且无多余文本。")
         }
@@ -508,22 +670,22 @@ object DirectP2PInviteUri {
 
         val encodedPart = trimmed.substring(URI_PREFIX.length)
         if (encodedPart.isEmpty()) {
-            return DirectP2PInviteParseResult(false, error = "组网口令缺少数据载荷。")
+            return DirectP2PInviteParseResult(false, error = "组网口令内容不完整。")
         }
 
         val jsonBytes = tryBase64UrlDecode(encodedPart)
-            ?: return DirectP2PInviteParseResult(false, error = "组网口令编码损坏（无效的 Base64Url 数据）。")
+            ?: return DirectP2PInviteParseResult(false, error = "组网口令格式无效，请检查是否复制完整。")
 
         val wire = try {
             compactJson.decodeFromString<WireInviteDto>(String(jsonBytes, Charsets.UTF_8))
         } catch (_: Exception) {
-            return DirectP2PInviteParseResult(false, error = "组网口令载荷不是有效的 JSON 格式。")
+            return DirectP2PInviteParseResult(false, error = "组网口令内容损坏，请重新复制。")
         }
 
         if (wire.version != CURRENT_VERSION) {
             return DirectP2PInviteParseResult(
                 false,
-                error = "不支持的组网口令版本：v${wire.version}（请升级客户端后重试）。",
+                error = "不支持的组网口令版本：v${wire.version}，请升级客户端后重试。",
             )
         }
 
@@ -543,7 +705,18 @@ object DirectP2PInviteUri {
         } catch (e: Exception) {
             return DirectP2PInviteParseResult(
                 false,
-                error = "组网口令中的引导节点地址无效：${e.message ?: "格式错误"}",
+                error = "组网口令中的节点地址无效：${e.message ?: "格式错误"}",
+            )
+        }
+
+        val normalizedTargetHost = wire.targetHost?.let {
+            normalizeTargetHost(
+                DirectP2PInviteTargetHost(
+                    deviceKey = it.deviceKey,
+                    hostName = it.hostName,
+                    virtualIpv4 = it.virtualIpv4,
+                    lanIpv4 = it.lanIpv4,
+                ),
             )
         }
 
@@ -555,6 +728,7 @@ object DirectP2PInviteUri {
                 networkSecret = wire.networkSecret!!,
                 peerUrls = normalizedPeers,
                 label = normalizedLabel,
+                targetHost = normalizedTargetHost,
             ),
         )
     }
@@ -583,23 +757,23 @@ object DirectP2PInviteUri {
         val secret = networkSecret!!
 
         if (name.length < MIN_NETWORK_NAME_LENGTH) {
-            return "免服务器公共节点模式下，组网名称至少需要 $MIN_NETWORK_NAME_LENGTH 个字符以防止撞车。"
+            return "网络名称至少需要 $MIN_NETWORK_NAME_LENGTH 个字符。"
         }
 
         if (isWeakNetworkName(name)) {
-            return "组网名称过于简单或为常见弱名称，请使用随机生成或更复杂的名称以防止公共节点蹭网。"
+            return "网络名称过于简单，请换一个更复杂的名称或使用随机生成。"
         }
 
         if (secret.length < MIN_NETWORK_SECRET_LENGTH) {
-            return "免服务器公共节点模式下，组网密钥至少需要 $MIN_NETWORK_SECRET_LENGTH 个字符。"
+            return "网络密钥至少需要 $MIN_NETWORK_SECRET_LENGTH 个字符。"
         }
 
         if (countCharacterClasses(secret) < 2) {
-            return "组网密钥需至少包含两类字符（大写字母、小写字母、数字或允许的符号）。"
+            return "网络密钥需至少包含两类字符（大写字母、小写字母、数字或符号）。"
         }
 
         if (countDistinctCharacters(secret) < MIN_DISTINCT_CHARACTERS) {
-            return "组网密钥重复字符过多，强度不足，请使用更高随机性的密钥。"
+            return "网络密钥重复字符过多，请使用更复杂的密钥。"
         }
 
         return null
@@ -698,6 +872,24 @@ object DirectP2PInviteUri {
             }
         }
         return result
+    }
+
+    private fun sanitizeOptionalField(raw: String?, maxLength: Int): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().filterNot { it.isISOControl() }.trim()
+        if (cleaned.isEmpty()) return null
+        return if (cleaned.length > maxLength) cleaned.substring(0, maxLength) else cleaned
+    }
+
+    private fun sanitizeOptionalIpv4(raw: String?): String? {
+        val cleaned = sanitizeOptionalField(raw, 64) ?: return null
+        val stripped = EasyTierPeerHelpers.stripCidrSuffix(cleaned).trim()
+        if (!DeviceProfile.isValidIPv4(stripped)) return null
+        val octets = stripped.split('.').mapNotNull { it.toIntOrNull() }
+        if (octets.size != 4 || octets[0] == 127 || octets == listOf(0, 0, 0, 0)) {
+            return null
+        }
+        return octets.joinToString(".")
     }
 
     private fun base64UrlEncode(bytes: ByteArray): String =

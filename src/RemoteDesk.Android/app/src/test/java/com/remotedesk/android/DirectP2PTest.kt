@@ -6,6 +6,7 @@ import com.remotedesk.android.models.AgentPeerInfoDto
 import com.remotedesk.android.models.DirectP2PCachedDevice
 import com.remotedesk.android.models.DirectP2PConfig
 import com.remotedesk.android.models.DirectP2PInvitePayload
+import com.remotedesk.android.models.DirectP2PInviteTargetHost
 import com.remotedesk.android.models.DirectP2PInviteUri
 import com.remotedesk.android.models.DirectP2PKeyDeriver
 import com.remotedesk.android.models.EasyTierConfig
@@ -15,6 +16,7 @@ import com.remotedesk.android.models.EasyTierRouteMode
 import com.remotedesk.android.models.NetworkMode
 import com.remotedesk.android.models.RemoteDeskException
 import com.remotedesk.android.network.AgentInfoResult
+import com.remotedesk.android.network.DirectP2PDiscoveredDevice
 import com.remotedesk.android.network.DirectP2PPeerDiscovery
 import com.remotedesk.android.network.EasyTierNoTunConfigBuilder
 import com.remotedesk.android.network.PublicRelayCache
@@ -138,10 +140,189 @@ class DirectP2PTest {
         assertTrue(rawJson.contains(""""v":1"""))
         assertFalse("Empty peerUrls must be omitted", rawJson.contains(""""p":"""))
         assertFalse("Null label must be omitted", rawJson.contains(""""l":"""))
+        assertFalse("Null targetHost must be omitted", rawJson.contains(""""h":"""))
 
         val parsed = DirectP2PInviteUri.parse(uri)
         assertTrue(parsed.peerUrls.isEmpty())
         assertNull(parsed.label)
+        assertNull(parsed.targetHost)
+    }
+
+    @Test
+    fun inviteUriEncodesAndDecodesTargetHostWithWireKeysAndBackwardCompatibility() {
+        val target = DirectP2PInviteTargetHost(
+            deviceKey = "host-key-abc123",
+            hostName = "STUDIO-PC",
+            virtualIpv4 = "10.126.126.18/24",
+            lanIpv4 = "192.168.1.88",
+        )
+        val generated = DirectP2PInviteUri.generate(
+            label = "工作室",
+            peerUrls = listOf("tcp://public.easytier.cn:11010"),
+            targetHost = target,
+        )
+        val uri = DirectP2PInviteUri.format(generated)
+        val encoded = uri.removePrefix("remotedesk://p2p/v1/")
+        val padLen = (4 - (encoded.length % 4)) % 4
+        val rawJson = String(Base64.getUrlDecoder().decode(encoded + "=".repeat(padLen)), Charsets.UTF_8)
+
+        assertTrue(rawJson.contains(""""h":{"""))
+        assertTrue(rawJson.contains(""""k":"host-key-abc123""""))
+        assertTrue(rawJson.contains(""""n":"STUDIO-PC""""))
+        assertTrue(rawJson.contains(""""v":"10.126.126.18""""))
+        assertTrue(rawJson.contains(""""l":"192.168.1.88""""))
+
+        val parsed = DirectP2PInviteUri.parse(uri)
+        assertNotNull(parsed.targetHost)
+        assertEquals("host-key-abc123", parsed.targetHost?.deviceKey)
+        assertEquals("STUDIO-PC", parsed.targetHost?.hostName)
+        assertEquals("10.126.126.18", parsed.targetHost?.virtualIpv4)
+        assertEquals("192.168.1.88", parsed.targetHost?.lanIpv4)
+
+        // Partial targetHost omits null wire fields
+        val dir = tempFolder.newFolder("p2p-target-host")
+        val cfg = DirectP2PConfig.createProtected(
+            networkName = "rdp2p-9f3a7c1e4b820d6a",
+            plaintextNetworkSecret = "K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8",
+            keyDirectoryOverride = dir,
+        )
+        val partialUri = DirectP2PInviteUri.format(
+            config = cfg,
+            plaintextNetworkSecret = "K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8",
+            targetHost = DirectP2PInviteTargetHost(hostName = "LIVING-ROOM"),
+        )
+        val partialEncoded = partialUri.removePrefix("remotedesk://p2p/v1/")
+        val partialPad = (4 - (partialEncoded.length % 4)) % 4
+        val partialJson = String(Base64.getUrlDecoder().decode(partialEncoded + "=".repeat(partialPad)), Charsets.UTF_8)
+        assertTrue(partialJson.contains(""""h":{"n":"LIVING-ROOM"}"""))
+        assertFalse(partialJson.contains(""""k":"""))
+        assertFalse(partialJson.contains(""""v":null"""))
+        assertFalse(partialJson.contains(""""l":null"""))
+
+        // Legacy v1 URI without "h" parses cleanly with targetHost == null
+        val legacyJson = """{"v":1,"n":"rdp2p-9f3a7c1e4b820d6a","s":"K8mP2xQ9vR4nL7wZ1cF5hJ0tY6bN3dG8","l":"旧版"}"""
+        val legacyUri = "remotedesk://p2p/v1/" + Base64.getUrlEncoder().withoutPadding().encodeToString(legacyJson.toByteArray())
+        val legacyParsed = DirectP2PInviteUri.parse(legacyUri)
+        assertEquals("旧版", legacyParsed.label)
+        assertNull(legacyParsed.targetHost)
+    }
+
+    @Test
+    fun inviteUriDetectsMaskedTokensBeforeBase64DecodeWithFriendlyMessage() {
+        val generated = DirectP2PInviteUri.generate(label = "MaskTest")
+        val uri = DirectP2PInviteUri.format(generated)
+        val masked = DirectP2PInviteUri.maskForDisplay(uri)
+
+        val expectedMsg = "你粘贴的是隐藏后的口令，请点「复制口令」按钮获取完整内容。"
+        val maskedSamples = listOf(
+            masked,
+            "remotedesk://p2p/v1/eyJ2Ijox…",
+            "remotedesk://p2p/v1/eyJ2Ijox***abcd",
+            "••••••••",
+        )
+        for (sample in maskedSamples) {
+            val res = DirectP2PInviteUri.tryParse(sample)
+            assertFalse("Masked URI must fail parsing: $sample", res.ok)
+            assertEquals(expectedMsg, res.error)
+        }
+    }
+
+    @Test
+    fun targetHostMatchingFollowsStrictPriorityOrder() {
+        fun sampleDevice(
+            deviceKey: String,
+            hostname: String,
+            virtualIpv4: String,
+            lanIpv4: String? = null,
+            isOnline: Boolean = true,
+        ) = DirectP2PDiscoveredDevice(
+            deviceKey = deviceKey,
+            displayName = hostname,
+            hostname = hostname,
+            virtualIpv4 = virtualIpv4,
+            isOnline = isOnline,
+            isPublicRelay = false,
+            connectionType = EasyTierPeerHelpers.CONNECTION_TYPE_P2P,
+            latencyMs = 12.0,
+            protocol = "udp",
+            sunshineReady = true,
+            sunshinePort = 47989,
+            agentPort = 47999,
+            securityPinRequired = false,
+            isBeingControlled = false,
+            isControllingOther = false,
+            controlledByName = null,
+            supportsLiteConsole = true,
+            liteConsoleFilesEnabled = null,
+            liteConsoleProcessesEnabled = null,
+            liteConsoleTerminalEnabled = null,
+            liveThumbnailEnabled = null,
+            consolePinRequired = null,
+            agentVersion = "2.5.0",
+            hardwareSummary = null,
+            lastSeenUtc = 2000L,
+            lanIpv4 = lanIpv4,
+        )
+
+        val devKeyMatch = sampleDevice("KEY-ALPHA", "OTHER-PC", "10.126.126.11", "192.168.1.11")
+        val devVipMatch = sampleDevice("KEY-BETA", "WORK-PC", "10.126.126.22", "192.168.1.22")
+        val devLanMatch = sampleDevice("KEY-GAMMA", "LAB-PC", "10.126.126.33", "192.168.1.33")
+        val devNameMatch = sampleDevice("KEY-DELTA", "TARGET-HOST", "10.126.126.44", "192.168.1.44")
+        val allDevices = listOf(devNameMatch, devLanMatch, devVipMatch, devKeyMatch)
+
+        // 1. deviceKey wins over virtualIpv4, lanIpv4, hostName
+        val m1 = DirectP2PPeerDiscovery.findMatchingDevice(
+            DirectP2PInviteTargetHost(
+                deviceKey = "key-alpha",
+                virtualIpv4 = "10.126.126.22",
+                lanIpv4 = "192.168.1.33",
+                hostName = "TARGET-HOST",
+            ),
+            allDevices,
+        )
+        assertEquals("KEY-ALPHA", m1?.deviceKey)
+
+        // 2. virtualIpv4 wins over lanIpv4 and hostName when deviceKey doesn't match
+        val m2 = DirectP2PPeerDiscovery.findMatchingDevice(
+            DirectP2PInviteTargetHost(
+                deviceKey = "KEY-MISSING",
+                virtualIpv4 = "10.126.126.22/24",
+                lanIpv4 = "192.168.1.33",
+                hostName = "TARGET-HOST",
+            ),
+            allDevices,
+        )
+        assertEquals("KEY-BETA", m2?.deviceKey)
+
+        // 3. lanIpv4 wins over hostName when neither deviceKey nor virtualIpv4 matches
+        val m3 = DirectP2PPeerDiscovery.findMatchingDevice(
+            DirectP2PInviteTargetHost(
+                deviceKey = "KEY-MISSING",
+                virtualIpv4 = "10.126.126.99",
+                lanIpv4 = "192.168.1.33",
+                hostName = "TARGET-HOST",
+            ),
+            allDevices,
+        )
+        assertEquals("KEY-GAMMA", m3?.deviceKey)
+
+        // 4. hostName fallback when only hostName matches
+        val m4 = DirectP2PPeerDiscovery.findMatchingDevice(
+            DirectP2PInviteTargetHost(
+                hostName = "target-host",
+            ),
+            allDevices,
+        )
+        assertEquals("KEY-DELTA", m4?.deviceKey)
+
+        // 5. Same priority prefers online device
+        val offlineSameName = sampleDevice("KEY-OFF", "DUP-HOST", "10.126.126.50", isOnline = false)
+        val onlineSameName = sampleDevice("KEY-ON", "DUP-HOST", "10.126.126.51", isOnline = true)
+        val m5 = DirectP2PPeerDiscovery.findMatchingDevice(
+            DirectP2PInviteTargetHost(hostName = "DUP-HOST"),
+            listOf(offlineSameName, onlineSameName),
+        )
+        assertEquals("KEY-ON", m5?.deviceKey)
     }
 
     @Test

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.remotedesk.android.models.DeviceProfile
+import com.remotedesk.android.ui.qr.DirectP2PQrScannerDialog
 import com.remotedesk.android.ui.theme.LocalMobilePalette
 import com.remotedesk.android.ui.theme.RDBadgeTone
 import com.remotedesk.android.ui.theme.RDCard
@@ -78,6 +80,7 @@ import com.remotedesk.android.ui.theme.RDStatusBadge
 import com.remotedesk.android.ui.theme.RDTextField
 import com.remotedesk.android.ui.viewmodel.MobileAppUiState
 import com.remotedesk.android.ui.viewmodel.MobileAppViewModel
+import com.remotedesk.android.ui.viewmodel.PendingDirectP2PAutoConnect
 import com.remotedesk.android.ui.viewmodel.UnifiedDeviceItem
 import kotlinx.coroutines.launch
 
@@ -94,6 +97,9 @@ fun DevicesScreen(
     val horizontalPad = if (isTablet) 24.dp else 16.dp
     val cardSpacing = if (isTablet) 16.dp else 12.dp
     val columns = if (isTablet) 2 else 1
+    var showQuickScanDialog by remember { mutableStateOf(false) }
+    val highlightedUniqueKey = uiState.pendingAutoConnect?.matchedDeviceUniqueKey
+        ?: uiState.highlightedDeviceUniqueKey
 
     Scaffold(
         containerColor = palette.windowSurface,
@@ -111,6 +117,13 @@ fun DevicesScreen(
                     titleContentColor = palette.ink,
                 ),
                 actions = {
+                    IconButton(onClick = { showQuickScanDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCodeScanner,
+                            contentDescription = "扫码直连",
+                            tint = palette.accent,
+                        )
+                    }
                     if (uiState.isLoggedIn || uiState.isDirectP2PMode) {
                         val refreshing = uiState.isSyncingDevices || uiState.isDiscoveringDirectP2P
                         IconButton(
@@ -161,6 +174,18 @@ fun DevicesScreen(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(cardSpacing),
         ) {
+            uiState.pendingAutoConnect?.let { pending ->
+                item(
+                    key = "pending_auto_connect_banner",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    PendingAutoConnectStatusBar(
+                        pending = pending,
+                        onCancel = { viewModel.cancelPendingAutoConnect() },
+                    )
+                }
+            }
+
             item(span = { GridItemSpan(maxLineSpan) }) {
                 HeaderStatusCard(uiState = uiState, isTablet = isTablet)
             }
@@ -178,6 +203,7 @@ fun DevicesScreen(
                         uiState = uiState,
                         isTablet = isTablet,
                         onAddDevice = { viewModel.presentAddDeviceSheet() },
+                        onScanQr = { showQuickScanDialog = true },
                         onSwitchToNetworkTab = onSwitchToNetworkTab,
                     )
                 }
@@ -188,6 +214,7 @@ fun DevicesScreen(
                 ) { item ->
                     DeviceCard(
                         item = item,
+                        isHighlighted = item.uniqueKey == highlightedUniqueKey,
                         isBusyGlobal = uiState.isConnectingOrPairing,
                         isTablet = isTablet,
                         onConnect = { viewModel.connectDevice(item) },
@@ -200,6 +227,23 @@ fun DevicesScreen(
                 }
             }
         }
+    }
+
+    if (showQuickScanDialog) {
+        DirectP2PQrScannerDialog(
+            onScannedUri = { scanned ->
+                showQuickScanDialog = false
+                val err = viewModel.importDirectP2PInviteUri(scanned, autoConnectTarget = true)
+                if (err != null) {
+                    viewModel.showBanner(err, RDBadgeTone.DANGER)
+                }
+            },
+            onFallbackPaste = {
+                showQuickScanDialog = false
+                onSwitchToNetworkTab()
+            },
+            onDismiss = { showQuickScanDialog = false },
+        )
     }
 
     if (uiState.isPresentingDeviceSheet) {
@@ -273,6 +317,57 @@ fun DevicesScreen(
 }
 
 @Composable
+private fun PendingAutoConnectStatusBar(
+    pending: PendingDirectP2PAutoConnect,
+    onCancel: () -> Unit,
+) {
+    val palette = LocalMobilePalette.current
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.accentSoft)
+            .border(1.5.dp, palette.accentBorder, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(20.dp),
+            strokeWidth = 2.4.dp,
+            color = palette.accent,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = "正在连接 ${pending.displayName}…",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = pending.statusText,
+                fontSize = 12.sp,
+                color = palette.muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        RDQuietButton(
+            onClick = onCancel,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+        ) {
+            Text("取消", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
 private fun HeaderStatusCard(
     uiState: MobileAppUiState,
     isTablet: Boolean,
@@ -301,10 +396,10 @@ private fun HeaderStatusCard(
                     )
                     RDStatusBadge("主控端", tone = RDBadgeTone.ACCENT)
                     if (uiState.isDirectP2PMode) {
-                        RDStatusBadge("免服务器 P2P", tone = RDBadgeTone.PURPLE)
+                        RDStatusBadge("P2P 直连", tone = RDBadgeTone.PURPLE)
                     }
                     if (uiState.easyTierRunning) {
-                        RDStatusBadge("no-tun", tone = RDBadgeTone.READY)
+                        RDStatusBadge("已连接", tone = RDBadgeTone.READY)
                     }
                 }
                 val opts = uiState.activeStreamOptions
@@ -315,7 +410,7 @@ private fun HeaderStatusCard(
                         uiState.isLoggedIn ->
                             "在线 ${uiState.onlineRemoteDeviceCount} 台 · 共 ${uiState.unifiedDevices.size} 台设备 · ${opts.width}×${opts.height} @ ${opts.fps}fps"
                         else ->
-                            "支持局域网直连、免服务器 P2P 或登录账号跨网组网 · ${opts.width}×${opts.height} @ ${opts.fps}fps"
+                            "支持局域网直连、P2P 直连组网或账号同步 · ${opts.width}×${opts.height} @ ${opts.fps}fps"
                     },
                     fontSize = 12.sp,
                     color = palette.muted,
@@ -362,6 +457,7 @@ private fun DeviceSearchBar(
 @Composable
 private fun DeviceCard(
     item: UnifiedDeviceItem,
+    isHighlighted: Boolean = false,
     isBusyGlobal: Boolean,
     isTablet: Boolean,
     onConnect: () -> Unit,
@@ -374,7 +470,14 @@ private fun DeviceCard(
     val palette = LocalMobilePalette.current
     var menuExpanded by remember { mutableStateOf(false) }
 
-    RDCard(padding = if (isTablet) 18.dp else 14.dp) {
+    RDCard(
+        modifier = if (isHighlighted) {
+            Modifier.border(2.dp, palette.accent, RoundedCornerShape(16.dp))
+        } else {
+            Modifier
+        },
+        padding = if (isTablet) 18.dp else 14.dp,
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -406,6 +509,9 @@ private fun DeviceCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (isHighlighted) {
+                            RDStatusBadge("扫码目标", tone = RDBadgeTone.ACCENT)
+                        }
                         if (item.osBadge != null) {
                             RDStatusBadge(item.osBadge, tone = RDBadgeTone.NEUTRAL)
                         }
@@ -564,6 +670,7 @@ private fun EmptyDeviceStateCard(
     uiState: MobileAppUiState,
     isTablet: Boolean,
     onAddDevice: () -> Unit,
+    onScanQr: () -> Unit,
     onSwitchToNetworkTab: () -> Unit,
 ) {
     val palette = LocalMobilePalette.current
@@ -589,7 +696,7 @@ private fun EmptyDeviceStateCard(
             )
             Text(
                 text = if (uiState.unifiedDevices.isEmpty()) {
-                    "您可以手动添加局域网主机，或前往「网络与账号」一键开启免服务器 P2P 组网 / 登录云同步账号以自动发现设备。"
+                    "扫描电脑端二维码即可加入 P2P 直连组网并自动连接，也可手动添加局域网主机或登录账号同步设备。"
                 } else {
                     "未找到包含「${uiState.deviceSearchText}」的设备。"
                 },
@@ -602,14 +709,19 @@ private fun EmptyDeviceStateCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(top = 4.dp),
                 ) {
-                    RDPrimaryButton(onClick = onAddDevice) {
+                    RDPrimaryButton(onClick = onScanQr) {
+                        Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("扫码连接", fontWeight = FontWeight.SemiBold)
+                    }
+                    RDQuietButton(onClick = onAddDevice) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("添加局域网主机", fontWeight = FontWeight.SemiBold)
+                        Text("添加主机", fontWeight = FontWeight.Medium)
                     }
                     if (!uiState.isLoggedIn && !uiState.hasDirectP2PCredentials) {
                         RDQuietButton(onClick = onSwitchToNetworkTab) {
-                            Text("免服务器 P2P / 登录", fontWeight = FontWeight.Medium)
+                            Text("组网设置", fontWeight = FontWeight.Medium)
                         }
                     }
                 }

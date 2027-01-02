@@ -143,7 +143,7 @@ public struct HostControlView: View {
                          ? (isSystem
                             ? "系统级 LaunchDaemon 运行中，支持 EasyTier utun 网卡与锁屏无人值守远控。"
                             : "用户级后台服务运行中（端口 \(vm.daemonStatus?.agentPort ?? AgentIpcConstants.defaultAgentPort)）。")
-                         : "守护服务未运行，当前使用本地直连回退模式；启用守护服务可开启免 PIN 自动配对、文件快传与防窥屏。")
+                         : "守护服务未运行，当前使用本地直连回退模式；启用守护服务可开启自动配对、文件快传与防窥屏。")
                         .font(.system(size: 12))
                         .foregroundStyle(palette.muted)
                 }
@@ -599,7 +599,7 @@ public struct HostControlView: View {
                     Text("独立安全密码与手动 PIN 配对")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(palette.ink)
-                    Text("开启独立安全密码后，同账号新设备首次免 PIN 自动配对需输入此密码校验（PBKDF2-SHA256 10万次加密）")
+                    Text("开启独立安全密码后，新设备首次连接或自动配对前需输入此密码验证")
                         .font(.system(size: 12))
                         .foregroundStyle(palette.muted)
                 }

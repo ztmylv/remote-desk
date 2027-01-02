@@ -790,12 +790,12 @@ public partial class MainWindow
             var dp = settings.DirectP2P;
             var configured = IsDirectP2PConfigured();
             var running = lastEasyTierStatus is { Running: true };
-            RailAccountTitle.Text = !string.IsNullOrWhiteSpace(dp?.Label) ? dp.Label! : "免服务器 P2P 组网";
+            RailAccountTitle.Text = !string.IsNullOrWhiteSpace(dp?.Label) ? dp.Label! : "P2P 直连组网";
             RailAccountSubtitle.Text = !configured
-                ? "点击创建或导入口令"
+                ? "点击创建或加入网络"
                 : (!string.IsNullOrWhiteSpace(currentEasyTierVirtualIpv4)
                     ? $"虚拟 IP {currentEasyTierVirtualIpv4}"
-                    : (running ? "P2P 组网运行中" : "已配置 P2P 口令"));
+                    : (running ? "分配 IP 中…" : "已配置 P2P 网络"));
             RailAccountDot.SetResourceReference(Shape.FillProperty, running ? "Ready" : (configured ? "Accent" : "Muted"));
             RailAccountDot.Opacity = running ? 1.0 : (configured ? 0.9 : 0.5);
             MotionBehaviors.SetEnablePulse(RailAccountDot, running);
@@ -804,7 +804,7 @@ public partial class MainWindow
         {
             RailAccountTitle.Text = acc.Username;
             RailAccountSubtitle.Text = string.IsNullOrWhiteSpace(acc.AssignedVirtualIpv4)
-                ? "已开启云同步"
+                ? "账号同步已开启"
                 : $"虚拟 IP {acc.AssignedVirtualIpv4}";
             RailAccountDot.SetResourceReference(Shape.FillProperty, "Ready");
             RailAccountDot.Opacity = 1.0;
@@ -813,7 +813,7 @@ public partial class MainWindow
         else
         {
             RailAccountTitle.Text = "组网与账号";
-            RailAccountSubtitle.Text = "免服务器 P2P / 云同步";
+            RailAccountSubtitle.Text = "P2P 直连 / 账号同步";
             MotionBehaviors.SetEnablePulse(RailAccountDot, false);
             RailAccountDot.SetResourceReference(Shape.FillProperty, "Muted");
             RailAccountDot.Opacity = 0.5;
@@ -1079,7 +1079,7 @@ public partial class MainWindow
     {
         if (!item.CanOpenLiteConsole || item.SyncedDevice is not { } synced)
         {
-            ShowStatus("轻控制台仅支持同一账号或免服务器 P2P 组网下在线的可控设备。", warning: true);
+            ShowStatus("轻控制台仅支持账号同步或 P2P 直连组网下在线的设备。", warning: true);
             return;
         }
 
@@ -1385,8 +1385,8 @@ public partial class MainWindow
                     {
                         ShowStatus(
                             IsDirectP2PMode()
-                                ? "缺少免服务器 P2P 组网口令密钥，请先在「网络节点」创建或导入口令。"
-                                : "缺少同账号安全认证密钥，请尝试在「网络节点」重新同步账号。",
+                                ? "缺少 P2P 组网密钥，请先在「网络节点」创建或加入网络。"
+                                : "缺少账号认证密钥，请尝试在「网络节点」重新同步账号。",
                             warning: true);
                         return;
                     }
@@ -1397,7 +1397,7 @@ public partial class MainWindow
                         return;
                     }
 
-                    ShowStatus($"正在为「{synced.Name}」执行静默安全配对…");
+                    ShowStatus($"正在与「{synced.Name}」自动配对…");
                     var localHostName = GetEffectiveLocalDeviceName();
 
                     using var identity = GameStreamIdentity.LoadOrCreate();
@@ -1440,7 +1440,7 @@ public partial class MainWindow
 
                     if (forcePair)
                     {
-                        ShowStatus($"已完成「{synced.Name}」静默配对，可直接点击「发起高刷连接」。");
+                        ShowStatus($"已完成「{synced.Name}」自动配对，可直接点击「发起高刷连接」。");
                         return;
                     }
                 }

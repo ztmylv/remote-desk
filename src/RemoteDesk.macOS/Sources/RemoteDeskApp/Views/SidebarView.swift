@@ -242,7 +242,7 @@ public struct SidebarView: View {
             if let label = vm.settings.directP2P?.label, !label.isEmpty {
                 return label
             }
-            return "免服务器 P2P 组网"
+            return "P2P 直连组网"
         }
         return vm.isLoggedIn
             ? (vm.settings.account?.username ?? "已登录")
@@ -263,7 +263,7 @@ public struct SidebarView: View {
             ? (vm.onlineRemoteDeviceCount > 0
                ? "\(vm.onlineRemoteDeviceCount) 台在线 · \(vm.effectiveLocalVirtualIpv4 ?? "已同步")"
                : (vm.effectiveLocalVirtualIpv4 ?? "自动组网已开启"))
-            : (vm.hasUnreadableLegacySession ? "凭据已升级，点击重登" : "免配置自动组网")
+            : (vm.hasUnreadableLegacySession ? "凭据已升级，点击重登" : "登录同步账号")
     }
 
     private var networkSidebarSubtitleColor: Color {

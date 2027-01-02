@@ -452,7 +452,7 @@ public struct EnginesSettingsView: View {
                     Text("启动及每 6 小时自动检查更新")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.ink)
-                    Text("后台仅比对版本并获取更新日志，绝不静默下载；远控中或最小化时不打扰，仅显示更新徽标")
+                    Text("后台仅检查新版本和更新日志，不会自动下载；远控中或最小化时不打扰，仅显示更新提示")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.muted)
                 }

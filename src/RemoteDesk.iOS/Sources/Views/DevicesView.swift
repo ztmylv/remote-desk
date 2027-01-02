@@ -17,6 +17,10 @@ public struct DevicesView: View {
             VStack(alignment: .leading, spacing: metrics.cardSpacing) {
                 headerStatusCard
 
+                if let target = vm.pendingAutoConnectTarget {
+                    pendingAutoConnectBanner(target)
+                }
+
                 if vm.filteredDevices.isEmpty {
                     emptyStateCard
                 } else {
@@ -141,7 +145,7 @@ public struct DevicesView: View {
                         .lineLimit(1)
                     RDStatusBadge("主控端", tone: .accent)
                     if vm.activeNetworkMode == .directP2P {
-                        RDStatusBadge("免服务器 P2P", tone: vm.hasDirectP2PConfig ? .ready : .neutral)
+                        RDStatusBadge("P2P 直连", tone: vm.hasDirectP2PConfig ? .ready : .neutral)
                     } else if vm.easyTierRunning {
                         RDStatusBadge("no-tun", tone: .ready)
                     }
@@ -154,7 +158,7 @@ public struct DevicesView: View {
                     if vm.isLoggedIn {
                         return "在线 \(vm.onlineRemoteDeviceCount) 台 · 共 \(vm.unifiedDevices.count) 台设备 · \(streamSpec)"
                     }
-                    return "免服务器 P2P 组网、局域网直连或云同步 · \(streamSpec)"
+                    return "P2P 直连组网、局域网直连或账号同步 · \(streamSpec)"
                 }()
                 Text(summaryText)
                     .font(.caption)
@@ -165,6 +169,40 @@ public struct DevicesView: View {
             Spacer(minLength: 0)
         }
         .rdContentCard(padding: metrics.cardPadding)
+    }
+
+    @ViewBuilder
+    private func pendingAutoConnectBanner(_ target: DirectP2PInviteTargetHost) -> some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.regular)
+                .tint(palette.accent)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("正在连接 \(target.displayName)…")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                Text(vm.pendingAutoConnectStatusText ?? "探测到目标主机在线后将自动发起连接")
+                    .font(.caption)
+                    .foregroundStyle(palette.muted)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 6)
+
+            Button("取消") {
+                vm.cancelPendingAutoConnect()
+            }
+            .rdGlassButton()
+            .controlSize(.small)
+        }
+        .padding(metrics.cardPadding)
+        .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(palette.accent.opacity(0.45), lineWidth: 1.2)
+        )
     }
 
     // MARK: - Device Grid
@@ -191,6 +229,7 @@ public struct DevicesView: View {
 
     @ViewBuilder
     private func deviceCard(_ item: UnifiedDeviceItem) -> some View {
+        let isHighlightedTarget = vm.highlightedTargetDeviceKey == item.uniqueKey
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
@@ -215,6 +254,10 @@ public struct DevicesView: View {
                             .font(.headline)
                             .foregroundStyle(palette.ink)
                             .lineLimit(1)
+
+                        if isHighlightedTarget {
+                            RDStatusBadge("扫码目标", tone: .accent)
+                        }
 
                         if let os = item.osBadge {
                             RDStatusBadge(os, tone: .neutral)
@@ -363,6 +406,10 @@ public struct DevicesView: View {
             }
         }
         .rdContentCard(padding: metrics.cardPadding)
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(isHighlightedTarget ? palette.accent : Color.clear, lineWidth: isHighlightedTarget ? 1.8 : 0)
+        )
     }
 
     // MARK: - Empty State
@@ -379,7 +426,7 @@ public struct DevicesView: View {
                 .foregroundStyle(palette.ink)
 
             Text(vm.unifiedDevices.isEmpty
-                 ? "您可以手动添加局域网主机，或前往「网络与账号」创建/扫码加入免服务器 P2P 组网，或登录云同步账号自动发现设备。"
+                 ? "您可以手动添加局域网主机，或前往「网络与账号」创建/扫码加入 P2P 直连组网，或登录账号同步设备。"
                  : "未找到包含「\(vm.deviceSearchText)」的设备。")
                 .font(.subheadline)
                 .foregroundStyle(palette.muted)

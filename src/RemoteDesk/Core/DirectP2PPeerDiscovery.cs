@@ -32,7 +32,8 @@ internal sealed record DirectP2PDiscoveredDevice(
     bool? ConsolePinRequired,
     string? AgentVersion,
     string? HardwareSummary,
-    long LastSeenUtc)
+    long LastSeenUtc,
+    string? LanIpv4 = null)
 {
     public SyncedDeviceInfo ToSyncedDeviceInfo() => new(
         Id: $"p2p:{DeviceKey}",
@@ -40,7 +41,7 @@ internal sealed record DirectP2PDiscoveredDevice(
         Name: DisplayName,
         Hostname: Hostname,
         VirtualIpv4: VirtualIpv4,
-        LanIpv4: null,
+        LanIpv4: LanIpv4,
         LanIpv6: null,
         SunshineReady: SunshineReady,
         SunshinePort: SunshinePort,
@@ -451,6 +452,198 @@ internal static class DirectP2PPeerDiscovery
         return cachedDevices
             .Where(d => d is not null && !string.Equals(d.DeviceKey?.Trim(), target, StringComparison.OrdinalIgnoreCase))
             .ToArray();
+    }
+
+    public static int GetTargetHostMatchRank(
+        DirectP2PDiscoveredDevice? device,
+        DirectP2PInviteTargetHost? targetHost)
+    {
+        if (device is null)
+            return int.MaxValue;
+
+        return ComputeTargetHostMatchRank(
+            deviceKey: device.DeviceKey,
+            virtualIpv4: device.VirtualIpv4,
+            lanIpv4: device.LanIpv4,
+            hostName: device.Hostname,
+            displayName: device.DisplayName,
+            targetHost: targetHost);
+    }
+
+    public static int GetTargetHostMatchRank(
+        SyncedDeviceInfo? device,
+        DirectP2PInviteTargetHost? targetHost)
+    {
+        if (device is null)
+            return int.MaxValue;
+
+        return ComputeTargetHostMatchRank(
+            deviceKey: device.DeviceKey,
+            virtualIpv4: device.VirtualIpv4,
+            lanIpv4: device.LanIpv4,
+            hostName: device.Hostname,
+            displayName: device.Name,
+            targetHost: targetHost);
+    }
+
+    public static bool IsTargetHostMatch(
+        DirectP2PDiscoveredDevice? device,
+        DirectP2PInviteTargetHost? targetHost) =>
+        GetTargetHostMatchRank(device, targetHost) < int.MaxValue;
+
+    public static bool IsTargetHostMatch(
+        SyncedDeviceInfo? device,
+        DirectP2PInviteTargetHost? targetHost) =>
+        GetTargetHostMatchRank(device, targetHost) < int.MaxValue;
+
+    public static DirectP2PDiscoveredDevice? FindMatchingTargetHost(
+        IEnumerable<DirectP2PDiscoveredDevice>? devices,
+        DirectP2PInviteTargetHost? targetHost)
+    {
+        if (devices is null)
+            return null;
+
+        var normalized = DirectP2PInviteUri.NormalizeTargetHost(targetHost);
+        if (normalized is null)
+            return null;
+
+        DirectP2PDiscoveredDevice? best = null;
+        var bestRank = int.MaxValue;
+
+        foreach (var device in devices)
+        {
+            if (device is null)
+                continue;
+
+            var rank = ComputeTargetHostMatchRank(
+                deviceKey: device.DeviceKey,
+                virtualIpv4: device.VirtualIpv4,
+                lanIpv4: device.LanIpv4,
+                hostName: device.Hostname,
+                displayName: device.DisplayName,
+                targetHost: normalized);
+
+            if (rank == int.MaxValue)
+                continue;
+
+            if (best is null ||
+                rank < bestRank ||
+                (rank == bestRank && device.IsOnline && !best.IsOnline))
+            {
+                best = device;
+                bestRank = rank;
+            }
+        }
+
+        return best;
+    }
+
+    public static SyncedDeviceInfo? FindMatchingTargetHost(
+        IEnumerable<SyncedDeviceInfo>? devices,
+        DirectP2PInviteTargetHost? targetHost)
+    {
+        if (devices is null)
+            return null;
+
+        var normalized = DirectP2PInviteUri.NormalizeTargetHost(targetHost);
+        if (normalized is null)
+            return null;
+
+        SyncedDeviceInfo? best = null;
+        var bestRank = int.MaxValue;
+
+        foreach (var device in devices)
+        {
+            if (device is null)
+                continue;
+
+            var rank = ComputeTargetHostMatchRank(
+                deviceKey: device.DeviceKey,
+                virtualIpv4: device.VirtualIpv4,
+                lanIpv4: device.LanIpv4,
+                hostName: device.Hostname,
+                displayName: device.Name,
+                targetHost: normalized);
+
+            if (rank == int.MaxValue)
+                continue;
+
+            if (best is null ||
+                rank < bestRank ||
+                (rank == bestRank && device.IsOnline && !best.IsOnline))
+            {
+                best = device;
+                bestRank = rank;
+            }
+        }
+
+        return best;
+    }
+
+    private static int ComputeTargetHostMatchRank(
+        string? deviceKey,
+        string? virtualIpv4,
+        string? lanIpv4,
+        string? hostName,
+        string? displayName,
+        DirectP2PInviteTargetHost? targetHost)
+    {
+        var normalized = DirectP2PInviteUri.NormalizeTargetHost(targetHost);
+        if (normalized is null)
+            return int.MaxValue;
+
+        // Priority 1: DeviceKey
+        if (normalized.DeviceKey is not null &&
+            !string.IsNullOrWhiteSpace(deviceKey) &&
+            string.Equals(deviceKey.Trim(), normalized.DeviceKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return 1;
+        }
+
+        // Priority 2: VirtualIpv4
+        var devVirtualIp = NormalizeVirtualIpv4(virtualIpv4);
+        if (normalized.VirtualIpv4 is not null &&
+            devVirtualIp is not null &&
+            string.Equals(devVirtualIp, normalized.VirtualIpv4, StringComparison.Ordinal))
+        {
+            return 2;
+        }
+
+        // Priority 3: LanIpv4 (match explicit LanIpv4 first, then fallback to VirtualIpv4 when LanIpv4 is absent)
+        var devLanIp = NormalizeVirtualIpv4(lanIpv4);
+        if (normalized.LanIpv4 is not null)
+        {
+            if (devLanIp is not null &&
+                string.Equals(devLanIp, normalized.LanIpv4, StringComparison.Ordinal))
+            {
+                return 3;
+            }
+
+            if (devLanIp is null &&
+                devVirtualIp is not null &&
+                string.Equals(devVirtualIp, normalized.LanIpv4, StringComparison.Ordinal))
+            {
+                return 3;
+            }
+        }
+
+        // Priority 4: HostName (exact Hostname preferred over DisplayName)
+        if (normalized.HostName is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(hostName) &&
+                string.Equals(hostName.Trim(), normalized.HostName, StringComparison.OrdinalIgnoreCase))
+            {
+                return 4;
+            }
+
+            if (!string.IsNullOrWhiteSpace(displayName) &&
+                string.Equals(displayName.Trim(), normalized.HostName, StringComparison.OrdinalIgnoreCase))
+            {
+                return 5;
+            }
+        }
+
+        return int.MaxValue;
     }
 
     private static bool IsBetterRoute(EasyTierPeerInfo candidate, EasyTierPeerInfo current)

@@ -374,7 +374,7 @@ public partial class RemoteSessionWindow : Window
             {
                 if (_peerContext is not null && _peerClient is not null)
                 {
-                    SetConnectingStatus($"正在自动完成 {_device.Name} 安全配对…", "同账号零 PIN 静默授权中");
+                    SetConnectingStatus($"正在自动完成 {_device.Name} 安全配对…", "自动授权中");
                     var autoPair = new AutoPairOrchestrator(_peerClient);
                     var localHostName = HostServiceManager.GetLocalNetworkInfo().HostName;
                     var pairRes = await autoPair.NativeAutoPairAsync(
